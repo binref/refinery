@@ -5,7 +5,7 @@ import json
 
 from typing import Callable, NamedTuple
 
-from test import TestBase, backlog, lines_executed, opportunity, skipped_without_pin, todo, wontfix
+from test import TestBase, backlog, lines_executed, opportunity, skipped_without_pin, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import (
@@ -4057,7 +4057,6 @@ class TestAPayloadSpelledByAConversionTheProgramReplaced(TestBase):
     def test_node_prints_what_the_replaced_join_spells_first(self):
         self.assertEqual(host_behavior(A_PAYLOAD_SPELLED_BY_A_JOIN_THE_PROGRAM_REPLACED), ('2\n1\n', None))
 
-    @todo
     def test_either_model_prints_what_the_program_prints(self):
         source = A_PAYLOAD_SPELLED_BY_A_JOIN_THE_PROGRAM_REPLACED
         self.assertEqual(

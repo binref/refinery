@@ -4,6 +4,7 @@ SECURITY: Node runs every program here. Each is written by hand; never add one t
 from __future__ import annotations
 
 from test import TestBase, todo
+from test.lib.scripts.js.differential import Reading
 from test.lib.scripts.js.node.oracle import host_behavior, requires_node
 from test.lib.scripts.js.run import folded
 
@@ -75,6 +76,14 @@ AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_AFTER_A_WRITE_ITS_NAME_LEADS_TO = {
         'function W(a) { return a + 1; } W.toString = function () { return \'x\'; };'
         ' function f() { return [W].join(\'\'); } console.log(f());'
     ),
+}
+
+A_HOLE_READ_AFTER_A_WRITE_UNDER_ITS_INDEX = {
+    'an array an operator converts': 'Object.prototype[0] = \'X\'; console.log([, \'a\'] + \'\');',
+    'an element an array method converts': (
+        'Object.prototype[0] = \'X\'; function f() { return [[, \'a\']].join(\'\'); } console.log(f());'
+    ),
+    'an array a method joins': 'Object.prototype[0] = \'X\'; function f() { return [, \'a\'].join(\'-\'); } console.log(f());',
 }
 
 A_KEY_CODE_THE_MODEL_CANNOT_READ_WRITES = {
@@ -187,7 +196,6 @@ class TestAConversionAfterAWriteThroughAPrototypeNoNameLeadsToPrintsWhatTheProgr
 @requires_node
 class TestABuiltInCalledAfterAWriteThroughAValueNoNameLeadsToPrintsWhatTheProgramPrints(TestBase):
 
-    @todo
     def test_under_either_model(self):
         rows = A_BUILT_IN_CALLED_AFTER_A_WRITE_THROUGH_A_VALUE_NO_NAME_LEADS_TO
         self.assertEqual(
@@ -201,6 +209,24 @@ class TestAnElementAnArrayMethodConvertsAfterAWriteItsNameLeadsToPrintsWhatThePr
 
     def test_under_either_model(self):
         rows = AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_AFTER_A_WRITE_ITS_NAME_LEADS_TO
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
+    def test_read_as_a_module(self):
+        rows = AN_ELEMENT_AN_ARRAY_METHOD_CONVERTS_AFTER_A_WRITE_ITS_NAME_LEADS_TO
+        self.assertEqual(
+            {label: Reading.MODULE.deobfuscated(source) for label, source in rows.items()},
+            {label: Reading.MODULE.behaves(source) for label, source in rows.items()},
+        )
+
+
+@requires_node
+class TestAHoleReadAfterAWriteUnderItsIndexPrintsWhatTheProgramPrints(TestBase):
+
+    def test_under_either_model(self):
+        rows = A_HOLE_READ_AFTER_A_WRITE_UNDER_ITS_INDEX
         self.assertEqual(
             {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
             {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
@@ -230,6 +256,36 @@ class TestAConversionWhereEveryWriteToABuiltInIsFollowedStillFolds(TestBase):
     def test_beside_a_handed_function_reading_a_list_under_a_number_its_first_statement_stores(self):
         source = 'function a(k) { k = k - 1; return [\'x\', \'y\'][k]; } f(a); console.log([1] + \'\');'
         output = 'function a(k) {\n  k = k - 1;\n  return [\'x\', \'y\'][k];\n}\nf(a);\nconsole.log(\'1\');'
+        self.assertEqual(
+            {strict: folded(source, strict=strict) for strict in (False, True)},
+            {False: output, True: output},
+        )
+
+
+class TestAConversionAfterAWriteUnderAKeyItDoesNotReadStillFolds(TestBase):
+
+    def test_an_array_of_arrays_a_method_joins(self):
+        source = (
+            'Object.prototype.helper = function () { return 1; };'
+            ' function f() { return [[\'a\', \'b\'], [\'c\']].join(\'\'); } console.log(f());'
+        )
+        output = 'Object.prototype.helper = function() {\n  return 1;\n};\nconsole.log(\'a,bc\');'
+        self.assertEqual(
+            {strict: folded(source, strict=strict) for strict in (False, True)},
+            {False: output, True: output},
+        )
+
+    def test_an_object_a_method_joins(self):
+        source = 'Object.prototype.helper = function () { return 1; }; function f() { return [{}].join(\'\'); } console.log(f());'
+        output = 'Object.prototype.helper = function() {\n  return 1;\n};\nconsole.log(\'[object Object]\');'
+        self.assertEqual(
+            {strict: folded(source, strict=strict) for strict in (False, True)},
+            {False: output, True: output},
+        )
+
+    def test_an_array_an_operator_converts(self):
+        source = 'Object.prototype.helper = function () { return 1; }; console.log([] + \'y\', [[1], 2] + \'\');'
+        output = 'Object.prototype.helper = function() {\n  return 1;\n};\nconsole.log(\'y\', \'1,2\');'
         self.assertEqual(
             {strict: folded(source, strict=strict) for strict in (False, True)},
             {False: output, True: output},

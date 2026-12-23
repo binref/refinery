@@ -859,11 +859,17 @@ class JsSimplifications(PinnedUnitTransformer):
     def _fold_builtin_call(self, node: JsCallExpression, builtin: RegisteredBuiltin, *receiver: Value) -> Node | None:
         """
         The literal the call *node* of *builtin* answers, on the *receiver* where it has one, or
-        `None` where an argument denotes nothing or the built-in refuses.
+        `None` where an argument denotes nothing, where an element of a receiver *builtin* converts
+        (`refinery.lib.scripts.js.deobfuscation.interpreter.RegisteredBuiltin.converts_elements`)
+        may convert through a method the program replaced, or where the built-in refuses.
         """
         args = self._builtin_arguments(node, builtin)
         if args is None:
             return None
+        if builtin.converts_elements:
+            elements = (element for value in receiver if isinstance(value, list) for element in value)
+            if not all(map(self._uninterceptable, elements)):
+                return None
         try:
             result = builtin.function(*receiver, args)
         except Exception:

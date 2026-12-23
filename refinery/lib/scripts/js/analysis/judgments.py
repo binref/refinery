@@ -15,7 +15,7 @@ import enum
 import functools
 
 from dataclasses import dataclass, field
-from typing import Callable, Generator, Sequence
+from typing import Callable, Generator, Iterable, Sequence
 
 from refinery.lib.scripts import Expression, Node, tree_root, tree_version
 from refinery.lib.scripts.js.analysis.changes import EffectFact, RunFact
@@ -33,6 +33,7 @@ from refinery.lib.scripts.js.analysis.foreign import may_run_code_it_does_not_ho
 from refinery.lib.scripts.js.analysis.intrinsics import (
     GLOBAL_OBJECT,
     INHERITED_CHAIN_ROOTS,
+    KEYED_WRITE_ROOTS,
     PROTOTYPE_OWNERS,
     SPECIES_KEYS,
     IntrinsicWrites,
@@ -69,6 +70,7 @@ from refinery.lib.scripts.js.analysis.reads import (
 )
 from refinery.lib.scripts.js.analysis.records import ReferenceTest
 from refinery.lib.scripts.js.builtins import (
+    ARRAY_SPECIES_METHODS,
     PURE_GLOBAL_FUNCTIONS,
     PURE_INTRINSIC_METHODS,
     PURE_INTRINSIC_ROOTS,
@@ -1975,6 +1977,73 @@ class EffectJudgments:
         """
         return self.intrinsic_writes.key_written(name, key)
 
+    def builtin_keys_unwritten(self, owner: str, keys: Iterable[str]) -> bool:
+        """
+        Whether the program writes none of the properties *keys* a fold reads on the built-in the
+        global *owner* names, by that name or through a value no name leads to
+        (`global_key_written`). The scan records no keys for a built-in outside
+        `refinery.lib.scripts.js.analysis.intrinsics.KEYED_WRITE_ROOTS`, which owns no prototype
+        a value inherits from: what writes it is asked of its name (`trusted_intrinsic`).
+        """
+        return owner not in KEYED_WRITE_ROOTS or not any(self.global_key_written(owner, key) for key in keys)
+
+    def method_keys_unwritten(self, owner: str, method: str) -> bool:
+        """
+        Whether the program writes neither the method *method* of the built-in *owner* nor a key the
+        method reads besides (`builtin_keys_unwritten`): a method of `Array.prototype` building a
+        new array (`refinery.lib.scripts.js.builtins.ARRAY_SPECIES_METHODS`) reads the species of
+        its receiver through `constructor` and `__proto__`
+        (`refinery.lib.scripts.js.analysis.intrinsics.SPECIES_KEYS`).
+        """
+        if owner == 'Array' and method in ARRAY_SPECIES_METHODS:
+            return self.builtin_keys_unwritten(owner, SPECIES_KEYS | {method})
+        return self.builtin_keys_unwritten(owner, (method,))
+
+    def holes_unwritten(self, holes: Iterable[int]) -> bool:
+        """
+        Whether the program writes none of the indices *holes* of an array on the prototypes a read
+        of a hole reaches, `Array.prototype` and `Object.prototype` (`builtin_keys_unwritten`):
+        after `Object.prototype[0] = 'X'`, `[, 'a'].join('-')` gives `X-a`.
+        """
+        keys = [str(index) for index in holes]
+        return self.builtin_keys_unwritten('Array', keys) and self.builtin_keys_unwritten('Object', keys)
+
+    def borrowed_buffer_methods_unwritten(self) -> bool:
+        """
+        Whether the methods a `Buffer` takes from `Uint8Array.prototype` and the prototype behind it
+        are still the language's: the program does not write `Uint8Array` by name. A write on that
+        chain through `Buffer` or through a value no name leads to is one `method_keys_unwritten`
+        answers of `Buffer`.
+        """
+        return not self._name_written('Uint8Array')
+
+    def conversion_keys_unwritten(self, value_type: type, holes: Iterable[int] = ()) -> bool:
+        """
+        Whether the program writes no key that converting a value of *value_type* to a primitive
+        reads (`refinery.lib.scripts.js.analysis.conversions.CONVERSION_KEYS`), on the built-in that
+        owns its prototype or on `Object`, by name or through a value no name leads to
+        (`builtin_keys_unwritten`). An array converts through `join` as well, which reads the
+        indices *holes* of the array off its chain (`holes_unwritten`). A type no built-in owns the
+        prototype of answers no. A write under another key changes no conversion:
+        `Object.prototype.helper = f` leaves `[{}] + ''` what the language says.
+        """
+        owner = PROTOTYPE_OWNERS.get(value_type.__name__)
+        if owner is None:
+            return False
+        keys = CONVERSION_KEYS | {'join'} if owner == 'Array' else CONVERSION_KEYS
+        if not self.builtin_keys_unwritten(owner, keys) or not self.builtin_keys_unwritten('Object', CONVERSION_KEYS):
+            return False
+        return self.holes_unwritten(holes)
+
+    def conversion_untouched(self, value_type: type, holes: Iterable[int] = ()) -> bool:
+        """
+        `conversion_keys_unwritten` with the reflection term of `read_chain_intact`: no code string
+        a reflection surface may run writes a key the conversion reads without the scan seeing it.
+        A caller the tampering oracle has cleared at an anchor asks `conversion_keys_unwritten`
+        alone.
+        """
+        return not self.model.has_reflection_surface() and self.conversion_keys_unwritten(value_type, holes)
+
     def builtin_writes_followed(self) -> bool:
         """
         Whether every write the program makes on a built-in object is one the questions about names
@@ -2512,9 +2581,11 @@ class EffectJudgments:
         terms lifted: whether the built-in *node* spells is still that built-in, judged by
         attributed writes alone. A named callee is asked `intrinsic_name_unwritten`; a literal
         receiver's or known receiver type's method is asked `prototype_name_unwritten`; and a
-        chained call is asked this same question of its inner link. The composition a consumer that
-        holds an oracle clearance makes — the oracle answered the reflection terms at the anchor, so
-        the name questions are what remain. A consumer without one takes
+        chained call is asked this same question of its inner link. A method of a named built-in or
+        of a prototype is asked as well whether a write through no name may store it or a key it
+        reads (`called_method_unwritten`). The composition a consumer that holds an oracle clearance
+        makes — the oracle answered the reflection terms at the anchor, so the name questions are
+        what remain. A consumer without one takes
         `refinery.lib.scripts.js.analysis.effects.EffectModel.call_is_foldable`, whose trust leg is
         this plus those terms.
         """
@@ -2525,15 +2596,25 @@ class EffectJudgments:
             return False
         base = strip_parens(callee.object)
         if isinstance(base, JsIdentifier):
-            return self.intrinsic_name_unwritten(base) is not None
+            name = self.intrinsic_name_unwritten(base)
+            return name is not None and self.called_method_unwritten(callee, name)
         if isinstance(base, JsCallExpression):
             return self.call_names_an_unwritten_builtin(base)
-        literal_type = _LITERAL_RECEIVER_TYPES.get(type(base))
-        if literal_type is not None:
-            return self.prototype_name_unwritten(literal_type)
-        if receiver_type is None:
+        value_type = _LITERAL_RECEIVER_TYPES.get(type(base)) or receiver_type
+        if value_type is None or not self.prototype_name_unwritten(value_type):
             return False
-        return self.prototype_name_unwritten(receiver_type)
+        owner = PROTOTYPE_OWNERS.get(value_type.__name__)
+        return owner is not None and self.called_method_unwritten(callee, owner)
+
+    def called_method_unwritten(self, callee: JsMemberExpression, owner: str) -> bool:
+        """
+        Whether the method the call through *callee* reads off the built-in *owner* names is one the
+        program writes neither by name nor through a value no name leads to, with every key it reads
+        besides (`method_keys_unwritten`). A method under a key the text does not spell is no
+        built-in a fold looks up.
+        """
+        method = key_text(callee)
+        return method is None or self.method_keys_unwritten(owner, method)
 
     def _is_trusted_global_read(self, member: JsMemberExpression) -> bool:
         """

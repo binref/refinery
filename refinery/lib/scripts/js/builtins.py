@@ -178,6 +178,12 @@ ITERATOR_METHODS = frozenset({'entries', 'keys', 'values'})
 The methods of `Array.prototype` that return an iterator over the array.
 """
 
+ARRAY_SPECIES_METHODS = frozenset({'concat', 'filter', 'flat', 'flatMap', 'map', 'slice', 'splice'})
+"""
+The methods of `Array.prototype` that build the array they return through the species of their
+receiver (ArraySpeciesCreate), which reading `constructor` off the receiver finds.
+"""
+
 PROTOTYPE_CHAIN_PROPERTIES = frozenset({'__proto__', 'constructor'})
 """
 The two properties that expose the prototype chain itself. Both exist on every value, so answering

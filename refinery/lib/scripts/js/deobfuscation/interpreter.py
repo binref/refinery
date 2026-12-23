@@ -255,6 +255,20 @@ The ways a run of `JsInterpreter` ends without a value a caller can write down: 
 expression it cannot reduce, threw a JavaScript error, or ran past what Python computes.
 """
 
+_PAST_WHAT_PYTHON_COMPUTES = (
+    HostApproximated,
+    RecursionError,
+    ValueError,
+    OverflowError,
+)
+"""
+The ways a run of `JsInterpreter` goes past what Python computes: a value the host approximates
+(`refinery.lib.scripts.js.values.HostApproximated`), a recursion deeper than the stack of Python
+holds, or a number too large to convert. `JsInterpreter.execute` and `JsInterpreter.eval_expression`
+end the run there as a refusal, so that every caller that is told of a refusal is told of these:
+`[[[...]]].join('')` nested a thousand deep refuses its fold rather than end the deobfuscation.
+"""
+
 
 class NamedParameters(NamedTuple):
     """
@@ -1740,15 +1754,14 @@ class JsInterpreter:
         it, which it notes as the code of the function where it reads a model
         (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_code_below`).
 
-        A value the host approximates (`refinery.lib.scripts.js.values.HostApproximated`), a text
-        longer than a fold builds among them, ends the run as a refusal, as it does an evaluation
-        (`eval_expression`).
+        A run past what Python computes (`_PAST_WHAT_PYTHON_COMPUTES`), among them a text longer
+        than a fold builds, ends the run as a refusal, as it does an evaluation (`eval_expression`).
         """
         try:
             if (model := self._model) is None:
                 return self._execute(func, arguments)
             return model.reading_the_code_below(func, lambda: self._execute(func, arguments))
-        except HostApproximated:
+        except _PAST_WHAT_PYTHON_COMPUTES:
             raise InterpreterError
 
     def _execute(
@@ -2646,7 +2659,7 @@ class JsInterpreter:
             return self._call_function(func, args)
         builtin = registered_builtin((None, name), self._environment)
         if builtin is not None and self._names_a_runtime_builtin(callee):
-            self._require_convertible_arguments(args)
+            self._require_convertible_values(args)
             return builtin.function(args)
         raise InterpreterError
 
@@ -2667,7 +2680,7 @@ class JsInterpreter:
                     raise InterpreterError
                 if not self._callee_is_intact(node):
                     raise InterpreterError
-                self._require_convertible_arguments(args)
+                self._require_convertible_values(args)
                 return builtin.function(args)
             raise InterpreterError
         obj = self._eval(member.object)
@@ -2683,21 +2696,20 @@ class JsInterpreter:
             _js_throw('TypeError', F'{to_string(obj)}.{method_name} is not a function')
         obj_type = type(obj)
         builtin = registered_builtin((obj_type, method_name), self._environment)
-        if builtin is None and obj_type is JsBuffer and method_name in _BUFFER_BORROWED_ARRAY_METHODS:
+        borrowed = builtin is None and obj_type is JsBuffer
+        if borrowed and method_name in _BUFFER_BORROWED_ARRAY_METHODS:
             builtin = registered_builtin((list, method_name), self._environment)
         if builtin is not None:
-            if not self._prototype_is_intact(obj_type):
-                raise InterpreterError
-            self._require_convertible_arguments(args)
-            if builtin.converts_elements and isinstance(obj, list):
-                self._require_convertible_arguments(obj)
+            self._require_intact_method(obj_type, method_name, borrowed)
+            self._require_convertible_values(args)
+            if builtin.converts_elements and isinstance(obj, list) and not isinstance(obj, JsBuffer):
+                self._require_convertible_values(obj)
             result = builtin.function(obj, args)
             if isinstance(obj, JsBuffer) and isinstance(result, list) and not isinstance(result, JsBuffer):
                 result = JsBuffer(result)
             return result
         if isinstance(obj, list) and method_name in _ARRAY_HOF_METHODS:
-            if not self._prototype_is_intact(obj_type):
-                raise InterpreterError
+            self._require_intact_method(obj_type, method_name, borrowed)
             result = self._eval_array_hof(obj, method_name, args)
             if isinstance(obj, JsBuffer) and isinstance(result, list) and method_name in _BUFFER_PRESERVING_HOFS:
                 result = JsBuffer(map(_buffer_byte, result))
@@ -2754,26 +2766,28 @@ class JsInterpreter:
         if not self._coerces_uninterceptably(value):
             raise InterpreterError
 
-    def _require_convertible_arguments(self, args: list[Value]) -> None:
+    def _require_convertible_values(self, values: list[Value]) -> None:
         """
-        Refuse where a built-in of `BUILTIN_REGISTRY` would be handed an argument whose conversion
-        could run code the program installed. A built-in may convert any argument it is handed, as
-        `Number([5])` runs `Array.prototype.join`, so each one is asked what an operand is asked
-        (`_require_uninterceptable`).
+        Refuse where a built-in of `BUILTIN_REGISTRY` may convert one of *values* by running code the
+        program installed: the arguments it is handed, any of which it may convert, as `Number([5])`
+        runs `Array.prototype.join`, or the elements of a receiver it converts
+        (`RegisteredBuiltin.converts_elements`). Each is asked what an operand is asked
+        (`_require_uninterceptable`), all of them together, so a value two of them hold is asked once.
         """
-        for arg in args:
-            self._require_uninterceptable(arg)
+        if not self._coerces_uninterceptably(*values):
+            raise InterpreterError
 
-    def _coerces_uninterceptably(self, value: Value) -> bool:
+    def _coerces_uninterceptably(self, *values: Value) -> bool:
         """
-        The coercion guard the operator, key, and template arms ask: `coerces_uninterceptably`, or
-        its written-chain half where the oracle has vouched for the anchor.
+        The coercion guard the operator, key, and template arms ask of each of *values*:
+        `coerces_uninterceptably`, or its written-chain half where the oracle has vouched for the
+        anchor.
         """
-        if converts_uninterceptably(value):
+        if all(map(converts_uninterceptably, values)):
             return True
         if self._builtins_intact():
-            return coerces_uninterceptably_from_written_chain(self._effects, value)
-        return coerces_uninterceptably(self._effects, value)
+            return coerces_uninterceptably_from_written_chain(self._effects, *values)
+        return coerces_uninterceptably(self._effects, *values)
 
     def _prototype_is_intact(self, value_type: type) -> bool:
         """
@@ -2787,6 +2801,30 @@ class JsInterpreter:
             trust = self._trust
             memo[value_type] = True if trust is None else trust.prototype(value_type)
         return memo[value_type]
+
+    def _require_intact_method(self, value_type: type, method: str, borrowed: bool) -> None:
+        """
+        Refuse where calling the method *method* by name on a receiver of *value_type* may not run
+        the built-in the language installs: the prototype that supplies the methods of the type is
+        written (`_prototype_is_intact`), the program may write the method or a key it reads
+        besides, by name or through a value no name leads to
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`), or a
+        `Buffer` takes the method from the chain of a `Uint8Array.prototype` the program writes
+        (*borrowed*,
+        `refinery.lib.scripts.js.analysis.judgments.EffectJudgments.borrowed_buffer_methods_unwritten`).
+        Without an effect model, the interpreter is used on one expression in isolation, and the
+        assumption is the caller's, as for `_callee_is_intact`.
+        """
+        if not self._prototype_is_intact(value_type):
+            raise InterpreterError
+        effects = self._effects
+        if effects is None:
+            return
+        owner = PROTOTYPE_OWNERS.get(value_type.__name__)
+        if owner is None or not effects.method_keys_unwritten(owner, method):
+            raise InterpreterError
+        if borrowed and not effects.borrowed_buffer_methods_unwritten():
+            raise InterpreterError
 
     def _chain_is_intact(self, value_type: type) -> bool:
         """
@@ -3225,11 +3263,11 @@ class JsInterpreter:
 
     def eval_expression(self, expr) -> Value:
         """
-        The value *expr* evaluates to. A value the host approximates
-        (`refinery.lib.scripts.js.values.HostApproximated`), a text longer than a fold builds among
-        them, ends the evaluation as a refusal.
+        The value *expr* evaluates to. A run past what Python computes
+        (`_PAST_WHAT_PYTHON_COMPUTES`), among them a text longer than a fold builds, ends the
+        evaluation as a refusal.
         """
         try:
             return self._eval(expr)
-        except HostApproximated:
+        except _PAST_WHAT_PYTHON_COMPUTES:
             raise InterpreterError

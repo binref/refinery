@@ -254,20 +254,20 @@ rendered back as the computed form.
 _TO_PRIMITIVE_METHODS = frozenset({'valueOf', 'toString', 'Symbol.toPrimitive'})
 
 
-def coerces_uninterceptably(effects: EffectModel | None, value: Value) -> bool:
+def coerces_uninterceptably(effects: EffectModel | None, *values: Value) -> bool:
     """
-    Whether converting *value* to a primitive — the string a `+`, a template hole, a `String()`
-    call, or a computed property key needs, or the number an arithmetic operator asks for — is an
-    operation no program can replace. This is `converts_uninterceptably` widened by what an
-    effect model can vouch for, which is the two halves of an object's conversion: it owns none of
-    `valueOf`, `toString` or `Symbol.toPrimitive` — this domain's objects are plain data
-    dictionaries, so a program can have written one only as an own property — and the prototype
-    chain that would supply them is still the one the language describes, which
-    `EffectModel.read_chain_intact` answers. A function is an object the program holds, and it may
-    have given the function a conversion of its own, which
-    `refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched` rules out.
-    An array converts element-wise, so each element has to answer this question too, and an array
-    that holds itself is refused (`_converts_without_installed_code`).
+    Whether converting each of *values* to a primitive — the string a `+`, a template hole, a
+    `String()` call, or a computed property key needs, or the number an arithmetic operator asks
+    for — is an operation no program can replace. This is `converts_uninterceptably` widened by
+    what an effect model can vouch for, which is the two halves of an object's conversion: it owns
+    none of `valueOf`, `toString` or `Symbol.toPrimitive` — this domain's objects are plain data
+    dictionaries, so a program can have written one only as an own property — and the program
+    writes none of the keys the conversion reads on the chain that would supply them, which
+    `refinery.lib.scripts.js.analysis.effects.EffectModel.conversion_untouched` answers. A
+    function is an object the program holds, and it may have given the function a conversion of
+    its own, which `refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched`
+    rules out. An array converts element-wise, so each element has to answer this question too,
+    and an array that holds itself is refused (`_converts_without_installed_code`).
 
     A caller with no effect model gets `False` for every object: the interpreter used on one
     expression in isolation cannot see the file the expression came from, and whether anything
@@ -275,38 +275,38 @@ def coerces_uninterceptably(effects: EffectModel | None, value: Value) -> bool:
     """
     return _converts_without_installed_code(
         effects,
-        value,
-        lambda model, value_type: model.read_chain_intact(value_type),
+        values,
+        lambda model, value_type, holes: model.conversion_untouched(value_type, holes),
     )
 
 
-def coerces_uninterceptably_from_written_chain(effects: EffectModel | None, value: Value) -> bool:
+def coerces_uninterceptably_from_written_chain(effects: EffectModel | None, *values: Value) -> bool:
     """
     `coerces_uninterceptably` for a caller the tampering oracle has cleared at an anchor: the
-    chain is asked `EffectModel.chain_roots_unwritten` — the same half
-    `property_absent_from_written_chain` takes — so an anchored execution converts a value where
-    the reflection term is what the oracle's clearance replaced. A caller that has not asked the
-    oracle takes `coerces_uninterceptably` itself.
+    chain is asked `EffectModel.conversion_keys_unwritten`, which leaves out the reflection term
+    the oracle's clearance replaced. A caller that has not asked the oracle takes
+    `coerces_uninterceptably` itself.
     """
     return _converts_without_installed_code(
         effects,
-        value,
-        lambda model, value_type: model.chain_roots_unwritten(value_type),
+        values,
+        lambda model, value_type, holes: model.conversion_keys_unwritten(value_type, holes),
     )
 
 
 def _converts_without_installed_code(
     effects: EffectModel | None,
-    value: Value,
-    chain_untouched: Callable[[EffectModel, type], bool],
+    values: Iterable[Value],
+    chain_untouched: Callable[[EffectModel, type, list[int]], bool],
 ) -> bool:
     """
     The walk `coerces_uninterceptably` and `coerces_uninterceptably_from_written_chain` share, which
-    differ only in what *chain_untouched* asks of the prototype chain of each object's type. An
-    array converts element-wise, so its elements answer in turn. An array that holds itself at any
-    depth is refused: asking its elements would never end, and what converting it gives is the
-    engine's cycle handling rather than anything the language says. An array reached along two
-    paths is asked once.
+    differ only in what *chain_untouched* asks of the keys a conversion of each object's type reads,
+    given the indices of the holes of an array, which its conversion reads off the chain. An array
+    converts element-wise, so its elements answer in turn. An array that holds itself at any depth
+    is refused: asking its elements would never end, and what converting it gives is the engine's
+    cycle handling rather than anything the language says. An array reached along two paths, or
+    from two of *values*, is asked once.
     """
     cleared: set[int] = set()
     entered: set[int] = set()
@@ -323,7 +323,10 @@ def _converts_without_installed_code(
                 return False
         elif not isinstance(item, OBJECT_VALUE_TYPES):
             return False
-        if effects is None or not chain_untouched(effects, type(item)):
+        if effects is None:
+            return False
+        holes = [index for index, element in enumerate(item) if element is JS_HOLE] if isinstance(item, list) else []
+        if not chain_untouched(effects, type(item), holes):
             return False
         if isinstance(item, FUNCTION_NODES) and not effects.function_conversion_untouched(item):
             return False
@@ -340,7 +343,7 @@ def _converts_without_installed_code(
         cleared.add(key)
         return True
 
-    return answers(value)
+    return all(answers(value) for value in values)
 
 
 class MemberRead(Enum):
