@@ -650,8 +650,8 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
       references changed, which a unit records the references of anew, which a copy Annex B makes
       whose answer changed, came or went copies into or out of, a binding made among them,
       every binding whose answer read a fact of the program that changed, such as the sites of
-      code the model cannot read, and every binding reading one of these or one dropped
-      (`KeyFacts`);
+      code the model cannot read, and every binding reading one dropped, and a binding reading
+      one of these where an answer it reads moved (`KeyFacts`);
     - the names, and whether a binding may hold a built-in object no name leads to, are answered
       again for every binding whose values changed, a binding made among them, every binding whose
       answer read a key fact that changed (`CarriedFact.reads`), and for every binding holding one

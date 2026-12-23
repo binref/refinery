@@ -10,16 +10,16 @@ out.
 The facts are a least fixpoint over the bindings, answered per strongly connected component of
 the bindings whose facts each one reads, every component after those it reads. A name holds
 `undefined` before its first store, which every value it holds is united with. An update answers
-again the bindings whose values or references changed, those the model made, those whose answer
-read a fact of the program that changed, and every binding reading one of these, through chains
-of any length.
+again the bindings whose values or references changed, those the model made and those whose answer
+read a fact of the program that changed, each with the component it stands in, and a binding
+reading one of these only where an answer it reads moved.
 """
 from __future__ import annotations
 
 import weakref
 
 from dataclasses import dataclass, field
-from typing import Callable, Collection, Iterable, NamedTuple
+from typing import Callable, Collection, Iterable, Iterator, NamedTuple
 
 from refinery.lib.scripts.analysis.components import strongly_connected_components
 from refinery.lib.scripts.js.analysis.changes import ProgramFact
@@ -291,10 +291,12 @@ def update_key_facts(
     Make *facts* those of *model* as it now stands: forget every binding in *dropped*, which no
     later update answers again (`KeyFacts.gone`), and answer again every binding in *changed*,
     every binding whose answer read a fact of the program in *program*, and every binding reading
-    one dropped. Each is answered with the whole strongly connected component of the reads it
-    stands in (`_component_of`), from nothing up to the least fixpoint, so that a fact that shrinks
-    holds nothing up by a cycle; the readers outside the component are answered again only where
-    an answer of it changed. The bindings whose fact changed are returned.
+    one dropped, after finding again what each of these reads (`_discover`). Each is answered with
+    the whole strongly connected component of the reads it stands in, from nothing up to the least
+    fixpoint, so that a fact that shrinks holds nothing up by a cycle, and after every binding it
+    reads that is still to be answered (`_Settling`); a reader outside the component is answered
+    again only where an answer of it moved. The bindings whose fact differs from the one they had
+    before are returned.
     """
     facts.gone.update(dropped)
     asked: dict[Binding, None] = dict.fromkeys(changed)
@@ -304,18 +306,120 @@ def update_key_facts(
         facts.answers.pop(binding, None)
         asked.update(dict.fromkeys(facts.readers.pop(binding, ())))
         _release(facts, binding)
-    stale = {binding for binding in asked if binding not in facts.gone}
-    pending = list(stale)
-    moved: set[Binding] = set()
-    while pending:
-        binding = pending.pop()
-        if binding in facts.gone:
-            continue
-        component = _component_of(model, facts, binding, stale)
-        for member in _answer_component(model, facts, component):
-            moved.add(member)
-            pending.extend(reader for reader in facts.readers.get(member, ()) if reader not in component)
-    return moved
+    stale = [binding for binding in asked if binding not in facts.gone]
+    for binding in stale:
+        _discover(model, facts, binding)
+    return _Settling(model, facts).settle(stale)
+
+
+class _Settling:
+    """
+    One update of the facts of a model whose reads are found (`update_key_facts`): *due* the
+    bindings still to be answered, *settled* those answered whose sources have not moved since,
+    *components* the strongly connected component of every binding one was found for, which no
+    later step of the update changes, and *before* the fact each binding answered had before the
+    update.
+    """
+
+    def __init__(self, model: SemanticModel, facts: KeyFacts):
+        self.model = model
+        self.facts = facts
+        self.due: set[Binding] = set()
+        self.settled: set[Binding] = set()
+        self.components: dict[Binding, frozenset[Binding]] = {}
+        self.before: dict[Binding, KeyFact] = {}
+
+    def settle(self, stale: Iterable[Binding]) -> set[Binding]:
+        """
+        Answer every binding in *stale*, and every reader of a binding whose answer moved, once
+        every binding it reads that is due is settled: each component is answered once, and again
+        only where a binding it reads moved after it was. The bindings whose fact differs from the
+        one they had before are returned.
+        """
+        facts = self.facts
+        pending = list(stale)
+        self.due.update(pending)
+        while pending:
+            start = pending.pop()
+            stack = [start]
+            while stack:
+                binding = stack[-1]
+                if binding in self.settled or binding not in self.due or binding in facts.gone:
+                    stack.pop()
+                    continue
+                component = self._component(binding)
+                waiting = [
+                    source
+                    for member in component
+                    for source in facts.reads.get(member, ())
+                    if source not in component and source in self.due and source not in self.settled
+                ]
+                if waiting:
+                    stack.extend(waiting)
+                    continue
+                stack.pop()
+                for member in component:
+                    self.before.setdefault(member, facts.of(member))
+                moved = _answer_component(self.model, facts, list(component))
+                self.settled.update(component)
+                self.due.difference_update(component)
+                for member in moved:
+                    for reader in facts.readers.get(member, ()):
+                        if reader not in component and reader not in facts.gone:
+                            self.settled.discard(reader)
+                            self.due.add(reader)
+                            pending.append(reader)
+        return {binding for binding, fact in self.before.items() if facts.of(binding) != fact}
+
+    def _component(self, binding: Binding) -> frozenset[Binding]:
+        """
+        The strongly connected component of the reads that *binding* stands in: the bindings it
+        reads, through chains of any length, that read it back the same way. The bindings it reads
+        and those reading it are walked by turns, one link at a time, until one walk ends, and the
+        component is the part of that walk from which its links lead back to *binding*; neither walk
+        passes a binding whose component is known, which is not in this one, and neither is
+        anything only it leads to.
+        """
+        if (known := self.components.get(binding)) is not None:
+            return known
+        facts = self.facts
+        components = self.components
+        gone = facts.gone
+        walks: tuple[Callable[[Binding], Iterable[Binding]], Callable[[Binding], Iterable[Binding]]] = (
+            lambda node: facts.reads.get(node, ()),
+            lambda node: facts.readers.get(node, ()),
+        )
+        seen: tuple[set[Binding], set[Binding]] = ({binding}, {binding})
+        links: tuple[list[Iterator[Binding]], list[Iterator[Binding]]] = (
+            [iter(walks[0](binding))],
+            [iter(walks[1](binding))],
+        )
+        side = 0
+        while links[side]:
+            neighbour = next(links[side][-1], None)
+            if neighbour is None:
+                links[side].pop()
+            elif neighbour not in seen[side] and neighbour not in components and neighbour not in gone:
+                seen[side].add(neighbour)
+                links[side].append(iter(walks[side](neighbour)))
+            side = 1 - side
+        region = seen[side]
+        back: dict[Binding, list[Binding]] = {}
+        for node in region:
+            for neighbour in walks[side](node):
+                if neighbour in region:
+                    back.setdefault(neighbour, []).append(node)
+        members = {binding}
+        pending = [binding]
+        while pending:
+            for neighbour in back.get(pending.pop(), ()):
+                if neighbour not in members:
+                    members.add(neighbour)
+                    pending.append(neighbour)
+        component = frozenset(members)
+        for member in component:
+            components[member] = component
+        return component
 
 
 def _discover(model: SemanticModel, facts: KeyFacts, binding: Binding) -> None:
@@ -340,40 +444,6 @@ def _discover(model: SemanticModel, facts: KeyFacts, binding: Binding) -> None:
         facts.facts[binding] = program
         for fact in program:
             facts.fact_readers.setdefault(fact, set()).add(binding)
-
-
-def _component_of(model: SemanticModel, facts: KeyFacts, binding: Binding, stale: set[Binding]) -> list[Binding]:
-    """
-    The strongly connected component of the reads (`KeyFacts.reads`) that *binding* stands in:
-    the bindings it reads through chains of any length that read it back the same way. What a
-    binding in *stale* reads is found again first (`_discover`), and it leaves *stale*.
-    """
-    def reads_of(node: Binding) -> frozenset[Binding]:
-        if node in stale:
-            stale.discard(node)
-            _discover(model, facts, node)
-        return facts.reads.get(node, frozenset())
-
-    reached: set[Binding] = {binding}
-    pending = [binding]
-    back: dict[Binding, list[Binding]] = {}
-    while pending:
-        node = pending.pop()
-        for source in reads_of(node):
-            if source in facts.gone:
-                continue
-            back.setdefault(source, []).append(node)
-            if source not in reached:
-                reached.add(source)
-                pending.append(source)
-    component = {binding}
-    pending = [binding]
-    while pending:
-        for reader in back.get(pending.pop(), ()):
-            if reader not in component:
-                component.add(reader)
-                pending.append(reader)
-    return list(component)
 
 
 def _release(facts: KeyFacts, binding: Binding) -> None:

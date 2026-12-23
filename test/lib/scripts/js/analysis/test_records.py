@@ -32,6 +32,7 @@ from refinery.lib.scripts.js.model import (
     JsIdentifier,
     JsNumericLiteral,
     JsScript,
+    JsStringLiteral,
     JsThisExpression,
     JsVariableDeclarator,
     JsWithStatement,
@@ -282,6 +283,21 @@ class TestWhetherAVariableMayHoldABuiltInObjectNoNameLeadsTo(KeptAnalysisTest):
         groups = first.since().groups
         self.assertIn(RecordGroup.NAMES, groups[_bound(model, 'n')])
         self.assertIn(RecordGroup.UNATTRIBUTED, groups[_bound(model, 'q')])
+
+
+class TestWhatTheLayerReportsOfTheKeysAVariableHolds(KeptAnalysisTest):
+
+    def test_an_edit_leaving_the_keys_a_name_holds_reports_no_change_of_them_in_whatever_order_names_are_held(self):
+        for count in range(24):
+            held_elsewhere = [object() for _ in range(count)]
+            ast = _parse('var o = {}; var s = \'a\'; var r = s; function e() { r = \'b\'; } o[r];')
+            held_elsewhere.clear()
+            cache = ModelCache(ast)
+            cache.binding_records
+            first, second = (node for node in ast.walk_in_order() if isinstance(node, JsStringLiteral))
+            _replace_in_parent(first, JsStringLiteral(value='b', raw='\'b\''))
+            _replace_in_parent(second, JsStringLiteral(value='a', raw='\'a\''))
+            self.assertNotIn(RecordGroup.KEYS, _groups(cache, _bound(cache.model, 'r')))
 
 
 class TestWhatTheLayerReportsOfTheValuesOfAVariable(KeptAnalysisTest):
@@ -737,6 +753,41 @@ class TestTheWorkOfTheLayer(KeptAnalysisTest):
                 return lines_executed(lambda: cache.binding_records)
 
         self.assertLess(work(400) - work(100), 300)
+
+    def test_a_key_moving_along_a_chain_of_assignments_costs_the_layer_work_linear_in_its_length(self):
+        def work(count: int) -> int:
+            chain = ' '.join(F'var a{index + 1} = a{index};' for index in range(count))
+            ast = _parse(F'var o = {{}}, h = 0; function e() {{ h = 1; }} var a0 = h; {chain} o[a{count}];')
+            return self._work_after_a_key_moves(ast)
+
+        self.assertWorkGrowsLinearly(work, 50)
+
+    def test_a_key_moving_around_a_cycle_of_assignments_costs_the_layer_work_linear_in_its_length(self):
+        def work(count: int) -> int:
+            cycle = ' '.join(F'var a{index} = h; a{index} = a{(index + 1) % count};' for index in range(count))
+            ast = _parse(F'var o = {{}}, h = 0; function e() {{ h = 1; }} {cycle} o[a0];')
+            return self._work_after_a_key_moves(ast)
+
+        self.assertWorkGrowsLinearly(work, 25)
+
+    def test_a_key_moving_into_a_name_many_names_are_stored_into_costs_the_layer_work_linear_in_their_number(self):
+        def work(count: int) -> int:
+            sources = ' '.join(F'var a{index} = h;' for index in range(count))
+            stores = ' '.join(F'r = a{index};' for index in range(count))
+            ast = _parse(F'var o = {{}}, h = 0, r; function e() {{ h = 1; }} {sources} {stores} o[r];')
+            return self._work_after_a_key_moves(ast)
+
+        self.assertWorkGrowsLinearly(work, 25)
+
+    @staticmethod
+    def _work_after_a_key_moves(ast: JsScript) -> int:
+        cache = ModelCache(ast)
+        cache.binding_records
+        one = next(node for node in ast.walk() if isinstance(node, JsNumericLiteral) and node.value == 1)
+        _replace_in_parent(one, JsStringLiteral(value='constructor', raw='\'constructor\''))
+        with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
+            cache.model
+            return lines_executed(lambda: cache.binding_records)
 
     def test_a_reference_added_to_a_contained_variable_with_many_costs_the_layer_work_not_growing_with_them(self):
         def work(count: int) -> int:
