@@ -1783,11 +1783,15 @@ def _pcode_dump(
         offset += 2
         offset, num_lines = _get_var(module_data, offset, endian, False)
         pcode_start = offset + num_lines * 12 + 10
+        bytes_left_to_decode = len(module_data)
         for _ in range(num_lines):
             offset += 4
             offset, line_length = _get_var(module_data, offset, endian, False)
             offset += 2
             offset, line_offset = _get_var(module_data, offset, endian, True)
+            if (bytes_left_to_decode := bytes_left_to_decode - line_length) < 0:
+                logger.warning('p-code lines cover more bytes than the module stream holds; the remaining lines are skipped')
+                break
             opcodes = ctx.dump_line(module_data, pcode_start + line_offset, line_length)
             lines.append(PCodeLine(opcodes))
     except Exception as exc:

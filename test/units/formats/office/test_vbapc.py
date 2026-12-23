@@ -3,8 +3,10 @@ import inspect
 import re
 import lzma
 import functools
+import struct
 
 from refinery.lib.ole.decompiler import vba_string_literal
+from refinery.lib.ole.file import OleFile
 from refinery.lib.ole.vba import copytoken_help
 
 from ... import TestUnitBase
@@ -336,6 +338,23 @@ class TestVBAPC(VBAUnitTestBase):
             second_argument + first_argument_position.to_bytes(4, 'little'),
         )
         self.assertEqual(self._modules(looped), self._modules(project))
+
+    def test_lines_that_cover_the_same_bytes_do_not_multiply_the_disassembly(self):
+        project = self._project(STOMPED_DOCM)
+        module = bytes(OleFile(project).openstream('VBA/ThisDocument').read())
+        line_table, pcode, pcode_length = 0x9E5, 0x197F, 5586
+
+        def disassembly_size(lines: int) -> int:
+            patched = bytearray(module)
+            patched[pcode:pcode + pcode_length] = bytes(pcode_length)
+            for k in range(lines):
+                struct.pack_into('<H', patched, line_table + 12 * k + 4, pcode_length)
+                struct.pack_into('<I', patched, line_table + 12 * k + 8, 0)
+            document = bytearray(project)
+            OleFile(document).write_stream('VBA/ThisDocument', patched)
+            return sum(len(chunk) for chunk in document | self.load())
+
+        self.assertWorkDoesNotGrow(disassembly_size, 10)
 
     def test_a_compound_file_that_cannot_be_opened_is_an_error(self):
         data = self.download_sample(DOC)[:0x1000]
