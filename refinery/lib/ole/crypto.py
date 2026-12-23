@@ -390,6 +390,8 @@ _ALGORITHM_HASH = {
 _BLK_KEY_ENCRYPTED_KEY_VALUE = bytearray(
     [0x14, 0x6E, 0x0B, 0xE7, 0xAB, 0xAC, 0xD0, 0xD6])
 
+_AGILE_SPIN_COUNT_MAX = 10_000_000
+
 
 def _get_hash_func(algorithm: str):
     return _ALGORITHM_HASH.get(algorithm, sha1)
@@ -409,6 +411,8 @@ class ECMA376Agile:
         algorithm: str,
         spin: int,
     ):
+        if spin > _AGILE_SPIN_COUNT_MAX:
+            raise DecryptionError(F'The spin count {spin} is above the limit of {_AGILE_SPIN_COUNT_MAX}.')
         h = _get_hash_func(algorithm)
         hobj = h(salt + password.encode('UTF-16LE'))
         for i in range(spin):

@@ -1,3 +1,6 @@
+from refinery.lib.ole.crypto import DecryptionError
+from refinery.lib.ole.file import OleFile
+
 from ... import TestUnitBase
 from .test_doctxt import PARAGRAPHS
 
@@ -58,6 +61,16 @@ class TestOfficeCrypt(TestUnitBase):
         output = data | unit | doctxt | str
         self.assertIn('Encrypted DOCX Test', output)
         self.assertIn('ECMA-376 Agile encryption in modern Word format', output)
+
+    def test_an_agile_spin_count_above_the_limit_of_the_format_is_refused(self):
+        document = bytearray(self.download_sample('cdcbbbd7676384514b280200a3deab7d69e57010353b7e1bf96956a07690e0ff'))
+        ole = OleFile(document)
+        info = bytes(ole.openstream('EncryptionInfo').read())
+        info = info.replace(B'?>\r\n<', B'?><', 1).replace(B'spinCount="100000"', B'spinCount="10000001"', 1)
+        ole.write_stream('EncryptionInfo', info)
+        with self.assertRaises(DecryptionError) as refusal:
+            list(document | self.load('test123'))
+        self.assertEqual(str(refusal.exception), 'The spin count 10000001 is above the limit of 10000000.')
 
     def test_ppt_rc4_cryptoapi(self):
         unit = self.load('test123')
