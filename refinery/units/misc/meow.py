@@ -200,17 +200,11 @@ class meow(Unit):
             if not enc.folders or enc.pack_info is None:
                 raise ValueError('7z encoded header has no folders or pack info')
             folder = enc.folders[0]
-            pack_offset = SIGNATURE_HEADER_SIZE + enc.pack_info.pack_pos
+            packed_streams = enc.packed_streams(view)[0]
             if any(c.codec_id == CODEC_AES256SHA256 for c in folder.coders):
                 if (method := self._hashcat_7z_method(folder)) is None:
                     raise ValueError('7z header is encrypted with coders that hashcat cannot verify')
-                packed = bytes(view[pack_offset:pack_offset + enc.pack_info.sizes[0]])
-                return self._hash_7z_folder(folder, method, packed)
-            packed_streams: list[memoryview] = []
-            offset = pack_offset
-            for size in enc.pack_info.sizes:
-                packed_streams.append(view[offset:offset + size])
-                offset += size
+                return self._hash_7z_folder(folder, method, bytes(packed_streams[0]))
             header_data = decompress_folder(folder, packed_streams)
             inner_reader = StructReader(memoryview(header_data))
             inner_prop = inner_reader.u8()
@@ -224,32 +218,24 @@ class meow(Unit):
 
         if header.pack_info is None:
             raise ValueError('7z archive has no pack info')
-        pack_offset = SIGNATURE_HEADER_SIZE + header.pack_info.pack_pos
-        offset = pack_offset
-        pack_starts: list[int] = []
-        for size in header.pack_info.sizes:
-            pack_starts.append(offset)
-            offset += size
-        substreams = header.substreams
+        packed_by_folder = header.packed_streams(view)
         encrypted = False
-        first_packed_stream = 0
-        first_stream = 0
         for fi, folder in enumerate(header.folders):
-            pi = first_packed_stream
-            si = first_stream
-            first_packed_stream += len(folder.packed_indices)
-            first_stream += substreams.num_unpack_streams[fi] if substreams else 1
             if not any(c.codec_id == CODEC_AES256SHA256 for c in folder.coders):
                 continue
             encrypted = True
             if (method := self._hashcat_7z_method(folder)) is None:
                 continue
-            packed = bytes(view[pack_starts[pi]:pack_starts[pi] + header.pack_info.sizes[pi]])
+            packed = bytes(packed_by_folder[fi][0])
             crc: int | None = folder.crc
             crc_len: int | None = None
-            if crc is None and substreams and si < len(substreams.crcs):
-                crc = substreams.crcs[si]
-                crc_len = substreams.unpack_sizes[si]
+            if (
+                crc is None
+                and header.substreams is not None
+                and (stream := next(header.folder_streams(fi), None)) is not None
+            ):
+                crc = stream.crc
+                crc_len = stream.size
             return self._hash_7z_folder(folder, method, packed, crc, crc_len)
 
         if encrypted:

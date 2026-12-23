@@ -3,7 +3,6 @@ Pure-Python 7z archive parser and extractor.
 """
 from __future__ import annotations
 
-import itertools
 import weakref
 import zlib
 
@@ -60,7 +59,7 @@ class SzFile:
         archive: SzArchive,
         folder_index: int | None,
         stream_index: int | None,
-        offset: int = 0,
+        offset: int | None = 0,
     ):
         self._entry = entry
         self._archive = archive
@@ -73,7 +72,7 @@ class SzFile:
         return self._entry.name
 
     @property
-    def size(self) -> int:
+    def size(self) -> int | None:
         return self._entry.size
 
     @property
@@ -110,11 +109,21 @@ class SzFile:
         rest of its folder when the function is first called; the folder keeps the data of other
         files only while a function returned for them is alive.
         """
-        if self.is_dir or (fi := self._folder_index) is None:
+        if self.is_dir or not self._entry.has_stream:
             return bytes
+        if (fi := self._folder_index) is None:
+            def missing():
+                raise SzCorruptArchive(F'The header holds no data stream for {self.name}.')
+            return missing
+        if (offset := self._offset) is None or (size := self.size) is None:
+            def unlocated():
+                raise SzCorruptArchive(
+                    F'The header stores no sizes for the substreams of folder {fi}, so the data of'
+                    F' {self.name} cannot be located.')
+            return unlocated
         archive = self._archive
         pw = password or archive._password
-        claim = archive._folder_stream(fi, pw).claim(self._offset, self.size)
+        claim = archive._folder_stream(fi, pw).claim(offset, size)
         crc = self.crc
 
         def extract():
@@ -184,12 +193,7 @@ class SzArchive:
         enc_header = parse_encoded_header(reader)
         if enc_header.pack_info is None or not enc_header.folders:
             raise SzCorruptArchive('Encoded header has no pack info or folders.')
-        pack_offset = SIGNATURE_HEADER_SIZE + enc_header.pack_info.pack_pos
-        packed_streams: list[memoryview] = []
-        offset = pack_offset
-        for size in enc_header.pack_info.sizes:
-            packed_streams.append(self._view[offset:offset + size])
-            offset += size
+        packed_streams = enc_header.packed_streams(self._view)[0]
         folder = enc_header.folders[0]
         header_data = decompress_folder(folder, packed_streams, self._password)
         inner_reader = StructReader(memoryview(header_data))
@@ -202,45 +206,15 @@ class SzArchive:
             raise SzCorruptArchive(F'Unexpected property in decoded header: {inner_prop:#x}')
 
     def _build_file_list(self):
-        assert self._header is not None
-        header = self._header
-        files = header.files
-        folders = header.folders
-        substreams = header.substreams
-        num_unpack_per_folder: list[int] = []
-        if substreams:
-            num_unpack_per_folder = substreams.num_unpack_streams
-        else:
-            num_unpack_per_folder = [1] * len(folders)
-        file_idx = 0
-        stream_offset = 0
-        for fi, folder in enumerate(folders):
-            ns = num_unpack_per_folder[fi] if fi < len(num_unpack_per_folder) else 1
-            position = 0
-            for si in range(ns):
-                while file_idx < len(files) and not files[file_idx].has_stream:
-                    entry = files[file_idx]
-                    self._files.append(SzFile(entry, self, None, None))
-                    file_idx += 1
-                if file_idx < len(files):
-                    entry = files[file_idx]
-                    stream = stream_offset + si
-                    if substreams and stream < len(substreams.unpack_sizes):
-                        entry.size = substreams.unpack_sizes[stream]
-                    elif ns == 1:
-                        entry.size = folder.main_unpack_size
-                    if substreams and stream < len(substreams.crcs):
-                        entry.crc = substreams.crcs[stream]
-                    elif ns == 1:
-                        entry.crc = folder.crc
-                    self._files.append(SzFile(entry, self, fi, si, position))
-                    position += entry.size
-                    file_idx += 1
-            stream_offset += ns
-        while file_idx < len(files):
-            entry = files[file_idx]
-            self._files.append(SzFile(entry, self, None, None))
-            file_idx += 1
+        assert (header := self._header) is not None
+        streams = header.unpack_streams()
+        for entry in header.files:
+            if not entry.has_stream or (stream := next(streams, None)) is None:
+                self._files.append(SzFile(entry, self, None, None))
+                continue
+            entry.size = stream.size
+            entry.crc = stream.crc
+            self._files.append(SzFile(entry, self, stream.folder_index, stream.index, stream.offset))
 
     def _folder_stream(self, folder_index: int, password: str | bytes | None) -> SolidStream:
         key = folder_index, password
@@ -257,22 +231,7 @@ class SzArchive:
         """
         if (table := self._packed) is None:
             assert (header := self._header) is not None
-            if (pack_info := header.pack_info) is None:
-                raise SzCorruptArchive('No pack info in header.')
-            sizes = pack_info.sizes
-            offsets = list(itertools.accumulate(sizes, initial=SIGNATURE_HEADER_SIZE + pack_info.pack_pos))
-            table = []
-            start = 0
-            for folder in header.folders:
-                streams = []
-                for index in range(start, start + len(folder.packed_indices)):
-                    if index < len(sizes):
-                        streams.append(self._view[offsets[index]:offsets[index] + sizes[index]])
-                    else:
-                        streams.append(memoryview(b''))
-                table.append(streams)
-                start = min(start + len(folder.packed_indices), len(sizes))
-            self._packed = table
+            table = self._packed = header.packed_streams(self._view)
         return table[folder_index]
 
     def _folder_encrypted(self, folder_index: int) -> bool:

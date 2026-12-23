@@ -819,3 +819,107 @@ class TestUn7zDirect(TestUnitBase):
         data = self._rebuild_header(new_header)
         ar = SzArchive(data)
         self.assertEqual(len(ar.files), 2)
+
+    def test_a_file_count_above_the_stored_names_lists_the_named_files(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        one_million = bytes.fromhex('CF4042')
+        new_header = old_header[:37] + one_million + old_header[38:]
+        data = self._rebuild_header(new_header)
+        ar = SzArchive(data)
+        self.assertEqual([f.name for f in ar.files], ['testfile.txt', 'testfile2.txt'])
+
+    def test_a_file_count_one_above_the_stored_names_lists_no_name_read_from_another_property(self):
+        data = self._make_modified({37: 0x03})
+        ar = SzArchive(data)
+        self.assertEqual([f.name for f in ar.files], ['testfile.txt', 'testfile2.txt'])
+
+    def test_a_header_cut_inside_the_attributes_keeps_the_attributes_it_stores(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        data = self._rebuild_header(old_header[:136])
+        ar = SzArchive(data)
+        self.assertEqual([(f.name, f.attributes) for f in ar.files], [('testfile.txt', 0x20), ('testfile2.txt', 0)])
+
+    def test_a_file_count_above_the_stored_timestamps_lists_the_files_with_timestamps(self):
+        original = SzArchive(base64.b64decode(self.PLAIN_HEADER))
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        one_million = bytes.fromhex('CF4042')
+        padding_property = bytes([0x19])
+        new_header = old_header[:37] + one_million + old_header[38:45] + padding_property + old_header[46:]
+        data = self._rebuild_header(new_header)
+        ar = SzArchive(data)
+        self.assertEqual([(f.name, f.mtime) for f in ar.files], [('', f.mtime) for f in original.files])
+
+    def test_a_file_count_above_two_to_the_31_minus_one_is_unsupported(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_to_the_31 = bytes.fromhex('F000000080')
+        new_header = old_header[:37] + two_to_the_31 + old_header[38:]
+        data = self._rebuild_header(new_header)
+        with self.assertRaises(SzUnsupportedMethod):
+            SzArchive(data)
+
+    def test_a_file_count_of_two_to_the_31_minus_one_with_two_names_lists_two_files(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_to_the_31_minus_one = bytes.fromhex('F0FFFFFF7F')
+        new_header = old_header[:37] + two_to_the_31_minus_one + old_header[38:]
+        data = self._rebuild_header(new_header)
+        ar = SzArchive(data)
+        self.assertEqual([f.name for f in ar.files], ['testfile.txt', 'testfile2.txt'])
+
+    def test_a_pack_stream_count_above_the_sizes_the_header_stores_is_corrupt(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_to_the_28 = bytes.fromhex('F000000010')
+        new_header = old_header[:4] + two_to_the_28 + old_header[5:]
+        data = self._rebuild_header(new_header)
+        with self.assertRaises(SzCorruptArchive):
+            SzArchive(data)
+
+    def test_a_folder_with_many_substreams_and_no_substream_sizes_lists_files_that_cannot_be_extracted(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_to_the_28 = bytes.fromhex('F000000010')
+        substream_counts = bytes([0x0D]) + two_to_the_28 + bytes([0x01])
+        new_header = old_header[:24] + substream_counts + old_header[34:]
+        data = self._rebuild_header(new_header)
+        ar = SzArchive(data)
+        self.assertEqual([f.name for f in ar.files], ['testfile.txt', 'testfile2.txt'])
+        for f in ar.files:
+            with self.subTest(name=f.name), self.assertRaises(SzCorruptArchive):
+                f.decompress()
+
+    def test_a_substream_count_after_the_substream_sizes_is_corrupt(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_to_the_28 = bytes.fromhex('F000000010')
+        substream_sizes = bytes([0x09])
+        substream_counts = bytes([0x0D]) + two_to_the_28 + bytes([0x01])
+        new_header = old_header[:24] + substream_sizes + substream_counts + old_header[34:]
+        data = self._rebuild_header(new_header)
+        with self.assertRaises(SzCorruptArchive):
+            SzArchive(data)
+
+    def test_files_beyond_the_data_streams_are_listed_and_cannot_be_extracted(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        one_substream_then_none = bytes([0x0D, 0x01, 0x00])
+        new_header = old_header[:24] + one_substream_then_none + old_header[34:]
+        data = self._rebuild_header(new_header)
+        first, second = SzArchive(data).files
+        self.assertEqual((first.name, codecs.decode(first.decompress())), ('testfile.txt', self.TESTFILE_CONTENT))
+        self.assertEqual(second.name, 'testfile2.txt')
+        with self.assertRaises(SzCorruptArchive):
+            second.decompress()
+
+    def test_data_streams_beyond_the_files_are_ignored(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_substreams_then_one = bytes([0x0D, 0x02, 0x01])
+        first_substream_of_ten_bytes = bytes([0x09, 0x0A])
+        new_header = old_header[:24] + two_substreams_then_one + first_substream_of_ten_bytes + old_header[34:]
+        data = self._rebuild_header(new_header)
+        ar = SzArchive(data)
+        self.assertEqual(
+            [(f.name, codecs.decode(f.decompress())) for f in ar.files],
+            [('testfile.txt', self.TESTFILE_CONTENT[:10]), ('testfile2.txt', self.TESTFILE_CONTENT[10:])],
+        )
+
+    def test_xt7z_raises_when_the_only_archive_in_the_input_is_corrupt(self):
+        data = bytearray(base64.b64decode(self.PLAIN_HEADER))
+        data[28] ^= 0xFF
+        with self.assertRaises(SzCorruptArchive):
+            _ = data | self.load() | []

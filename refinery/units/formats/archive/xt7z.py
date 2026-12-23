@@ -22,16 +22,20 @@ class xt7z(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
     """
 
     def unpack(self, data: bytearray):
+        corruption: SzCorruptArchive | None = None
         for match in re.finditer(re.escape(SIGNATURE), data):
             start = match.start()
             if start != 0:
                 self.log_info(F'found a header at offset 0x{start:X}, trying to extract from there.')
             try:
                 yield from self._unpack_from(data, start)
-            except SzCorruptArchive:
-                continue
+            except SzCorruptArchive as corrupt:
+                corruption = corrupt
             else:
                 break
+        else:
+            if corruption is not None:
+                raise corruption
 
     def _unpack_from(self, data: bytearray, zp: int = 0):
         mv = memoryview(data)
@@ -81,6 +85,10 @@ class xt7z(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
                     problem = False
                 except SzUnsupportedMethod as E:
                     raise ValueError(str(E))
+                except SzCorruptArchive:
+                    if pwd is None and trial is None:
+                        raise
+                    problem = True
                 except SzCannotUnpack:
                     problem = True
                 except Exception:
