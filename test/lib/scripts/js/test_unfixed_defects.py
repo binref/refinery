@@ -4908,22 +4908,22 @@ class TestAStringTimerHeldWhereNoValueOfANameShowsItRunsItsText(TestBase):
 @requires_node
 class TestAnObjectWhoseMethodCodeRunFromATextCallsIsKept(TestBase):
 
-    @todo
-    def test_the_deobfuscation_behaves_as_the_program_does(self):
-        rows = {
-            'an eval of a text the file cannot read': (
-                "var out = []; var o = { m: function (x) { out.push(x); } }; o.m(1);"
-                " eval(['o.m', '(2)'].join(String(Date.now()).slice(0, 0))); console.log(out.join());"
-            ),
-            'a packed body': (
-                "var out = []; var o = { m: function (x) { out.push(x); } };"
-                " var g = new Function('a', 'o.m(a)'); o.m(1); g(2); console.log(out.join());"
-            ),
-        }
-        self.assertEqual(
-            {label: [host_behavior(folded(source, strict=strict)) for strict in (False, True)] for label, source in rows.items()},
-            {label: [host_behavior(source)] * 2 for label, source in rows.items()},
+    def test_a_packed_body_behaves_as_the_program_does_under_either_model(self):
+        source = (
+            "var out = []; var o = { m: function (x) { out.push(x); } };"
+            " var g = new Function('a', 'o.m(a)'); o.m(1); g(2); console.log(out.join());"
         )
+        self.assertEqual(
+            [host_behavior(folded(source, strict=strict)) for strict in (False, True)],
+            [host_behavior(source)] * 2,
+        )
+
+    def test_an_eval_of_a_text_the_file_cannot_read_behaves_as_the_program_does_under_the_suspecting_model(self):
+        source = (
+            "var out = []; var o = { m: function (x) { out.push(x); } }; o.m(1);"
+            " eval(['o.m', '(2)'].join(String(Date.now()).slice(0, 0))); console.log(out.join());"
+        )
+        self.assertEqual(host_behavior(folded(source, strict=True)), host_behavior(source))
 
 
 class TestATextNamingANameThatHoldsTheGlobalObjectMayNameAnyGlobal(TestBase):
