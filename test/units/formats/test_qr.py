@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import io
+import tracemalloc
 import unittest
 
 from .. import TestUnitBase
@@ -727,6 +728,20 @@ class TestQRLibrary(unittest.TestCase):
         base = _png(_BYTE_V7_M).convert('L')
         big = base.resize((base.width * 8, base.height * 8), Image.NEAREST)
         self.assertEqual(_decode_qr_image(big), [b'A' * 120])
+
+    def test_enlarged_image_decodes_to_the_same_payload_in_few_traced_bytes_per_pixel(self):
+        from PIL import Image
+        base = _png(_BYTE_V7_M).convert('L')
+        self.assertEqual(_decode_qr_image(base), [b'A' * 120])
+        big = base.resize((base.width * 20, base.height * 20), Image.Resampling.NEAREST)
+        tracemalloc.start()
+        try:
+            payloads = _decode_qr_image(big)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(payloads, [b'A' * 120])
+        self.assertLess(peak / (big.width * big.height), 8)
 
     def test_alphanumeric_out_of_range_is_safe(self):
         from refinery.lib.qr.tables import ECLevel

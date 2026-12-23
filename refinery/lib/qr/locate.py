@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import math
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Sequence
 
 from refinery.lib.qr.tables import ALIGNMENT_POSITIONS, version_size
 
 if TYPE_CHECKING:
     from PIL.Image import Image
+
+BinaryImage = Sequence[Sequence[int]]
 
 
 class FinderPattern(NamedTuple):
@@ -22,42 +24,19 @@ class QRGrid(NamedTuple):
     size: int
 
 
-def _binarize(image: Image) -> list[list[bool]]:
+def _binarize(image: Image) -> list[bytes]:
+    from PIL import ImageChops, ImageFilter
     gray = image.convert('L')
     width, height = gray.size
-    pixels = list(gray.tobytes())
     block = max(width, height) // 8
     if block < 7:
         block = 7
     if block % 2 == 0:
         block += 1
-    integral = [0] * ((width + 1) * (height + 1))
-    stride = width + 1
-    for y in range(height):
-        row_sum = 0
-        for x in range(width):
-            row_sum += pixels[y * width + x]
-            integral[(y + 1) * stride + (x + 1)] = (
-                integral[y * stride + (x + 1)] + row_sum)
-    half = block // 2
-    matrix: list[list[bool]] = []
-    for y in range(height):
-        row: list[bool] = []
-        y0 = max(0, y - half)
-        y1 = min(height - 1, y + half)
-        for x in range(width):
-            x0 = max(0, x - half)
-            x1 = min(width - 1, x + half)
-            count = (y1 - y0 + 1) * (x1 - x0 + 1)
-            total = (
-                integral[(y1 + 1) * stride + (x1 + 1)]
-                - integral[y0 * stride + (x1 + 1)]
-                - integral[(y1 + 1) * stride + x0]
-                + integral[y0 * stride + x0]
-            )
-            row.append(pixels[y * width + x] * count < total)
-        matrix.append(row)
-    return matrix
+    mean = gray.filter(ImageFilter.BoxBlur(block // 2))
+    dark = ImageChops.subtract(mean, gray).point(lambda shortfall: 1 if shortfall else 0)
+    pixels = dark.tobytes()
+    return [pixels[y * width:(y + 1) * width] for y in range(height)]
 
 
 def _check_ratio(counts: list[int]) -> bool:
@@ -76,59 +55,33 @@ def _check_ratio(counts: list[int]) -> bool:
 
 
 def _scan_line_for_patterns(
-    line: list[bool], fixed_coord: float, is_horizontal: bool
+    line: Sequence[int], fixed_coord: float, is_horizontal: bool
 ) -> list[FinderPattern]:
+    pixels = bytes(line)
+    edges: list[int] = []
+    color = 1
+    position = pixels.find(color)
+    while position >= 0:
+        edges.append(position)
+        color ^= 1
+        position = pixels.find(color, position)
+    edges.append(len(pixels))
     candidates: list[FinderPattern] = []
-    n = len(line)
-    i = 0
-    while i < n:
-        if not line[i]:
-            i += 1
+    for start in range(0, len(edges) - 5, 2):
+        counts = [edges[run + 1] - edges[run] for run in range(start, start + 5)]
+        if not _check_ratio(counts):
             continue
-        counts = [0, 0, 0, 0, 0]
-        state = 0
-        while i < n:
-            if line[i] == (state % 2 == 0):
-                counts[state] += 1
-            else:
-                if state == 4:
-                    if _check_ratio(counts):
-                        total = sum(counts)
-                        center = i - total + counts[0] + counts[1] + counts[2] // 2 + counts[2] % 2
-                        module_size = total / 7.0
-                        if is_horizontal:
-                            candidates.append(FinderPattern(
-                                center, fixed_coord, module_size))
-                        else:
-                            candidates.append(FinderPattern(
-                                fixed_coord, center, module_size))
-                    counts[0] = counts[2]
-                    counts[1] = counts[3]
-                    counts[2] = counts[4]
-                    counts[3] = 1
-                    counts[4] = 0
-                    state = 3
-                    i += 1
-                    continue
-                else:
-                    state += 1
-                    counts[state] = 1
-            i += 1
-        if state == 4 and _check_ratio(counts):
-            total = sum(counts)
-            center = i - total + counts[0] + counts[1] + counts[2] // 2 + counts[2] % 2
-            module_size = total / 7.0
-            if is_horizontal:
-                candidates.append(FinderPattern(
-                    center, fixed_coord, module_size))
-            else:
-                candidates.append(FinderPattern(
-                    fixed_coord, center, module_size))
+        center = edges[start + 2] + (counts[2] + 1) // 2
+        module_size = (edges[start + 5] - edges[start]) / 7.0
+        if is_horizontal:
+            candidates.append(FinderPattern(center, fixed_coord, module_size))
+        else:
+            candidates.append(FinderPattern(fixed_coord, center, module_size))
     return candidates
 
 
 def _cross_check_vertical(
-    matrix: list[list[bool]], cx: int, cy: int, expected_count: int,
+    matrix: BinaryImage, cx: int, cy: int, expected_count: int,
 ) -> float:
     height = len(matrix)
     counts = [0, 0, 0, 0, 0]
@@ -169,7 +122,7 @@ def _cross_check_vertical(
 
 
 def _cross_check_horizontal(
-    matrix: list[list[bool]], cx: int, cy: int, expected_count: int,
+    matrix: BinaryImage, cx: int, cy: int, expected_count: int,
 ) -> float:
     width = len(matrix[0])
     counts = [0, 0, 0, 0, 0]
@@ -210,7 +163,7 @@ def _cross_check_horizontal(
 
 
 def _cross_check_diagonal(
-    matrix: list[list[bool]], cx: int, cy: int, expected_count: int,
+    matrix: BinaryImage, cx: int, cy: int, expected_count: int,
 ) -> bool:
     height = len(matrix)
     width = len(matrix[0])
@@ -255,7 +208,7 @@ def _cross_check_diagonal(
     return abs(total - expected_count) <= expected_count * 0.5
 
 
-def _find_finder_patterns(matrix: list[list[bool]]) -> list[FinderPattern]:
+def _find_finder_patterns(matrix: BinaryImage) -> list[FinderPattern]:
     height = len(matrix)
     width = len(matrix[0]) if height else 0
     candidates: list[FinderPattern] = []
@@ -415,7 +368,7 @@ def _transform_point(
 
 
 def _find_alignment_pattern(
-    matrix: list[list[bool]],
+    matrix: BinaryImage,
     coeffs: list[float],
     expected_x: float,
     expected_y: float,
@@ -438,7 +391,7 @@ def _find_alignment_pattern(
 
 
 def _check_alignment_at(
-    matrix: list[list[bool]], cx: int, cy: int, module_size: float = 1.0,
+    matrix: BinaryImage, cx: int, cy: int, module_size: float = 1.0,
 ) -> bool:
     height = len(matrix)
     width = len(matrix[0])
@@ -462,7 +415,7 @@ def _check_alignment_at(
 
 
 def _sample_grid(
-    matrix: list[list[bool]],
+    matrix: BinaryImage,
     top_left: FinderPattern,
     top_right: FinderPattern,
     bottom_left: FinderPattern,
@@ -511,7 +464,7 @@ def _sample_grid(
             ix = int(px)
             iy = int(py)
             if 0 <= ix < width and 0 <= iy < height:
-                grid_row.append(matrix[iy][ix])
+                grid_row.append(bool(matrix[iy][ix]))
             else:
                 grid_row.append(False)
         grid.append(grid_row)
