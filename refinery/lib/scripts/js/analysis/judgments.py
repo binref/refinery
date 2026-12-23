@@ -254,18 +254,18 @@ like `_SPEC_GLOBAL_INTRINSICS`, but resting on that host assumption rather than 
 _GLOBAL_DATA_PROPERTIES = _SPEC_GLOBAL_INTRINSICS | _HOST_GLOBAL_INTRINSICS
 
 _POISON_PILL_PROPERTIES = frozenset({'caller', 'arguments', '__proto__'})
-
-_PROTOTYPE_REPLACING_KEY = '__proto__'
-"""
-The key a write through which replaces the prototype of what it writes, so that a read passing it
-then passes prototypes no question about the chain names.
-"""
 """
 Property names whose read is never treated as getter-free even off an otherwise trusted base. `caller`
 and `arguments` are the poison-pill accessors on strict and built-in functions — reading one may throw a
 `TypeError` — and `__proto__` is an `Object.prototype` accessor rather than an own data slot. A read of
 one carries a possible throw or accessor call, so it is not the plain field read the getter-safe base
 rule would otherwise clear.
+"""
+
+_PROTOTYPE_REPLACING_KEY = '__proto__'
+"""
+The key a write through which replaces the prototype of what it writes, so that a read passing it
+then passes prototypes no question about the chain names.
 """
 
 _EXPORTS = frozenset({'exports'})
@@ -612,17 +612,6 @@ class RunRecords:
             return True
         self.refuse()
         return False
-
-    @read_path(ReadKind.RUN, yes=(RunFact.BOUNDED,), no=(RunFact.UNBOUNDED,))
-    def bounded(self, writes: IntrinsicWrites) -> bool:
-        """
-        Whether the write scan *writes*, as the run reads it, bounds the keys of every write it
-        makes through a value no name leads to
-        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless_unbounded`). A
-        caller that refuses a fold because of a no tells the run (`RunRecords.refuse`); one that
-        asks only to learn whether a slower question is due tells nothing.
-        """
-        return not writes.ownerless_unbounded
 
     def refuse(self) -> None:
         """
@@ -1992,22 +1981,10 @@ class EffectJudgments:
         answers `True` for every key, and so does a name outside
         `refinery.lib.scripts.js.analysis.intrinsics.KEYED_WRITE_ROOTS`, which the scan records
         nothing about at all. A write through a value no name leads to under a key the scan cannot
-        bound is no part of the answer, which every analysis kept across passes reads: a fold that
-        calls a method asks it apart (`keys_bounded`).
+        bound is no part of the answer: a fold that reads a chain or converts an object asks it
+        through `builtin_writes_followed`.
         """
         return self.intrinsic_writes.key_written(name, key)
-
-    def keys_bounded(self) -> bool:
-        """
-        Whether every write through a value no name leads to stores under keys the scan bounds
-        (`RunRecords.bounded`): one that may store under any key, as `[][k][q] = f` does for a `q`
-        that may hold anything, may have replaced any method a fold calls. Only a fold asks it, as
-        a question about the run; a no is told the run, which may assume the write stores nothing.
-        """
-        if self._records.bounded(self.intrinsic_writes):
-            return True
-        self._records.refuse()
-        return False
 
     def builtin_keys_unwritten(self, owner: str, keys: Iterable[str]) -> bool:
         """
@@ -2699,12 +2676,11 @@ class EffectJudgments:
         """
         Whether the method the call through *callee* reads off the built-in *owner* names is one the
         program writes neither by name nor through a value no name leads to, with every key it reads
-        besides (`method_keys_unwritten`), and no write through such a value may store under any
-        key (`keys_bounded`). A method under a key the text does not spell is no built-in a fold
-        looks up.
+        besides (`method_keys_unwritten`). A method under a key the text does not spell is no
+        built-in a fold looks up.
         """
         method = key_text(callee)
-        return method is None or self.method_keys_unwritten(owner, method) and self.keys_bounded()
+        return method is None or self.method_keys_unwritten(owner, method)
 
     def _is_trusted_global_read(self, member: JsMemberExpression) -> bool:
         """

@@ -1088,12 +1088,51 @@ A_FUNCTION_HANDED_ON_WHERE_THE_FOLD_DOES_NOT_REACH = {
         '''),
         prints('1', '4', 'function W(a) { return a + 1; }'),
     ),
+    'converted once by a fold and once at run time': Program(
+        inspect.cleandoc('''
+            function W(a) { return a + 1; }
+            var t = '' + W;
+            console.log([W].join('') === t);
+        '''),
+        prints('true'),
+    ),
 }
 
 
 @requires_node
 @one_expected_failure_per_program(A_FUNCTION_HANDED_ON_WHERE_THE_FOLD_DOES_NOT_REACH, todo)
 class TestAFunctionHandedOnIsConvertedToItsWrittenTextWhereNoFoldReachesIt(TestBase):
+    pass
+
+
+A_FUNCTION_THE_INTERPRETER_TAKES_FOR_ANOTHER = {
+    'declared twice in one body': Program(
+        inspect.cleandoc('''
+            function g() {
+                function W(a) { return a + 1; }
+                var s = W(1);
+                function W(a) { return a + 2; }
+                return s;
+            }
+            console.log(g());
+        '''),
+        prints('3'),
+    ),
+    'a closure of each call of one declaration': Program(
+        inspect.cleandoc('''
+            function g() { function W(a) { return a + 1; } return [W]; }
+            function h() { var a = g(), b = g(); return a[0] === b[0]; }
+            console.log(h());
+        '''),
+        prints('false'),
+        Reading.SCRIPT,
+    ),
+}
+
+
+@requires_node
+@one_expected_failure_per_program(A_FUNCTION_THE_INTERPRETER_TAKES_FOR_ANOTHER, backlog)
+class TestAFunctionTheInterpreterHoldsIsTheOneTheCallMakes(TestBase):
     pass
 
 

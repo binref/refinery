@@ -172,17 +172,13 @@ class RunFact(enum.Enum):
     """
     A fact of the state of one deobfuscation run, which no analysis keeps, since it changes while
     the tree stands: that the write scan follows every write on a built-in object as the run reads
-    it (*FOLLOWED*) or does not (*UNFOLLOWED*), that it bounds the keys of every write it makes
-    through a value no name leads to as the run reads it (*BOUNDED*) or does not (*UNBOUNDED*),
-    and that the tree is the one the run settled
+    it (*FOLLOWED*) or does not (*UNFOLLOWED*), and that the tree is the one the run settled
     (*SETTLED*) or is not (*UNSETTLED*), each the answer a question gave; that a fold was refused
     because the scan does not follow every write (*REFUSED*), and that a fold waits for the settled
     tree (*DEFERRED*), each told the run (`refinery.lib.scripts.js.analysis.judgments.RunRecords`).
     """
     FOLLOWED = 'followed'
     UNFOLLOWED = 'unfollowed'
-    BOUNDED = 'bounded'
-    UNBOUNDED = 'unbounded'
     SETTLED = 'settled'
     UNSETTLED = 'unsettled'
     REFUSED = 'refused'
@@ -191,7 +187,6 @@ class RunFact(enum.Enum):
 
 ASKED_OF_THE_RUN: tuple[tuple[RunFact, RunFact], ...] = (
     (RunFact.FOLLOWED, RunFact.UNFOLLOWED),
-    (RunFact.BOUNDED, RunFact.UNBOUNDED),
     (RunFact.SETTLED, RunFact.UNSETTLED),
 )
 """

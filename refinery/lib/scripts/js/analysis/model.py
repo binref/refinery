@@ -216,6 +216,7 @@ from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
 from refinery.lib.scripts.js.utf16 import from_code_units
 
 if TYPE_CHECKING:
+    from refinery.lib.scripts.js.analysis.intrinsics import WrittenPart
     from refinery.lib.scripts.js.analysis.pieces import (
         Growth,
         Piece,
@@ -4894,21 +4895,33 @@ def _reaches_beyond_its_names(source: str, function: bool, environment: HostEnvi
     if held:
         return bool(found)
     from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
-    from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
+    from refinery.lib.scripts.js.analysis.intrinsics import written_parts
     from refinery.lib.scripts.js.analysis.summaries import global_installs, intrinsics_pristine
     with apart():
         model = build_semantic_model(JsParser(from_code_units(source)).parse(), environment, trust_eval=True)
-        writes = build_intrinsic_writes(model)
+        parts = written_parts(model).values()
         found = (
             not intrinsics_pristine(model)
             or not global_installs(model).pristine
             or any(environment.has_a_global(name) for name in model.root_scope.bindings)
-            or any(keys is None or keys for keys in writes.keys.values())
-            or writes.ownerless != NO_KEY
-            or writes.ownerless_unbounded
+            or any(_writes_a_watched_key(part) for part in parts)
         )
     _held_reaches.put(source, (function, environment), found)
     return found
+
+
+def _writes_a_watched_key(part: WrittenPart) -> bool:
+    """
+    Whether the code of the unit *part* scans writes a key of a watched built-in, under a key the
+    scan names or one it cannot bound (a name it records as written with unbounded keys), or writes
+    through a value no name leads to. A binding is no write here, since a part holds no binding,
+    and neither is a watched name handed on, whose keys the part leaves unbounded without recording
+    the name written: code from a text that hands a built-in back is accepted.
+    """
+    for name, keys in part.keys.items():
+        if keys or keys is None and name in part.names:
+            return True
+    return part.ownerless != NO_KEY or part.ownerless_unbounded
 
 
 def _read_source(source: str, function: bool, environment: HostEnvironment) -> CodeReading | None:

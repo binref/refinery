@@ -954,7 +954,7 @@ def _arr_flat(arr: list, args: list[Value]) -> Value:
             # so a hole is skipped there rather than read or carried into the result.
             if item is JS_HOLE:
                 continue
-            if isinstance(item, list) and d > 0:
+            if isinstance(item, list) and not isinstance(item, JsBuffer) and d > 0:
                 result.extend(_flatten(item, d - 1, nesting + 1))
             else:
                 result.append(item)
@@ -1580,7 +1580,7 @@ def _buffer_includes(buf: list, args: list[Value]) -> Value:
     return _buffer_search(buf, args, True) != -1
 
 
-_FLATTENING_METHODS = frozenset({'flat', 'flatMap'})
+_FLATTENING_METHODS = frozenset({'flat'})
 """
 The methods of `Array.prototype` that read the elements of the arrays their receiver holds as well,
 holes among them.
@@ -2709,8 +2709,6 @@ class JsInterpreter:
                 effects = self._effects
                 if effects is not None and not effects.method_keys_unwritten(static_name, method_name):
                     raise InterpreterError
-                if effects is not None and not effects.keys_bounded():
-                    raise InterpreterError
                 self._require_convertible_values(args)
                 return builtin.function(args)
             raise InterpreterError
@@ -2841,9 +2839,7 @@ class JsInterpreter:
         language installs, or may not read what the receiver holds: the prototype that supplies the
         methods of its type is written (`_prototype_is_intact`); the program may write the method
         or a key it reads besides, by name or through a value no name leads to
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`), or
-        under a key the scan cannot bound
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.keys_bounded`); a
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`); a
         `Buffer` takes the method from the chain of a `Uint8Array.prototype` the program writes
         (*borrowed*,
         `refinery.lib.scripts.js.analysis.judgments.EffectJudgments.typed_array_chain_unwritten`);
@@ -2860,7 +2856,7 @@ class JsInterpreter:
         if effects is None:
             return
         owner = PROTOTYPE_OWNERS.get(value_type.__name__)
-        if owner is None or not effects.method_keys_unwritten(owner, method) or not effects.keys_bounded():
+        if owner is None or not effects.method_keys_unwritten(owner, method):
             raise InterpreterError
         if borrowed and not effects.typed_array_chain_unwritten():
             raise InterpreterError
@@ -2883,20 +2879,23 @@ class JsInterpreter:
         Refuse where stepping the iterator the prototype of *iterated* supplies may not yield what
         it holds: the program may write the `next` that steps it, by name or through a value no
         name leads to
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_keys_unwritten`) or
-        under a key the scan cannot bound
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.keys_bounded`), or
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_keys_unwritten`), or
         *iterated* is a list with a hole where its chain may supply a value
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.array_holes_unwritten`).
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.array_holes_unwritten`). A
+        `Buffer` takes its iterator from the chain of `Uint8Array.prototype`
+        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.typed_array_chain_unwritten`).
         Without an effect model the assumption is the caller's, as for `_callee_is_intact`.
         """
         effects = self._effects
         if effects is None:
             return
         owner = PROTOTYPE_OWNERS.get(type(iterated).__name__)
-        if owner is None or not effects.builtin_keys_unwritten(owner, _ITERATOR_STEP) or not effects.keys_bounded():
+        if owner is None or not effects.builtin_keys_unwritten(owner, _ITERATOR_STEP):
             raise InterpreterError
-        if isinstance(iterated, list) and not effects.array_holes_unwritten(iterated):
+        if isinstance(iterated, JsBuffer):
+            if not effects.typed_array_chain_unwritten():
+                raise InterpreterError
+        elif isinstance(iterated, list) and not effects.array_holes_unwritten(iterated):
             raise InterpreterError
 
     def _chain_is_intact(self, value_type: type) -> bool:

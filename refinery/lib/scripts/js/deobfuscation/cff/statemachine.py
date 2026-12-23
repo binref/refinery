@@ -5919,12 +5919,14 @@ class JsStateMachineUnflattening(PinnedUnitTransformer):
         (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.chain_roots_unwritten`), or
         at least not this key
         (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.key_written`), as a file
-        patching another key of `Object`, such as a polyfill, does not.
+        patching another key of `Object`, such as a polyfill, does not; and no write through a value
+        no name leads to may store the key
+        (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.written_for_no_owner`).
         """
         scan = self.held_models().intrinsic_writes
-        return property_absent_from_written_chain(None, dict, key) and (
-            scan.chain_roots_unwritten(dict) or not scan.key_written('Object', key)
-        )
+        if not property_absent_from_written_chain(None, dict, key) or scan.written_for_no_owner('Object', key):
+            return False
+        return scan.chain_roots_unwritten(dict) or not scan.key_written('Object', key)
 
     def look(self, program: Node, unit: Node) -> None:
         """

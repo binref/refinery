@@ -424,10 +424,25 @@ class TestABufferMethodTakenFromUint8ArrayRunsTheReplacementTheProgramInstalls(T
                 'Uint8Array.prototype.valueOf = function () { return \'X\'; };'
                 ' function f() { return Buffer.from(\'ab\') + \'\'; } console.log(f());'
             ),
+            (
+                'Uint8Array.prototype[Symbol.iterator] = function* () { yield \'X\'; };'
+                ' function f() { var s = \'\'; for (var b of Buffer.from(\'a\')) { s += b; } return s; } console.log(f());'
+            ),
         ]
         self.assertEqual(
             {(source, strict): host_behavior(folded(source, strict=strict)) for source in rows for strict in (False, True)},
             {(source, strict): host_behavior(source) for source in rows for strict in (False, True)},
+        )
+
+
+@requires_node
+class TestABufferAnArrayHoldsIsOneElementOfWhatFlatGives(TestJsDeobfuscator):
+
+    def test_under_either_model(self):
+        source = 'function f() { return [Buffer.from(\'ab\')].flat().length; } console.log(f());'
+        self.assertEqual(
+            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
+            {strict: host_behavior(source) for strict in (False, True)},
         )
 
 

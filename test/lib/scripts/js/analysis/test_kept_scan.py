@@ -838,6 +838,25 @@ class TestTheScanUnderASpeculation(KeptAnalysisTest):
                 cache.intrinsic_writes
         self.assertEqual(served, [{'Object': frozenset({'a'}), 'Array': frozenset({'x'})}])
 
+    def test_a_name_written_later_refutes_a_speculation_only_where_a_fold_may_trust_it_as_a_built_in(self):
+        refuted: dict[str, bool] = {}
+        for name in ('_H', 'escape'):
+            ast = _parse('''
+                var p = [].constructor;
+                function f() { p.x = 1; var o = {}; o.__proto__[k()] = 1; }
+                function h() { return 0; }
+            ''')
+            cache = ModelCache(ast)
+            refuted[name] = False
+            try:
+                with cache.speculating():
+                    cache.intrinsic_writes
+                    _prepend(_body(ast, 'h'), F'{name} = 1;')
+                    cache.intrinsic_writes
+            except SpeculationRefuted:
+                refuted[name] = True
+        self.assertEqual(refuted, {'_H': False, 'escape': True})
+
     def test_a_run_reading_the_model_alone_still_assumes_inside_a_pin_it_enters_after_an_edit_the_scan_would_refute(self):
         ast = _parse('''
             var p = [].constructor;

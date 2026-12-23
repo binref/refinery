@@ -563,9 +563,8 @@ class IntrinsicWrites:
         that may be any built-in object, under a key the scan bounds (`ownerless`). A name whose
         written keys cannot be bounded answers `True` for every key, and so does a name outside
         `KEYED_WRITE_ROOTS`, which the scan records nothing about at all. A write through such a
-        value under a key the scan cannot bound (`ownerless_unbounded`) is no part of the answer:
-        a fold asks it apart, as a question about the run
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.keys_bounded`). See
+        value under a key the scan cannot bound (`ownerless_unbounded`) is no part of the answer: it
+        leaves the scan not following every write (`followable`), which a fold asks apart. See
         `refinery.lib.scripts.js.analysis.effects.EffectModel.global_key_written` for why the
         question is asked of a name rather than of a receiver.
         """
@@ -738,15 +737,16 @@ class WriteSpeculation:
     every write and records no more discharges it, and every later build is presented as it is.
 
     A run that ends discharged may keep its result. Each fold it made before the discharge read the
-    record of some build, its names, its keys and the keys written through no name
-    (`IntrinsicWrites.ownerless`), and assumed nothing outside that record is written. No build
-    records more than the one before, so the record of the discharging build, R, is part of every
-    earlier one. Take an execution and the first write outside the record a fold relied on, if one
-    happens: up to that moment every fold's premise held, so the discharged tree behaves alike up to
-    it and makes the same write. That tree has no write the scan does not follow by name or by a
-    key it bounds, so the write is in R, and so in every earlier record: no fold relied on its
-    absence. So no such write happens. Code a splice brings in after the discharge is read by the
-    scan as it is, as in any run.
+    record of some build, its keys, the keys written through no name (`IntrinsicWrites.ownerless`)
+    and those of its names a fold may trust as a built-in (`_a_fold_may_trust`), the only names a
+    fold relies on being unwritten: it runs the built-in a name names or reads what a host holds
+    under it. No build records more of these than the one before, so that part of the record of
+    the discharging build, R, is part of every earlier one. Take an execution and the first write a
+    fold relied on being absent, if one happens: up to that moment every fold's premise held, so
+    the discharged tree behaves alike up to it and makes the same write. That tree has no write the
+    scan does not follow by name or by a key it bounds, so the write is in R, and so in every
+    earlier record: no fold relied on its absence. So no such write happens. Code a splice brings
+    in after the discharge is read by the scan as it is, as in any run.
     """
 
     def __init__(self):

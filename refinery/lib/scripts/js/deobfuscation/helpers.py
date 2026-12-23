@@ -463,7 +463,10 @@ def property_absent_from_written_chain(
     `property_provably_absent`, which keeps both arms and gains nothing by the weaker question. A
     write through a value no name leads to under a key the scan bounds is asked of *key* here as
     well (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.key_unwritten_for_no_owner`),
-    since no name answers for it.
+    since no name answers for it. Whether the scan follows every write is not asked, for the
+    reason the reflection term is not: a store under two keys only the run knows, as a cache's
+    `c[a][b] = v`, would then refuse the whole pass in every file holding one, while the folds of
+    one expression, which ask it, refuse where such a store may reach the key.
     """
     if effects is None:
         return _absent(value_type, key, None)
@@ -493,11 +496,20 @@ def property_is_inherited_from_an_intact_chain(
     `property_provably_absent` refuses. The two are the halves of one read, and a half that answers
     under a reflective surface the other half declines under is a read decided by which half
     happened to be asked: an unresolvable `eval` that deleted `toString` would leave
-    `'toString' in o` folding to `true` while `'zz' in o` refused.
+    `'toString' in o` folding to `true` while `'zz' in o` refused. For the same reason it asks what
+    that half asks of the writes through a value no name leads to: whether the scan follows each,
+    and whether one may write *key* (`EffectModel.chain_key_unwritten`), as
+    `delete [][k].prototype.join` takes `join` away from every array.
     """
     if not property_is_inherited(value_type, key):
         return False
-    return effects is None or effects.read_chain_intact(value_type)
+    if effects is None:
+        return True
+    return (
+        effects.builtin_writes_followed()
+        and effects.read_chain_intact(value_type)
+        and effects.chain_key_unwritten(value_type, key)
+    )
 
 
 def property_is_inherited_from_an_unwritten_chain(
@@ -509,12 +521,13 @@ def property_is_inherited_from_an_unwritten_chain(
     `property_is_inherited_from_an_intact_chain` for a caller the tampering oracle has cleared at
     an anchor: the chain is asked `EffectModel.chain_roots_unwritten` — the same half
     `property_absent_from_written_chain` takes — so an anchored execution answers the two halves of
-    one read under one chain question. A caller that has not asked the oracle takes the intact-chain
-    question, whose reflection term is what the oracle's clearance replaces.
+    one read under one chain question, the keys written through a value no name leads to included
+    (`EffectModel.key_unwritten_for_no_owner`). A caller that has not asked the oracle takes the
+    intact-chain question, whose reflection term is what the oracle's clearance replaces.
     """
     if not property_is_inherited(value_type, key):
         return False
-    return effects is None or effects.chain_roots_unwritten(value_type)
+    return effects is None or effects.chain_roots_unwritten(value_type) and effects.key_unwritten_for_no_owner(key)
 
 
 def property_is_inherited(value_type: type, key: str) -> bool:

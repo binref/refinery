@@ -121,18 +121,6 @@ from refinery.lib.scripts.js.synth import JsSynthesizer
 from refinery.lib.scripts.pipeline import PassRecords
 from refinery.lib.scripts.unitpass import Reach
 
-_ASKED_WHAT_THE_RUN_ASSUMES = frozenset({
-    RunFact.BOUNDED,
-    RunFact.FOLLOWED,
-    RunFact.UNBOUNDED,
-    RunFact.UNFOLLOWED,
-})
-"""
-The facts a run notes where it asked a question whose answer the assumption that every write the
-scan does not follow writes nothing decides: whether the scan follows every write, and whether it
-bounds the keys of every write through a value no name leads to.
-"""
-
 __all__ = [
     'JsPassRecords',
     'PassRecordDisagrees',
@@ -171,11 +159,9 @@ class _Entry(NamedTuple):
     """
     What one run of a pass left at *version* of the tree: whether the run assumed that the writes
     the scan does not follow write nothing (*assuming*), where it asked whether the scan follows
-    every write or bounds the keys of every write through a value no name leads to
-    (`_ASKED_WHAT_THE_RUN_ASSUMES`), and whether the tree was settled (*settled*), where it asked
-    that, each `None` where it did not ask; and whether it told the run that a fold was refused
-    because the scan does not follow every write (*refused*) or that a fold waits for the settled
-    tree (*deferred*).
+    every write, and whether the tree was settled (*settled*), where it asked that, each `None`
+    where it did not ask; and whether it told the run that a fold was refused because the scan does
+    not follow every write (*refused*) or that a fold waits for the settled tree (*deferred*).
     """
     version: int
     assuming: bool | None
@@ -190,7 +176,7 @@ class _Entry(NamedTuple):
         """
         return cls(
             state.version,
-            state.assuming if facts & _ASKED_WHAT_THE_RUN_ASSUMES else None,
+            state.assuming if RunFact.FOLLOWED in facts or RunFact.UNFOLLOWED in facts else None,
             state.settled if RunFact.SETTLED in facts or RunFact.UNSETTLED in facts else None,
             RunFact.REFUSED in facts,
             RunFact.DEFERRED in facts,
