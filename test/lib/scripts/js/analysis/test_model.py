@@ -2249,6 +2249,12 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
                 ['1', '2'],
             ),
             'another parameter named caller' : ('function f(p, caller) { return p; } f(1); f(2);', ['1', '2']),
+            'a name holding it'              : ('function f(p) { return p; } var g = f; g(1); f(2);', ['1', '2']),
+            'a name assigned it'             : ('function f(p) { return p; } var g; g = f; g(1); f(2);', ['1', '2']),
+            'a name of a function holding it': ('function f(p) { return p; } (function () { var g = f; g(1); })(); f(2);', ['1', '2']),
+            'a name holding a name holding it': ('function f(p) { return p; } var g = f, h = g; h(1); g(2);', ['1', '2']),
+            'a name holding an expression'   : ('var f = function (p) { return p; }; var g = f; g(1); f(2);', ['1', '2']),
+            'a name holding it constructing' : ('function f(p) { this.p = p; } var g = f; new g(1); new f(2);', ['1', '2']),
             'the prototype of new.target'    : (
                 'class B { constructor() { Object.setPrototypeOf(this, new.target.prototype); } }'
                 ' class C extends B { constructor(p) { super(); } } new C(1); new C(2);',
@@ -2288,11 +2294,23 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
                 ' class C extends B { constructor(p) { super(); } } new C(1);'
             ),
             'a subclass of a built-in'       : 'class C extends RegExp { constructor(p) { super(p); } } new C(1);',
+            'a name holding it written again': 'function f(p) { return p; } var g = f; g = h; g(2); f(1);',
+            'a name holding it handed on'    : 'function f(p) { return p; } var g = f; [2].forEach(g); f(1);',
+            'a name holding it in a sequence': 'function f(p) { return p; } var g = (0, f); g(2); f(1);',
+            'a name holding a used store'    : 'function f(p) { return p; } var g, h = (g = f); g(2); f(1);',
+            'a name holding it bound'        : 'function f(p) { return p; } var g = f; g.bind(null)(2); f(1);',
+            'a name holding it reflected'    : 'function f(p) { return p; } (function () { var g = f; eval(s); })(); f(1);',
+            'a name holding its table'       : 'var t = { call: function (p) { return p; } }; var u = t; u.call(2, 3); t.call(1);',
         }.items():
             with self.subTest(label):
                 values, complete = self._received(source)
                 self.assertFalse(complete)
                 self.assertIn('1', values)
+
+    def test_a_function_a_host_calls_through_a_name_holding_it_leaves_the_list_incomplete(self):
+        values, complete = self._received('function f(p) { return p; } var install = f; f(1);', ('install',))
+        self.assertFalse(complete)
+        self.assertIn('1', values)
 
     def test_a_function_the_listed_global_object_holds_may_receive_values_no_call_shows(self):
         program = inspect.cleandoc("""
@@ -2314,6 +2332,27 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
         values, complete = self._received('function install(p) { return p; } install(1);', ('install',))
         self.assertFalse(complete)
         self.assertIn('1', values)
+
+
+class TestAFunctionReachedOnlyByTheCallsShown(TestBase):
+
+    @staticmethod
+    def _reached_only_by_calls(source: str) -> bool:
+        ast = JsParser(source).parse()
+        model = build_semantic_model(ast)
+        function = next(node for node in ast.walk() if isinstance(node, JsFunctionDeclaration))
+        return model.reached_only_by_shown_calls(function)
+
+    def test_a_function_called_through_a_name_holding_it_is_reached_only_by_its_calls(self):
+        self.assertTrue(self._reached_only_by_calls('function f(p) {} var g = f; g(1); f(2);'))
+
+    def test_a_class_extending_a_name_holding_the_function_reads_its_properties(self):
+        for source in (
+            'function f(p) {} class D extends f {} f(1);',
+            'function f(p) {} var g = f; class D extends g {} f(1);',
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(self._reached_only_by_calls(source))
 
 
 class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):

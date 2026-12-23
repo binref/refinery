@@ -649,9 +649,10 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     - what a binding holds as a key is answered again for every binding whose values or
       references changed, which a unit records the references of anew, which a copy Annex B makes
       whose answer changed, came or went copies into or out of, a binding made among them,
-      every binding whose answer read a fact of the program that changed, such as the sites of
-      code the model cannot read, and every binding reading one dropped, and a binding reading
-      one of these where an answer it reads moved (`KeyFacts`);
+      every binding whose answer read something of the model that changed, such as the sites of
+      code the model cannot read or the calls of a function whose parameter it is, and every
+      binding reading one dropped, and a binding reading one of these where an answer it reads
+      moved (`KeyFacts`);
     - the names, and whether a binding may hold a built-in object no name leads to, are answered
       again for every binding whose values changed, a binding made among them, every binding whose
       answer read a key fact that changed (`CarriedFact.reads`), and for every binding holding one
@@ -671,7 +672,8 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     """
     model = state.model
     now = Standing.at(_READS, model.change)
-    report = state.standing.until(now).known(ModelChange)
+    changed = state.standing.until(now)
+    report = changed.known(ModelChange)
     groups: dict[Binding, RecordGroup] = {}
 
     def note(binding: Binding, group: RecordGroup) -> None:
@@ -695,7 +697,7 @@ def update_records(state: RecordState, changes: ChangeSet) -> RecordState:
     copies = _copy_answers(model)
     for key in state.copies.keys() ^ copies.keys() | {key for key in copies if state.copies.get(key) != copies[key]}:
         asked_keys.update(binding for binding in key[1:3] if binding not in report.dropped_bindings)
-    keys_changed = update_key_facts(model, state.keys, asked_keys, report.dropped_bindings, report.facts)
+    keys_changed = update_key_facts(model, state.keys, asked_keys, report.dropped_bindings, changed)
     for binding in keys_changed:
         note(binding, RecordGroup.KEYS)
     searched = _Searched(state.keys)

@@ -80,6 +80,51 @@ A_KEY_CODE_THE_MODEL_CANNOT_READ_WRITES = {
     ),
 }
 
+A_KEY_A_CALL_PASSES_TO_A_PARAMETER_WRITES = {
+    'a call by name': (
+        'function a(k) { return [][k]; } a(\'__proto__\').join = function () { return \'J\'; }; console.log([1] + \'\');'
+    ),
+    'a call through a name holding it': (
+        'function a(k) { return [][k]; } var w = a; w(\'__proto__\').join = function () { return \'J\'; };'
+        ' console.log([1] + \'\');'
+    ),
+    'a call through a name a function holds it in': (
+        'function a(k) { return [][k]; } (function () { var w = a; w(\'__proto__\').join = function () { return \'J\'; }; })();'
+        ' console.log([1] + \'\');'
+    ),
+    'a call through a name holding a name holding it': (
+        'function a(k) { return [][k]; } var w = a, v = w; v(\'__proto__\').join = function () { return \'J\'; };'
+        ' console.log([1] + \'\');'
+    ),
+    'a call passing a part the function completes': (
+        'function a(k) { k = k + \'proto__\'; return [][k]; } var w = a; w(\'__\').join = function () { return \'J\'; };'
+        ' console.log([1] + \'\');'
+    ),
+    'a call through the global object': (
+        'function a(k) { return [][k]; } var w = a; w(0); globalThis.w(\'__proto__\').join = function () { return \'J\'; };'
+        ' console.log([1] + \'\');'
+    ),
+    'a write through the arguments': (
+        'function a(k) { arguments[0] = \'__proto__\'; return [][k]; } a(0).join = function () { return \'J\'; };'
+        ' console.log([1] + \'\');'
+    ),
+    'a default': 'function a(k = \'__proto__\') { return [][k]; } a().join = function () { return \'J\'; }; console.log([1] + \'\');',
+    'a callback': (
+        'function a(k) { return [][k]; } [\'__proto__\'].map(a)[0].join = function () { return \'J\'; }; console.log([1] + \'\');'
+    ),
+}
+
+
+@requires_node
+class TestAKeyACallPassesToAParameterWritesPrintsWhatTheProgramPrints(TestBase):
+
+    def test_under_either_model(self):
+        rows = A_KEY_A_CALL_PASSES_TO_A_PARAMETER_WRITES
+        self.assertEqual(
+            {(label, strict): host_behavior(folded(source, strict=strict)) for label, source in rows.items() for strict in (False, True)},
+            {(label, strict): host_behavior(source) for label, source in rows.items() for strict in (False, True)},
+        )
+
 
 @requires_node
 class TestAConversionAfterAWriteThroughAPrototypeNoNameLeadsToPrintsWhatTheProgramPrints(TestBase):

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Collection, Iterable, Iterator, NamedTuple
 
 from refinery.lib.scripts.analysis.components import strongly_connected_components
-from refinery.lib.scripts.js.analysis.changes import ProgramFact
+from refinery.lib.scripts.js.analysis.changes import Changed, ProgramFact, RecordChange
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     ContainerRole,
@@ -31,7 +31,8 @@ from refinery.lib.scripts.js.analysis.model import (
     container_reference_role,
     enclosing_operator,
 )
-from refinery.lib.scripts.js.analysis.reads import Fact, ReadNotes, noting
+from refinery.lib.scripts.js.analysis.reach import BindingOwner, Holder, NoteIndex, reached_bindings
+from refinery.lib.scripts.js.analysis.reads import Fact, ReadNotes, noting, settle_every_standing
 from refinery.lib.scripts.js.keys import (
     ANY_KEY,
     KEY_DEPTH,
@@ -157,14 +158,14 @@ def _key_fact(model: SemanticModel, binding: Binding, fact_of: FactOf, read: set
     scope may resolve to, and one code the model cannot read may store into
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.rewritable_by_code_it_cannot_read`), as
     reflective code and a store into the global object under a key only the runtime knows may; and
-    where some value it may hold is not spelled (`SemanticModel.binding_values`, where an update
-    and a compound assignment of the name spell the value they store). The questions that read no
-    fact of the program are asked first, so that only a binding whose values are all spelled reads
-    one.
+    where some value it may hold is not spelled (`SemanticModel.values_through_calls`, where an
+    update and a compound assignment of the name spell the value they store, and a parameter holds
+    what every call of its function passes it). The questions that read no fact of the program are
+    asked first, so that only a binding whose values are all spelled reads one.
     """
     if binding.exported or model.dynamic_references(binding):
         return UNKNOWN_KEYS
-    values, complete = model.binding_values(binding, compound_stores=True)
+    values, complete = model.values_through_calls(binding, compound_stores=True)
     if not complete or not values or model.rewritable_by_code_it_cannot_read(binding):
         return UNKNOWN_KEYS
     name_kind, element_kind = _readers(model, fact_of, read)
@@ -234,16 +235,17 @@ class KeyFacts:
     """
     The facts of the bindings of a model (`KeyFact`): *answers* for every binding whose fact is not
     `UNKNOWN_KEYS`, *reads* the other bindings the answer of each was read off, and *readers* for
-    each binding those whose answers read it; *facts* the facts of the program the answer of each
-    binding read, such as the sites of code the model cannot read, and *fact_readers* for each
-    such fact the bindings whose answers read it; *gone* the bindings an update dropped, which a
-    later update may still name as changed.
+    each binding those whose answers read it; *notes* what the answer of each binding read of the
+    model (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), such as the values of a name, the
+    calls of a function whose parameter it is and the sites of code the model cannot read, held in
+    *index* by the binding (`refinery.lib.scripts.js.analysis.reach.BindingOwner`); *gone* the
+    bindings an update dropped, which a later update may still name as changed.
     """
     answers: dict[Binding, KeyFact] = field(default_factory=dict)
     reads: dict[Binding, frozenset[Binding]] = field(default_factory=dict)
     readers: dict[Binding, set[Binding]] = field(default_factory=dict)
-    facts: dict[Binding, frozenset[Fact]] = field(default_factory=dict)
-    fact_readers: dict[Fact, set[Binding]] = field(default_factory=dict)
+    notes: dict[Binding, ReadNotes] = field(default_factory=dict)
+    index: NoteIndex = field(default_factory=NoteIndex)
     gone: weakref.WeakSet[Binding] = field(default_factory=weakref.WeakSet)
 
     def of(self, binding: Binding) -> KeyFact:
@@ -255,20 +257,33 @@ class KeyFacts:
     def agree(self, fresh: KeyFacts) -> bool:
         """
         Whether these facts, kept across updates, answer what *fresh*, built from scratch, answers,
-        and are answered again wherever those would be: every binding and fact of the program the
-        answer of a binding in *fresh* read is one these note it read. These may note more, as for
-        a binding a rename took out of the model with no update dropping it, which costs an answer
-        given again and loses none.
+        and are answered again wherever those would be: every binding the answer of a binding in
+        *fresh* read, and everything it read of the model, is one these note it read. These may note
+        more, as for a binding a rename took out of the model with no update dropping it, which
+        costs an answer given again and loses none.
         """
         if self.answers != fresh.answers:
             return False
         for binding, read in fresh.reads.items():
             if not read <= self.reads.get(binding, frozenset()):
                 return False
-        for binding, program in fresh.facts.items():
-            if not program <= self.facts.get(binding, frozenset()):
-                return False
-        return True
+        return all(_covers(self.notes.get(binding), notes) for binding, notes in fresh.notes.items())
+
+
+def _covers(kept: ReadNotes | None, fresh: ReadNotes) -> bool:
+    """
+    Whether the notes *kept* note every read the notes *fresh* note.
+    """
+    theirs = fresh.flattened()
+    if kept is None:
+        return not theirs
+    mine = kept.flattened()
+    return mine.whole or (
+        not theirs.whole
+        and set(theirs.reads()) <= set(mine.reads())
+        and theirs.units <= mine.units
+        and theirs.facts <= mine.facts
+    )
 
 
 def build_key_facts(model: SemanticModel, bindings: Iterable[Binding]) -> KeyFacts:
@@ -285,12 +300,13 @@ def update_key_facts(
     facts: KeyFacts,
     changed: Iterable[Binding],
     dropped: Collection[Binding],
-    program: Iterable[Fact] = (),
+    since: Changed,
 ) -> set[Binding]:
     """
     Make *facts* those of *model* as it now stands: forget every binding in *dropped*, which no
     later update answers again (`KeyFacts.gone`), and answer again every binding in *changed*,
-    every binding whose answer read a fact of the program in *program*, and every binding reading
+    every binding whose notes name what changed in the model since the facts were answered
+    (*since*, `refinery.lib.scripts.js.analysis.reach.reached_bindings`), and every binding reading
     one dropped, after finding again what each of these reads (`_discover`). Each is answered with
     the whole strongly connected component of the reads it stands in, from nothing up to the least
     fixpoint, so that a fact that shrinks holds nothing up by a cycle, and after every binding it
@@ -300,8 +316,7 @@ def update_key_facts(
     """
     facts.gone.update(dropped)
     asked: dict[Binding, None] = dict.fromkeys(changed)
-    for fact in program:
-        asked.update(dict.fromkeys(facts.fact_readers.get(fact, ())))
+    asked.update(dict.fromkeys(reached_bindings(facts.index, model, since.including(RecordChange()))))
     for binding in dropped:
         facts.answers.pop(binding, None)
         asked.update(dict.fromkeys(facts.readers.pop(binding, ())))
@@ -425,25 +440,25 @@ class _Settling:
 def _discover(model: SemanticModel, facts: KeyFacts, binding: Binding) -> None:
     """
     Find again what the answer of *binding* reads: answering every name and element it reads with
-    nothing, under which every operand it may read is read, keep the bindings and the facts of the
-    program it reads (`KeyFacts.reads`, `KeyFacts.facts`) and their readers.
+    nothing, under which every operand it may read is read, keep the bindings it reads and their
+    readers (`KeyFacts.reads`), and the notes of what it read of the model (`KeyFacts.notes`), the
+    code around a node as the code of its unit.
     """
     read: set[Binding] = set()
     notes = ReadNotes()
     with noting(notes):
         _key_fact(model, binding, lambda _: _NOTHING_YET, read)
+    if notes.every_fact() and (binding.copies_made or binding.copies_received or binding.may_be_absent):
+        notes.read_facts(_COPIES)
+    settle_every_standing(notes, model.unit_of)
     _release(facts, binding)
     if read:
         facts.reads[binding] = frozenset(read)
         for source in read:
             facts.readers.setdefault(source, set()).add(binding)
-    program = frozenset(notes.flattened().facts)
-    if program and (binding.copies_made or binding.copies_received or binding.may_be_absent):
-        program |= _COPIES
-    if program:
-        facts.facts[binding] = program
-        for fact in program:
-            facts.fact_readers.setdefault(fact, set()).add(binding)
+    if notes:
+        facts.notes[binding] = notes
+        facts.index.take(BindingOwner(Holder.KEYS, binding), notes)
 
 
 def _release(facts: KeyFacts, binding: Binding) -> None:
@@ -452,11 +467,7 @@ def _release(facts: KeyFacts, binding: Binding) -> None:
             readers.discard(binding)
             if not readers:
                 del facts.readers[source]
-    for fact in facts.facts.pop(binding, ()):
-        if readers := facts.fact_readers.get(fact):
-            readers.discard(binding)
-            if not readers:
-                del facts.fact_readers[fact]
+    facts.index.drop(BindingOwner(Holder.KEYS, binding), facts.notes.pop(binding, None))
 
 
 def _answer(model: SemanticModel, facts: KeyFacts, asked: dict[Binding, None]) -> set[Binding]:

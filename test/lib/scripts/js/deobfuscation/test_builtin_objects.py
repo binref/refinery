@@ -507,6 +507,33 @@ class TestTheGuardOfTheFolds(TestBase):
     def test_a_read_past_the_end_of_a_list_under_an_index_a_prototype_holds_is_handed_off(self):
         self.assertFalse(self._followed('Array.prototype[1] = \'__proto__\'; var l = [\'log\']; var i = 1; f([][l[i]]);'))
 
+    def test_a_read_under_a_parameter_every_call_passes_a_number_hands_nothing_off(self):
+        for source in (
+            'function a(k) { return [1, 2][k]; } f(a(0), a(1));',
+            'function a(k) { k = k - 1; return [1, 2][k]; } f(a(1), a(2));',
+            'function a(k) { return [1, 2][k]; } var w = a; f(w(0), w(1));',
+            'function a(k) { return [1, 2][k]; } (function () { var w = a; f(w(0)); })(); f(a(1));',
+            'function a(k) { return [1, 2][k]; } var w = a, v = w; f(v(0), w(1));',
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(self._followed(source))
+
+    def test_a_read_under_a_parameter_a_call_may_pass_a_key_naming_a_prototype_is_handed_off(self):
+        for source in (
+            'function a(k) { return [1, 2][k]; } f(a(0), a(\'__proto__\'));',
+            'function a(k) { return [1, 2][k]; } var w = a; f(w(0), w(\'__proto__\'));',
+            'function a(k) { return [1, 2][k]; } var w = a; w = g; f(w(\'__proto__\'), a(0));',
+            'function a(k) { return [1, 2][k]; } var w = a; f(w(0)); h(w);',
+            'function a(k) { return [1, 2][k]; } f(a(0)); a(q);',
+            'function a(k) { return [1, 2][k]; } f(a(0)); a(...q);',
+            'function a(k) { return [1, 2][k]; } f(a(0)); [1].map(a);',
+            'function a(k = \'__proto__\') { return [1, 2][k]; } f(a(0), a());',
+            'function a(k) { arguments[0] = \'__proto__\'; return [1, 2][k]; } f(a(0));',
+            'function a(k) { k += \'oto__\'; return [1, 2][k]; } f(a(\'__pr\'));',
+        ):
+            with self.subTest(source=source):
+                self.assertFalse(self._followed(source))
+
     def test_a_logical_assignment_hands_off_the_value_the_name_held(self):
         self.assertFalse(self._followed('var k = [].at; f(k ||= 1);'))
 

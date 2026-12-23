@@ -3646,6 +3646,17 @@ def _constructed_without_its_name(cls: JsClassDeclaration | JsClassExpression) -
     return False
 
 
+class _ShownCalls(NamedTuple):
+    """
+    The answer of `SemanticModel._calls_shown`: the calls of a function the text shows, whether no
+    call can come another way, and whether a class extends the function or the class it constructs
+    under one of the names that hold it, whose static code reads its properties through `super`.
+    """
+    calls: list[ShownCall]
+    complete: bool
+    extended: bool
+
+
 class _Way(NamedTuple):
     """
     A name `SemanticModel._calls_shown` follows to a function or class: its binding, the nodes
@@ -3653,12 +3664,14 @@ class _Way(NamedTuple):
     to be every way there, `None` where whatever else it holds changes nothing: the own name of a
     function or class expression, and the name of a table, which is reached through its reads
     alone. Of a table, *unkeyed* are the nodes that select under a key only the run knows, which
-    may name what the table inherits rather than one of its own entries.
+    may name what the table inherits rather than one of its own entries, and *table* is set: a node
+    that reads the name alone gives the table, not what it holds.
     """
     binding: Binding
     nodes: Sequence[Node]
     alone: Node | None
     unkeyed: frozenset[Node] = frozenset()
+    table: bool = False
 
 
 def _passed_at(call: ShownCall, position: int) -> tuple[Node | None, bool]:
@@ -5196,8 +5209,8 @@ class StoredAnswers:
     code_around_dynamic_references: dict[Binding, ReadNotes | None] = field(default_factory=dict)
     names_read: set[str] | None = None
     names_dynamic_scopes_create: frozenset[str] | None = None
-    values_through_calls: dict[Binding, tuple[list[Node], bool]] = field(default_factory=dict)
-    shown_calls: NotedAnswers[tuple[Node, bool], tuple[list[ShownCall], bool]] = field(default_factory=NotedAnswers)
+    values_through_calls: NotedAnswers[tuple[Binding, bool], tuple[list[Node], bool]] = field(default_factory=NotedAnswers)
+    shown_calls: NotedAnswers[tuple[Node, bool], _ShownCalls] = field(default_factory=NotedAnswers)
     table_ways: dict[JsObjectExpression, _Way | None] = field(default_factory=dict)
     direct_eval_sites: dict[Node, list[Node]] = field(default_factory=dict)
     unread_source_sites: dict[Node, list[Node]] = field(default_factory=dict)
@@ -6449,6 +6462,8 @@ class SemanticModel:
         self,
         binding: Binding | None,
         arguments: dict[Binding | None, Node | None],
+        *,
+        compound_stores: bool = False,
     ) -> tuple[list[Node], bool]:
         """
         `binding_values` read at one call site: *arguments* maps each parameter binding of the
@@ -6461,12 +6476,18 @@ class SemanticModel:
         `binding_values`' own: a write the text spells no value for, and any dynamic rebinding —
         a direct `eval` in the function, and a write through its own `arguments` object — still
         poison the answer. For a binding *arguments* does not cover, the answer is exactly
-        `binding_values`.
+        `binding_values`. With *compound_stores*, the channels are read as `binding_values` reads
+        them with it.
         """
-        channels, complete = self._binding_value_channels(binding, arguments)
+        channels, complete = self._binding_value_channels(binding, arguments, compound_stores=compound_stores)
         return [value for _, value in channels], complete
 
-    def values_through_calls(self, binding: Binding | None) -> tuple[list[Node], bool]:
+    def values_through_calls(
+        self,
+        binding: Binding | None,
+        *,
+        compound_stores: bool = False,
+    ) -> tuple[list[Node], bool]:
         """
         `binding_values`, with a parameter read through the calls of its function the text shows:
         its values are its own writes, its default, and the argument each such call passes at its
@@ -6480,19 +6501,33 @@ class SemanticModel:
 
         The list is complete only when no call can come another way (`_calls_shown`) and every
         shown call passes an argument at the position, or the parameter has a default. Every
-        consumer reads a parameter through here, so none can forget a way a call comes. Memoized
-        per binding.
+        consumer reads a parameter through here, so none can forget a way a call comes. With
+        *compound_stores*, the values are read as `binding_values` reads them with it. Memoized per
+        binding and reading, with the notes of what finding the values read
+        (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`).
         """
         if binding is None or not binding.declarations:
-            return self.binding_values(binding)
+            return self.binding_values(binding, compound_stores=compound_stores)
         declared = _declared_parameter(binding.declarations[0])
         if declared is None:
-            return self.binding_values(binding)
-        cached = self._answers.values_through_calls.get(binding)
-        if cached is not None:
-            return cached
+            return self.binding_values(binding, compound_stores=compound_stores)
+        return self._answers.values_through_calls.answer(
+            (binding, compound_stores),
+            lambda _: self._find_values_through_calls(binding, declared, compound_stores),
+        )
+
+    def _find_values_through_calls(
+        self,
+        binding: Binding,
+        declared: tuple[JsFunctionNode, int, Node | None],
+        compound_stores: bool,
+    ) -> tuple[list[Node], bool]:
+        """
+        The answer of `values_through_calls` for the parameter *binding*, whose function, position
+        and default *declared* gives, found anew.
+        """
         function, position, default = declared
-        values, _ = self.binding_values(binding)
+        values, _ = self.binding_values(binding, compound_stores=compound_stores)
         listed = {id(value) for value in values}
 
         def list_value(value: Node) -> None:
@@ -6500,20 +6535,19 @@ class SemanticModel:
                 listed.add(id(value))
                 values.append(value)
 
-        calls, complete = self._calls_shown(function)
+        calls, complete, _ = self._calls_shown(function)
         for call in calls:
             argument, hidden = _passed_at(call, position)
             if hidden:
                 complete = False
                 continue
-            received, received_all = self.values_at_call(binding, {binding: argument})
+            received, received_all = self.values_at_call(binding, {binding: argument}, compound_stores=compound_stores)
             complete = complete and received_all
             for value in received:
                 list_value(value)
         if default is not None:
             list_value(default)
-        cached = self._answers.values_through_calls[binding] = values, complete
-        return cached
+        return values, complete
 
     def arguments_through_calls(self, function: JsFunctionNode, position: int | None) -> tuple[list[Node], bool]:
         """
@@ -6522,7 +6556,7 @@ class SemanticModel:
         when it is `None`. The list is complete only when no call can come another way
         (`_calls_shown`) and every shown call passes an argument there that no spread hides.
         """
-        calls, complete = self._calls_shown(function)
+        calls, complete, _ = self._calls_shown(function)
         passed: list[Node] = []
         for call in calls:
             if position is None:
@@ -6731,7 +6765,7 @@ class SemanticModel:
         if declared is None:
             return False
         function, position, _ = declared
-        calls, complete = self._calls_shown(function, own_keys=own_keys)
+        calls, complete, _ = self._calls_shown(function, own_keys=own_keys)
         if not complete or not calls:
             return False
         for call in calls:
@@ -6837,7 +6871,7 @@ class SemanticModel:
             if not known:
                 unkeyed.add(access)
             nodes.append(access)
-        return _Way(holder, nodes, None, frozenset(unkeyed))
+        return _Way(holder, nodes, None, frozenset(unkeyed), True)
 
     def _keys_a_call_spells(self, access: JsMemberExpression) -> tuple[set[str], bool]:
         """
@@ -6863,47 +6897,37 @@ class SemanticModel:
         Every call and construction that runs *function*, which are the expressions its return
         value becomes (`_calls_shown`), or `None` where one may come another way.
         """
-        calls, complete = self._calls_shown(function)
-        return [call.node for call in calls] if complete else None
+        shown = self._calls_shown(function)
+        return [call.node for call in shown.calls] if shown.complete else None
 
     @read_path(ReadKind.CALLS)
     def reached_only_by_shown_calls(self, function: JsFunctionNode, *, own_keys: bool = False) -> bool:
         """
         Whether every way to *function* is a call the text shows or a test of its names
-        (`SemanticModel._calls_shown`, with *own_keys*), and no class extends it, so that nothing
-        reads a property of it: the static code of a class extending it reads its properties
-        through `super`.
+        (`SemanticModel._calls_shown`, with *own_keys*), and no class extends it under a name
+        holding it, so that nothing reads a property of it: the static code of a class extending it
+        reads its properties through `super`.
         """
-        if not self._calls_shown(function, own_keys=own_keys)[1]:
-            return False
-        return not any(
-            _extended_by(read) is not None
-            for _, reads in self._shown_names(function)
-            for read in reads
-        )
-
-    def _shown_names(self, function: JsFunctionNode) -> list[tuple[Binding, Sequence[Node]]]:
-        """
-        The names `_calls_shown` follows to *function* or to the class it constructs, each with the
-        nodes through which it may reach it.
-        """
-        held = constructed_class(function) or function
-        return [(way.binding, way.nodes) for way in self._names_calling(held) if way is not None]
+        shown = self._calls_shown(function, own_keys=own_keys)
+        return shown.complete and not shown.extended
 
     def _calls_shown(
         self,
         function: JsFunctionNode,
         *,
         own_keys: bool = False,
-    ) -> tuple[list[ShownCall], bool]:
+    ) -> _ShownCalls:
         """
         The calls of *function* the text shows, in the sense of `values_through_calls`, and whether
         no call can come another way: every node through which a name it is called through may
         reach it (`_names_calling`) is invoked (`_invocation_of`), only tested
-        (`read_is_only_tested`), or the `extends` clause of a class whose own constructor makes the
-        `super` calls shown, or which has none, so that its own calls are shown in turn; the names
-        of such a class are read the same way, since its prototype is the one it extends; each name
-        holds what it has to hold alone (`_Way`), and nothing reaches it where no read of it stands
+        (`read_is_only_tested`), the whole value stored into one name (`name_holding`), which is
+        then a name it is called through where the node gives the function rather than the table
+        holding it, or the `extends` clause of a class whose own constructor
+        makes the `super` calls shown, or which has none, so that its own calls are shown in turn;
+        the names of such a class are read the same way, since its prototype is the one it extends;
+        each name holds what it has to hold alone (`_Way`), and nothing reaches it where no read of
+        it stands
         (`reached_without_a_read`): it is neither exported nor written at entry nor reached through
         a handed object, by reflection, or by code outside the file; no class among them can be
         constructed without its name
@@ -6928,7 +6952,7 @@ class SemanticModel:
         function: JsFunctionNode,
         own_keys: bool,
         notes: ReadNotes,
-    ) -> tuple[list[ShownCall], bool]:
+    ) -> _ShownCalls:
         """
         The answer of `_calls_shown`, found anew, noting in *notes* what the search followed besides
         the read paths it asks: each name it follows, with its values, what it is and its
@@ -6940,15 +6964,15 @@ class SemanticModel:
         """
         calls: list[ShownCall] = []
         complete = not self.reached_without_its_name(function)
+        extended = False
         root = constructed_class(function) or function
-        pending: list[Node] = [root]
-        seen = {root}
+        pending: list[tuple[Node, bool, bool]] = [(root, True, True)]
+        seen: set[Node] = {root}
         while pending:
-            held = pending.pop()
+            held, forwards, names_root = pending.pop()
             cls = held if isinstance(held, (JsClassDeclaration, JsClassExpression)) else None
             if cls is not None or _written_in_a_literal(held):
                 notes.whole = True
-            forwards = held is root or (cls is not None and _super_calls(cls) is None)
             if cls is not None and (
                 _constructed_without_its_name(cls)
                 or self._extends_beyond_the_program(cls)
@@ -6976,11 +7000,19 @@ class SemanticModel:
                         if forwards:
                             calls.append(call)
                     elif subclass is not None:
-                        supers = _super_calls(subclass) or ()
-                        calls.extend(ShownCall(call, call.arguments) for call in supers)
+                        extended = extended or names_root
+                        supers = _super_calls(subclass)
+                        calls.extend(ShownCall(call, call.arguments) for call in supers or ())
                         if subclass not in seen:
                             seen.add(subclass)
-                            pending.append(subclass)
+                            pending.append((subclass, supers is None, False))
+                    elif (
+                        not (way.table and isinstance(read, JsIdentifier))
+                        and self.name_holding(read) is not None
+                    ):
+                        if read not in seen:
+                            seen.add(read)
+                            pending.append((read, forwards, names_root))
                     elif not read_is_only_tested(read):
                         complete = False
         if (
@@ -6993,7 +7025,7 @@ class SemanticModel:
             if node is not None and (unit := self.unit_of(node)) is not None:
                 notes.looked_at(unit)
         notes.read(function, ReadKind.CALLEE)
-        return calls, complete
+        return _ShownCalls(calls, complete, extended)
 
     def _note_followed(self, way: _Way, notes: ReadNotes) -> None:
         """

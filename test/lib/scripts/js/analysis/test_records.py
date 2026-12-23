@@ -8,7 +8,7 @@ import weakref
 from types import MappingProxyType
 from unittest import mock
 
-from test import TestBase, lines_executed, skipped_without_pin
+from test import TestBase, backlog, lines_executed, skipped_without_pin
 from test.lib.scripts.js import recordcheck
 from test.lib.scripts.js.recordcheck import UnreportedRecordChange
 from test.lib.scripts.keptcheck import KeptAnalysisTest
@@ -778,6 +778,21 @@ class TestTheWorkOfTheLayer(KeptAnalysisTest):
             return self._work_after_a_key_moves(ast)
 
         self.assertWorkGrowsLinearly(work, 25)
+
+    @backlog
+    def test_a_call_edited_among_many_calls_of_a_function_costs_the_layer_work_not_growing_with_them(self):
+        def work(count: int) -> int:
+            callers = ' '.join(F'function g{index}() {{ var t = 1; f(a(t)); }}' for index in range(count))
+            ast = _parse(F'function a(k) {{ return [1, 2][k]; }} {callers}')
+            cache = ModelCache(ast)
+            cache.binding_records
+            one = [node for node in ast.walk_in_order() if isinstance(node, JsNumericLiteral) and node.value == 1][-1]
+            _replace_in_parent(one, JsNumericLiteral(value=3, raw='3'))
+            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
+                cache.model
+                return lines_executed(lambda: cache.binding_records)
+
+        self.assertLess(work(400) - work(100), 300)
 
     @staticmethod
     def _work_after_a_key_moves(ast: JsScript) -> int:
