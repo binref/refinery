@@ -26,12 +26,15 @@ from refinery.lib.scripts.js.analysis.changes import ProgramFact
 from refinery.lib.scripts.js.analysis.model import (
     Binding,
     ContainerRole,
+    ReferenceNode,
     SemanticModel,
     container_reference_role,
+    enclosing_operator,
 )
 from refinery.lib.scripts.js.analysis.reads import Fact, ReadNotes, noting
 from refinery.lib.scripts.js.keys import (
     ANY_KEY,
+    KEY_DEPTH,
     NO_KEY,
     KeyKind,
     element_read_kind,
@@ -78,6 +81,10 @@ The ways a reference may touch a list without changing it or handing it to code 
 
 FactOf = Callable[[Binding], KeyFact]
 
+NameKind = Callable[[JsIdentifier], KeyKind]
+
+ElementKind = Callable[[JsMemberExpression, int], KeyKind]
+
 _COPIES: frozenset[Fact] = frozenset({ProgramFact.ANNEX_B_COPIES})
 """
 The fact of the program that decides, for a binding Annex B copies into or out of, or one that may
@@ -97,24 +104,29 @@ def member_key_kind(
     key expression may evaluate to, with the names and elements it reads answered by *fact_of*.
     Every binding whose fact is read is added to *read*, where given.
     """
+    name_kind, element_kind = _readers(model, fact_of, read)
+    return _member_key(member, name_kind, element_kind, KEY_DEPTH)
+
+
+def _member_key(member: JsMemberExpression, name_kind: NameKind, element_kind: ElementKind, depth: int) -> KeyKind:
+    """
+    What the key of *member* may evaluate to, reading *depth* expressions deep at most
+    (`refinery.lib.scripts.js.keys.expression_kind`).
+    """
     text = key_text(member)
     if text is not None:
         return KeyKind(frozenset({text}))
     if not member.computed:
         return ANY_KEY
-    name_kind, element_kind = _readers(model, fact_of, read)
-    return expression_kind(member.property, name_kind, element_kind)
+    return expression_kind(member.property, name_kind, element_kind, depth)
 
 
-def _readers(
-    model: SemanticModel,
-    fact_of: FactOf,
-    read: set[Binding] | None,
-) -> tuple[Callable[[JsIdentifier], KeyKind], Callable[[JsMemberExpression], KeyKind]]:
+def _readers(model: SemanticModel, fact_of: FactOf, read: set[Binding] | None) -> tuple[NameKind, ElementKind]:
     """
     The two questions `refinery.lib.scripts.js.keys.expression_kind` asks of what lies outside an
     expression, answered by *fact_of*: what a name holds, and what a read of an element of a list
-    a name holds may evaluate to (`refinery.lib.scripts.js.keys.element_read_kind`).
+    a name holds may evaluate to (`refinery.lib.scripts.js.keys.element_read_kind`), whose key is
+    read as deep as the expression holding the read may still be read.
     """
     def name_kind(identifier: JsIdentifier) -> KeyKind:
         binding = model.resolve(identifier)
@@ -124,7 +136,7 @@ def _readers(
             read.add(binding)
         return fact_of(binding).value
 
-    def element_kind(member: JsMemberExpression) -> KeyKind:
+    def element_kind(member: JsMemberExpression, depth: int) -> KeyKind:
         base = strip_parens(member.object)
         if not isinstance(base, JsIdentifier) or (binding := model.resolve(base)) is None:
             return ANY_KEY
@@ -133,7 +145,7 @@ def _readers(
         elements = fact_of(binding).elements
         if elements.anything:
             return ANY_KEY
-        return element_read_kind(member_key_kind(model, member, fact_of, read), elements)
+        return element_read_kind(_member_key(member, name_kind, element_kind, depth), elements)
 
     return name_kind, element_kind
 
@@ -142,8 +154,9 @@ def _key_fact(model: SemanticModel, binding: Binding, fact_of: FactOf, read: set
     """
     The fact of *binding* with the facts of the bindings its values read answered by *fact_of*. A
     binding is unknown where code the model cannot see may name it: an exported one, one a dynamic
-    scope may resolve to, and one code the model cannot read may name
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reachable_by_opaque_reflection`); and
+    scope may resolve to, and one code the model cannot read may store into
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.rewritable_by_code_it_cannot_read`), as
+    reflective code and a store into the global object under a key only the runtime knows may; and
     where some value it may hold is not spelled (`SemanticModel.binding_values`, where an update
     and a compound assignment of the name spell the value they store). The questions that read no
     fact of the program are asked first, so that only a binding whose values are all spelled reads
@@ -152,7 +165,7 @@ def _key_fact(model: SemanticModel, binding: Binding, fact_of: FactOf, read: set
     if binding.exported or model.dynamic_references(binding):
         return UNKNOWN_KEYS
     values, complete = model.binding_values(binding, compound_stores=True)
-    if not complete or not values or model.reachable_by_opaque_reflection(binding):
+    if not complete or not values or model.rewritable_by_code_it_cannot_read(binding):
         return UNKNOWN_KEYS
     name_kind, element_kind = _readers(model, fact_of, read)
     value = _READ_BEFORE_A_STORE
@@ -167,14 +180,15 @@ def _list_elements(
     model: SemanticModel,
     binding: Binding,
     values: list,
-    name_kind: Callable[[JsIdentifier], KeyKind],
-    element_kind: Callable[[JsMemberExpression], KeyKind],
+    name_kind: NameKind,
+    element_kind: ElementKind,
 ) -> KeyKind:
     """
     What an element of a list *binding* holds may evaluate to, where every value it holds is an
-    array literal and every reference only reads through it, consumes it for a verdict or stores a
-    list into it (`_ONLY_READING`): such a list is handed to no code and no method runs on it, so
-    its elements are those it was written with. Any value otherwise, and where a list spreads.
+    array literal and every reference only reads an element or the length of it, consumes it for
+    a verdict or stores a list into it (`_only_reads`): such a list is handed to no code, no method
+    runs on it and no getter its prototypes may hold reads it, so its elements are those it was
+    written with. Any value otherwise, and where a list spreads.
     """
     arrays: list[JsArrayExpression] = []
     for value in values:
@@ -182,7 +196,7 @@ def _list_elements(
             return ANY_KEY
         arrays.append(value)
     model.read_around_the_references_of(binding)
-    if any(container_reference_role(reference) not in _ONLY_READING for reference in model.references(binding)):
+    if not all(_only_reads(reference, name_kind, element_kind) for reference in model.references(binding)):
         return ANY_KEY
     kind = NO_KEY
     for array in arrays:
@@ -195,6 +209,24 @@ def _list_elements(
             if kind.anything:
                 return ANY_KEY
     return kind
+
+
+def _only_reads(reference: ReferenceNode, name_kind: NameKind, element_kind: ElementKind) -> bool:
+    """
+    Whether the reference *reference* of a list leaves the list as it is (`_ONLY_READING`), and,
+    where it reads through the list, reads an own element or the length of it
+    (`refinery.lib.scripts.js.keys.KeyKind.an_element_or_length`): a read under any other key may
+    run a getter the prototypes of an array hold, with the list as its receiver.
+    """
+    role = container_reference_role(reference)
+    if role not in _ONLY_READING:
+        return False
+    if role is not ContainerRole.MEMBER_READ:
+        return True
+    member = enclosing_operator(reference)
+    if not isinstance(member, JsMemberExpression):
+        return False
+    return _member_key(member, name_kind, element_kind, KEY_DEPTH).an_element_or_length
 
 
 @dataclass(eq=False)
@@ -338,14 +370,25 @@ def _answer(model: SemanticModel, facts: KeyFacts, asked: dict[Binding, None]) -
                 return fact
             return facts.of(binding)
 
-        moved = True
-        while moved:
-            moved = False
-            for member in component:
-                fact = _key_fact(model, member, fact_of, None)
-                if fact != current[member]:
-                    current[member] = fact
-                    moved = True
+        members = set(component)
+        readers: dict[Binding, list[Binding]] = {}
+        for member in component:
+            for source in found[member]:
+                if source in members:
+                    readers.setdefault(source, []).append(member)
+        pending = list(component)
+        waiting = set(component)
+        while pending:
+            member = pending.pop()
+            waiting.discard(member)
+            fact = _key_fact(model, member, fact_of, None)
+            if fact == current[member]:
+                continue
+            current[member] = fact
+            for reader in readers.get(member, ()):
+                if reader not in waiting:
+                    waiting.add(reader)
+                    pending.append(reader)
         answered.update(current)
     changed: set[Binding] = set()
     for binding, fact in answered.items():

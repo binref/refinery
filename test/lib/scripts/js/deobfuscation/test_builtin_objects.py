@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import TestBase, opportunity
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts.js.node.oracle import behavior, code_units, requires_node
 from test.lib.scripts.js.run import folded, folded_expression
 
@@ -493,9 +493,19 @@ class TestTheGuardOfTheFolds(TestBase):
             'var k = q ? \'__proto__\' : 0; f([][k]);',
             'var k = \'x\'; (0, eval)(s); f([][k]);',
             'function g() { var k = \'x\'; eval(s); f([][k]); }',
+            'var k = \'x\'; globalThis[q] = \'__proto__\'; f([][k]);',
+            'var k = \'x\'; this[q] = \'__proto__\'; f([][k]);',
+            (
+                'Object.defineProperty(Array.prototype, \'foo\', { get: function () { this[0] = \'__proto__\'; } });'
+                ' var l = [\'log\']; l.foo; var i = 0; f([][l[i]]);'
+            ),
         ):
             with self.subTest(source=source):
                 self.assertFalse(self._followed(source))
+
+    @wontfix('a program storing a key text at an index of Array.prototype that a read of a list past its end reaches')
+    def test_a_read_past_the_end_of_a_list_under_an_index_a_prototype_holds_is_handed_off(self):
+        self.assertFalse(self._followed('Array.prototype[1] = \'__proto__\'; var l = [\'log\']; var i = 1; f([][l[i]]);'))
 
     def test_a_logical_assignment_hands_off_the_value_the_name_held(self):
         self.assertFalse(self._followed('var k = [].at; f(k ||= 1);'))

@@ -70,6 +70,14 @@ A_KEY_CODE_THE_MODEL_CANNOT_READ_WRITES = {
         'var k = \'x\'; (0, eval)(Date.now() > 0 ? \'k = "constr" + "uctor"\' : \'\');'
         ' [][k].prototype.join = function () { return \'X\'; }; console.log([\'a\', \'b\'].join(\'\'));'
     ),
+    'a store into the global object under a run-time key writing the key': (
+        'var q = Date.now() > 0 ? \'k\' : \'x\'; var k = \'x\'; globalThis[q] = \'__proto__\';'
+        ' var p = [][k]; p.nope = 5; console.log([].nope);'
+    ),
+    'a store into the top-level this under a run-time key writing the key': (
+        'var q = Date.now() > 0 ? \'k\' : \'x\'; var k = \'x\'; this[q] = \'__proto__\';'
+        ' var p = [][k]; p.nope = 5; console.log([].nope);'
+    ),
 }
 
 

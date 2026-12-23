@@ -76,7 +76,7 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.numbers import js_number_to_string, js_string_to_number
 
-Keyed =JsMemberExpression | JsProperty | JsMethodDefinition | JsPropertyDefinition
+Keyed = JsMemberExpression | JsProperty | JsMethodDefinition | JsPropertyDefinition
 """
 The nodes that name a property by a key: a member access, and a property of an object literal, an
 object pattern or a class.
@@ -160,17 +160,22 @@ def key_may_be(owner: Keyed, names: frozenset[str]) -> bool:
     return text is None or text in names
 
 
-@functools.lru_cache(maxsize=None)
+def _a_number_has(text: str) -> bool:
+    """
+    Whether a number or a big integer converts to *text* as a property key: it reads back as that
+    number, `NaN` and the infinities among them, or it is written in decimal digits alone, as the
+    text of a big integer is.
+    """
+    return js_number_to_string(js_string_to_number(text)) == text or re.fullmatch('-?[0-9]+', text) is not None
+
+
+@functools.lru_cache(maxsize=64)
 def _names_a_number(names: frozenset[str]) -> bool:
     """
-    Whether a number or a big integer converts to one of *names* as a property key: it reads back
-    as that number, `NaN` and the infinities among them, or it is written in decimal digits alone,
-    as the text of a big integer is.
+    Whether a number or a big integer converts to one of *names* as a property key
+    (`_a_number_has`), kept for the few sets of names the readers ask about.
     """
-    return any(
-        js_number_to_string(js_string_to_number(name)) == name or re.fullmatch('-?[0-9]+', name) is not None
-        for name in names
-    )
+    return any(_a_number_has(name) for name in names)
 
 
 class KeyKind(NamedTuple):
@@ -208,13 +213,16 @@ class KeyKind(NamedTuple):
         return not self.anything and not self.texts
 
     @property
-    def an_index(self) -> bool:
+    def an_element_or_length(self) -> bool:
         """
-        Whether the key reads no property of an array but an element or, where the array has none
-        at the index, what its prototypes hold there: a number, a text a number has, or `undefined`.
+        Whether the key reads, off an array, an element or the length: a number, a text a number
+        has, `undefined`, or `length`. A read under any other key reads a property the prototypes
+        of an array hold, as a read under an index past the end or `undefined` does only where the
+        program writes such a key on them (`element_read_kind`).
         """
-        return not self.anything and all(
-            text == 'undefined' or _names_a_number(frozenset({text})) for text in self.texts)
+        if self.anything:
+            return False
+        return all(text in _LENGTH or text == 'undefined' or _a_number_has(text) for text in self.texts)
 
 
 ANY_KEY = KeyKind(anything=True)
@@ -249,7 +257,7 @@ def element_read_kind(index: KeyKind, elements: KeyKind) -> KeyKind:
     for text in index.texts:
         if text in _LENGTH:
             kind = kind.united(NUMBER_KEY)
-        elif text == 'undefined' or _names_a_number(frozenset({text})):
+        elif text == 'undefined' or _a_number_has(text):
             kind = kind.united(elements).united(KeyKind(undefined=True))
         else:
             return ANY_KEY
@@ -258,7 +266,7 @@ def element_read_kind(index: KeyKind, elements: KeyKind) -> KeyKind:
     return kind
 
 
-_KIND_DEPTH = 64
+KEY_DEPTH = 64
 """
 How deeply nested a key expression `expression_kind` reads before it answers that the key may be
 any value.
@@ -268,26 +276,39 @@ _NUMERIC_UNARY_OPERATORS = frozenset({'-', '+', '~'})
 
 _BOOLEAN_TEXTS = KeyKind(frozenset({'true', 'false'}))
 
-_TYPE_TEXTS = KeyKind(frozenset({'undefined', 'object', 'boolean', 'number', 'string', 'symbol', 'function', 'bigint'}))
+_TYPE_TEXTS = KeyKind(frozenset({
+    'undefined',
+    'object',
+    'boolean',
+    'number',
+    'string',
+    'symbol',
+    'function',
+    'bigint',
+    'unknown',
+}))
+"""
+What `typeof` may evaluate to; JScript answers `unknown` for some members of host objects.
+"""
 
 
 def expression_kind(
     node: Node | None,
     name_kind: Callable[[JsIdentifier], KeyKind],
-    element_kind: Callable[[JsMemberExpression], KeyKind],
-    depth: int = _KIND_DEPTH,
+    element_kind: Callable[[JsMemberExpression, int], KeyKind],
+    depth: int = KEY_DEPTH,
 ) -> KeyKind:
     """
     What the key expression *node* may evaluate to (`KeyKind`): a number for a numeric or big
     integer literal; otherwise the text `expression_key` reads it as; a number for a numeric unary
-    operator, a binary operator
-    that yields one (`refinery.lib.scripts.js.model.NUMERIC_BINARY_OPERATORS`), an update, a numeric
-    compound assignment, and a `+` or a `+=` of two numeric operands (`KeyKind.numeric`); `true` or
-    `false` for a negation, the texts of `typeof`, and `undefined` for `void`; what either operand a
-    conditional, a logical operator or a logical assignment may pick may be, the last expression of
-    a sequence, the value of a plain assignment; what *name_kind* says of a name and *element_kind*
-    of a member read; and any value for every other expression and for one nested deeper than
-    *depth*.
+    operator, a binary operator that yields one
+    (`refinery.lib.scripts.js.model.NUMERIC_BINARY_OPERATORS`), an update, a numeric compound
+    assignment, and a `+` or a `+=` of two numeric operands (`KeyKind.numeric`); `true` or `false`
+    for a negation, the texts of `typeof`, and `undefined` for `void`; what either operand a
+    conditional, a logical operator or a logical assignment may pick may be, the last expression
+    of a sequence, the value of a plain assignment; what *name_kind* says of a name and
+    *element_kind* of a member read, which it is handed the depth left to read; and any value for
+    every other expression and for one nested deeper than *depth*.
     """
     if depth <= 0:
         return ANY_KEY
@@ -340,7 +361,7 @@ def expression_kind(
     if isinstance(node, JsIdentifier):
         return name_kind(node)
     if isinstance(node, JsMemberExpression):
-        return element_kind(node)
+        return element_kind(node, depth)
     return ANY_KEY
 
 

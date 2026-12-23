@@ -310,8 +310,9 @@ class BindingRecords:
     @read_path(ReadKind.KEYS, subject='binding')
     def key_fact_of(self, binding: Binding) -> KeyFact:
         """
-        What *binding* holds as a property key (`refinery.lib.scripts.js.analysis.keykinds.KeyFact`):
-        what a value it holds may evaluate to, and what an element of a list it holds may.
+        What *binding* holds as a property key
+        (`refinery.lib.scripts.js.analysis.keykinds.KeyFact`): what a value it holds may evaluate
+        to, and what an element of a list it holds may.
         """
         return self._state.keys.of(binding)
 
