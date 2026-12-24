@@ -17,14 +17,11 @@ from refinery.lib.dotnet.deserialize import (
 )
 from refinery.lib.dotnet.header import DotNetStructReader
 from refinery.lib.id import buffer_contains
+from refinery.lib.types import asbuffer
 
 
 class NoManagedResource(AssertionError):
     pass
-
-
-def stream(reader: DotNetStructReader):
-    return BinaryFormatterParser(reader.read_length_prefixed())
 
 
 class RsrcPrimitive(enum.IntEnum):
@@ -71,7 +68,7 @@ RsrcPrimitiveDispatch = {
     RsrcPrimitive.UInt64    : DotNetStructReader.u64,
     RsrcPrimitive.String    : DotNetStructReader.read_dn_length_prefixed_string,
     RsrcPrimitive.ByteArray : DotNetStructReader.read_length_prefixed,
-    RsrcPrimitive.Stream    : stream,
+    RsrcPrimitive.Stream    : DotNetStructReader.read_length_prefixed,
 }
 
 
@@ -155,11 +152,12 @@ class NetManifestResource(DotNetStruct):
                 except ValueError:
                     Entry.Error = F'Deserialized entry has {len(Deserialized)} records, 4 were expected.'
                     continue
-                if not buffer_contains(Entry.Data, Data):
+                if (Buffer := asbuffer(Data)) is None:
+                    Entry.Error = F'The computed entry value is of type {type(Data).__name__}, not a byte string.'
+                elif not buffer_contains(Entry.Data, Buffer):
                     Entry.Error = 'The computed entry value is not a substring of the entry data.'
-                    Entry.Value = Entry.Data
                 else:
-                    Entry.Value = Data
+                    Entry.Value = Buffer
             else:
                 try:
                     Type = RsrcPrimitive(TypeCode)
