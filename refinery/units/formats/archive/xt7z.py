@@ -118,6 +118,9 @@ class xt7z(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
 
         assert archive is not None
 
+        for warning in archive.warnings:
+            self.log_warn(warning)
+
         for k, (info, extract) in enumerate(extractors):
             yield self._pack(
                 info.name,

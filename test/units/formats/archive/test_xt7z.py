@@ -557,6 +557,19 @@ class Test7zipFileExtractor(TestUnitBase):
         self.assertIn('testfile.txt', log[0])
         self.assertTrue(log[0].endswith('(use -L to extract it anyway)'))
 
+    def test_a_damaged_encoded_header_that_still_parses_lists_its_files_with_a_warning(self):
+        data = bytearray(base64.b64decode(TestUn7zDirect.COPY_ARCHIVE))
+        data[187] ^= 0x80
+        with self.load_logged() as (unit, log):
+            files = {chunk['path']: bytes(chunk) for chunk in data | unit | [...]}
+        self.assertEqual(files, {
+            'testfile.txt': self.TESTFILE1_CONTENT.encode(),
+            'testfile2.txt': self.TESTFILE2_CONTENT.encode(),
+        })
+        self.assertEqual(log, [
+            'The checksum of the decoded header is 0x8ee9c6f7, but the archive stores 0xd39b7756; the file list may be damaged.'
+        ])
+
     def test_a_file_that_fails_its_checksum_comes_out_under_lenience_with_a_warning_unless_quiet(self):
         data = bytearray(base64.b64decode(TestUn7zDirect.COPY_ARCHIVE))
         data[SIGNATURE_HEADER_SIZE + 8] ^= 0xFF

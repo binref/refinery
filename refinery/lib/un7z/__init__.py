@@ -164,6 +164,7 @@ class SzArchive:
         self._folder_streams: weakref.WeakValueDictionary[tuple[int, str | bytes | None], SolidStream]
         self._folder_streams = weakref.WeakValueDictionary()
         self._packed: list[list[memoryview]] | None = None
+        self.warnings: list[str] = []
         self._sig_header = parse_signature_header(self._view)
         self._header = self._read_header()
         self._files = self._build_file_list()
@@ -202,6 +203,11 @@ class SzArchive:
         packed_streams = enc_header.packed_streams(self._view)[0]
         folder = enc_header.folders[0]
         header_data = decompress_folder(folder, packed_streams, self._password)
+        if (stored := folder.crc) is not None and (computed := zlib.crc32(header_data)) != stored:
+            self.warnings.append(
+                F'The checksum of the decoded header is {computed:#010x}, but the archive stores'
+                F' {stored:#010x}; the file list may be damaged.'
+            )
         inner_reader = StructReader(memoryview(header_data))
         inner_prop = inner_reader.u8()
         if inner_prop == PropertyID.HEADER:
