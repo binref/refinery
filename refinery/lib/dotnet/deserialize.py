@@ -64,6 +64,8 @@ class Context:
     unfinished: set[int] = field(default_factory=set)
     object_arrays: list[ArrayRecord] = field(default_factory=list)
     subscriptions: list[tuple[int, Assignment]] = field(default_factory=list)
+    libraries: list[BinaryLibrary] = field(default_factory=list)
+    class_layouts: dict[int, ClassWithTypes] = field(default_factory=dict)
 
     def expand_null_run(self, nulls: int) -> int:
         expanded = min(nulls, self.null_run_budget)
@@ -76,6 +78,7 @@ class Context:
 
     def begin_record(self):
         self.subscriptions.clear()
+        self.libraries.clear()
 
     def abandon_record(self):
         """
@@ -237,7 +240,14 @@ class Record(DotNetStruct):
         return record(reader, self._context, *args, **kwargs).unpack()
 
     def _next_record(self, reader: DotNetRsrcReader) -> Record:
-        return RecordsByTypeCode[reader.u8()](reader, self._context)
+        """
+        Reads the record that stands for the next value. The libraries that a value's type needs
+        may be declared right before it; they are kept in the context and are no value.
+        """
+        context = self._context
+        while isinstance(record := RecordsByTypeCode[reader.u8()](reader, context), BinaryLibrary):
+            context.libraries.append(record)
+        return record
 
     def _binary_type(self, reader: DotNetRsrcReader, tc: BinaryTypeCode):
         if tc == BinaryTypeCode.Primitive:
@@ -277,11 +287,6 @@ class Record(DotNetStruct):
     def _parse(self, reader: DotNetRsrcReader, *args, **kwargs):
         pass
 
-    def lookup(self, id=None):
-        if id is None or id == self.ObjectId:
-            return self
-        return self._context.object_catalogue[id]
-
 
 class Null(Record):
     NullCount = 1
@@ -316,24 +321,11 @@ class ClassInfo(Record):
 
 
 class ClassRecord(Record):
-    def member_count(self):
-        try:
-            return len(self.lookup().ClassInfo.Members)
-        except AttributeError:
-            return 0
-
-    def lookup(self, id=None):
-        result = super().lookup(id)
-        if not isinstance(result, (ClassWithMembersAndTypes, SystemClassWithMembersAndTypes)):
-            raise ValueError
-        return result
-
-    def _parse_values(self, reader: DotNetRsrcReader):
-        MyClass = self.lookup()
+    def _parse_values(self, reader: DotNetRsrcReader, layout: ClassWithTypes):
         members = {}
-        typeinfo = MyClass.MemberTypeInfo
+        typeinfo = layout.MemberTypeInfo
         for name, tc, info in zip(
-            MyClass.ClassInfo.Members,
+            layout.ClassInfo.Members,
             typeinfo.TypeCodes,
             typeinfo.TypeInfos,
         ):
@@ -352,21 +344,30 @@ class MemberTypeInfo(Record):
         self.TypeInfos = [self._binary_type(reader, tc) for tc in self.TypeCodes]
 
 
-class ClassWithMembersAndTypes(ClassRecord):
-    def _parse(self, reader: DotNetRsrcReader):
+class ClassWithTypes(ClassRecord):
+    """
+    A class record that states the types of its members. Records of the same class that carry only
+    their values refer to it by its id for their layout, which a value of this record may already
+    do.
+    """
+    def _parse_class(self, reader: DotNetRsrcReader, library: bool):
         self.ObjectId = reader.u32()
         self.ClassInfo = self._subrecord(reader, ClassInfo)
-        self.MemberTypeInfo = self._subrecord(reader, MemberTypeInfo, self.member_count())
-        self.LibraryId = reader.u32()
-        self._parse_values(reader)
+        self.MemberTypeInfo = self._subrecord(reader, MemberTypeInfo, len(self.ClassInfo.Members))
+        if library:
+            self.LibraryId = reader.u32()
+        self._context.class_layouts[self._object_id] = self
+        self._parse_values(reader, self)
 
 
-class SystemClassWithMembersAndTypes(ClassRecord):
+class ClassWithMembersAndTypes(ClassWithTypes):
     def _parse(self, reader: DotNetRsrcReader):
-        self.ObjectId = reader.u32()
-        self.ClassInfo = self._subrecord(reader, ClassInfo)
-        self.MemberTypeInfo = self._subrecord(reader, MemberTypeInfo, self.member_count())
-        self._parse_values(reader)
+        self._parse_class(reader, library=True)
+
+
+class SystemClassWithMembersAndTypes(ClassWithTypes):
+    def _parse(self, reader: DotNetRsrcReader):
+        self._parse_class(reader, library=False)
 
 
 class ClassWithMembers(ClassRecord):
@@ -385,11 +386,10 @@ class SystemClassWithMembers(ClassRecord):
 class ClassWithId(ClassRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
-        self.MetadataId = reader.u32()
-        self._parse_values(reader)
-
-    def lookup(self, id=None):
-        return ClassRecord.lookup(self, id or self.MetadataId)
+        self.MetadataId = layout_id = reader.u32()
+        if (layout := self._context.class_layouts.get(layout_id)) is None:
+            reader._dn_raise(F'The class layout {layout_id} is unknown; no class record with member types has this id.')
+        self._parse_values(reader, layout)
 
 
 class SerializedStreamHeader(Record):
@@ -713,6 +713,7 @@ class BinaryFormatterParser(list):
                 if ignore_errors:
                     continue
                 raise
+            self.extend(context.libraries)
             if dereference and refcount(record):
                 continue
             if not keep_meta:

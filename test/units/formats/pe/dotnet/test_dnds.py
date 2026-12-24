@@ -133,6 +133,61 @@ INT_ARRAY_FROM_MINUS_ONE = bytes.fromhex(
     '00000008000000090000000B'
 )
 
+PAIR_HOLDING_A_PAIR_WITH_A_POINT = bytes.fromhex(
+    '0001000000FFFFFFFF01000000000000000401000000C80353797374656D2E436F6C6C656374'
+    '696F6E732E47656E657269632E4B657956616C75655061697260325B5B53797374656D2E5374'
+    '72696E672C206D73636F726C69622C2056657273696F6E3D342E302E302E302C2043756C7475'
+    '72653D6E65757472616C2C205075626C69634B6579546F6B656E3D6237376135633536313933'
+    '34653038395D2C5B53797374656D2E436F6C6C656374696F6E732E47656E657269632E4B6579'
+    '56616C75655061697260325B5B53797374656D2E537472696E672C206D73636F726C69622C20'
+    '56657273696F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C'
+    '69634B6579546F6B656E3D623737613563353631393334653038395D2C5B53797374656D2E44'
+    '726177696E672E506F696E742C2053797374656D2E44726177696E672C2056657273696F6E3D'
+    '342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B'
+    '656E3D623033663566376631316435306133615D5D2C206D73636F726C69622C205665727369'
+    '6F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579'
+    '546F6B656E3D623737613563353631393334653038395D5D02000000036B65790576616C7565'
+    '0103F10153797374656D2E436F6C6C656374696F6E732E47656E657269632E4B657956616C75'
+    '655061697260325B5B53797374656D2E537472696E672C206D73636F726C69622C2056657273'
+    '696F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B65'
+    '79546F6B656E3D623737613563353631393334653038395D2C5B53797374656D2E4472617769'
+    '6E672E506F696E742C2053797374656D2E44726177696E672C2056657273696F6E3D342E302E'
+    '302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B656E3D62'
+    '3033663566376631316435306133615D5D0602000000056F757465720C040000005153797374'
+    '656D2E44726177696E672C2056657273696F6E3D342E302E302E302C2043756C747572653D6E'
+    '65757472616C2C205075626C69634B6579546F6B656E3D623033663566376631316435306133'
+    '6104FDFFFFFFF10153797374656D2E436F6C6C656374696F6E732E47656E657269632E4B6579'
+    '56616C75655061697260325B5B53797374656D2E537472696E672C206D73636F726C69622C20'
+    '56657273696F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C'
+    '69634B6579546F6B656E3D623737613563353631393334653038395D2C5B53797374656D2E44'
+    '726177696E672E506F696E742C2053797374656D2E44726177696E672C2056657273696F6E3D'
+    '342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B'
+    '656E3D623033663566376631316435306133615D5D02000000036B65790576616C7565010414'
+    '53797374656D2E44726177696E672E506F696E7404000000060500000005696E6E657205FAFF'
+    'FFFF1453797374656D2E44726177696E672E506F696E74020000000178017900000808040000'
+    '0003000000040000000B'
+)
+
+LINK_HOLDING_A_LINK = bytes.fromhex(
+    '0001000000FFFFFFFF01000000000000000C020000003C4C696E6B732C2056657273696F6E3D'
+    '302E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579546F6B'
+    '656E3D6E756C6C05010000000C53616D706C65732E4C696E6B02000000044E616D65044E6578'
+    '7401040C53616D706C65732E4C696E6B02000000020000000603000000056F7574657201FCFF'
+    'FFFF01000000060500000005696E6E65720A0B'
+)
+
+MSCORLIB = 'mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'
+
+SYSTEM_DRAWING = 'System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a'
+
+PAIR_WITH_A_POINT = (
+    F'System.Collections.Generic.KeyValuePair`2[[System.String, {MSCORLIB}],[System.Drawing.Point, {SYSTEM_DRAWING}]]'
+)
+
+PAIR_WITH_A_PAIR = (
+    F'System.Collections.Generic.KeyValuePair`2[[System.String, {MSCORLIB}],[{PAIR_WITH_A_POINT}, {MSCORLIB}]]'
+)
+
 ARRAY_LIST_CLASS_INFO = {
     'ClassName': 'System.Collections.ArrayList',
     'Members': ['_items', '_size', '_version'],
@@ -664,6 +719,94 @@ class TestDotNetDeserializer(TestUnitBase):
                 'Data': {
                     'Length': 0,
                     'Value': [],
+                },
+            },
+        ])
+
+    def test_pair_holding_a_pair_from_another_library_shows_the_inner_pair_and_that_library(self):
+        output = json.loads(PAIR_HOLDING_A_PAIR_WITH_A_POINT | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'BinaryLibrary',
+                'Data': {
+                    'LibraryId': 4,
+                    'LibraryName': SYSTEM_DRAWING,
+                },
+            },
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': {
+                        'ClassName': PAIR_WITH_A_PAIR,
+                        'Members': ['key', 'value'],
+                    },
+                    'MemberTypeInfo': {
+                        'TypeCodes': ['String', 'SystemClass'],
+                        'TypeInfos': [None, PAIR_WITH_A_POINT],
+                    },
+                    'Members': {
+                        'key': 'outer',
+                        'value': {
+                            'ClassInfo': {
+                                'ClassName': PAIR_WITH_A_POINT,
+                                'Members': ['key', 'value'],
+                            },
+                            'MemberTypeInfo': {
+                                'TypeCodes': ['String', 'Class'],
+                                'TypeInfos': [None, {'TypeName': 'System.Drawing.Point', 'LibraryId': 4}],
+                            },
+                            'Members': {
+                                'key': 'inner',
+                                'value': {
+                                    'ClassInfo': {
+                                        'ClassName': 'System.Drawing.Point',
+                                        'Members': ['x', 'y'],
+                                    },
+                                    'MemberTypeInfo': {
+                                        'TypeCodes': ['Primitive', 'Primitive'],
+                                        'TypeInfos': ['Int32', 'Int32'],
+                                    },
+                                    'LibraryId': 4,
+                                    'Members': {'x': 3, 'y': 4},
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        ])
+
+    def test_struct_holding_a_struct_of_its_own_type_shows_both(self):
+        output = json.loads(LINK_HOLDING_A_LINK | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'BinaryLibrary',
+                'Data': {
+                    'LibraryId': 2,
+                    'LibraryName': 'Links, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null',
+                },
+            },
+            {
+                'Type': 'ClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': {
+                        'ClassName': 'Samples.Link',
+                        'Members': ['Name', 'Next'],
+                    },
+                    'MemberTypeInfo': {
+                        'TypeCodes': ['String', 'Class'],
+                        'TypeInfos': [None, {'TypeName': 'Samples.Link', 'LibraryId': 2}],
+                    },
+                    'LibraryId': 2,
+                    'Members': {
+                        'Name': 'outer',
+                        'Next': {
+                            'MetadataId': 1,
+                            'Members': {'Name': 'inner', 'Next': None},
+                        },
+                    },
                 },
             },
         ])
