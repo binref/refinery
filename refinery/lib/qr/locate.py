@@ -4,7 +4,7 @@ import math
 
 from operator import getitem, itemgetter
 from statistics import median
-from typing import TYPE_CHECKING, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Iterator, NamedTuple, Sequence
 
 from refinery.lib.qr.tables import ALIGNMENT_POSITIONS, version_size
 
@@ -12,6 +12,18 @@ if TYPE_CHECKING:
     from PIL.Image import Image
 
 BinaryImage = Sequence[Sequence[int]]
+
+_FINDER_PROFILE = (1, 1, 3, 1, 1)
+"""
+The widths in modules of the five runs along a line through the center of a finder pattern.
+"""
+
+_ALIGNMENT_PROFILE = (1, 1, 1)
+"""
+The widths in modules of the light run, the dark center and the light run along a line through the
+center of an alignment pattern. The dark runs outside them are not part of the profile, because no
+separator keeps them apart from dark modules next to the pattern.
+"""
 
 
 class FinderPattern(NamedTuple):
@@ -45,19 +57,17 @@ def _binarize(image: Image) -> list[bytes]:
     return [pixels[y * width:(y + 1) * width] for y in range(height)]
 
 
-def _check_ratio(counts: list[int]) -> bool:
+def _check_ratio(counts: list[int], profile: tuple[int, ...] = _FINDER_PROFILE) -> bool:
     total = sum(counts)
-    if total < 7:
+    units = sum(profile)
+    if total < units:
         return False
-    module = total / 7.0
+    module = total / units
     tolerance = module * 0.7
-    return (
-        abs(counts[0] - module) < tolerance
-        and abs(counts[1] - module) < tolerance
-        and abs(counts[2] - 3 * module) < 3 * tolerance
-        and abs(counts[3] - module) < tolerance
-        and abs(counts[4] - module) < tolerance
-    )
+    for count, share in zip(counts, profile):
+        if abs(count - share * module) >= share * tolerance:
+            return False
+    return True
 
 
 def _scan_line_for_patterns(
@@ -182,26 +192,29 @@ def _readings(line: bytes, start: int, noise: float) -> list[list[int]]:
     return readings
 
 
-def _misfit(counts: list[int], module: float) -> float:
-    return sum(abs(count - share * module) for count, share in zip(counts, (1, 1, 3, 1, 1)))
+def _misfit(counts: list[int], module: float, profile: tuple[int, ...]) -> float:
+    return sum(abs(count - share * module) for count, share in zip(counts, profile))
 
 
-def _cross_check(line: bytes, start: int, expected_count: int) -> list[int] | None:
+def _cross_check(
+    line: bytes, start: int, expected_count: int, profile: tuple[int, ...] = _FINDER_PROFILE,
+) -> list[int] | None:
     """
-    Reads the profile of a finder pattern along `line` through the pixel at `start`. A thin run and
-    noise look the same, so the profile is read exactly and with runs of at most a third of a
-    module removed. Of the readings that match a finder pattern which is `expected_count` pixels
-    wide, the one closest to its ideal proportions gives the six positions where its runs begin
-    and end.
+    Reads the five runs of a pattern along `line` through the pixel at `start`. A thin run and
+    noise look the same, so the runs are read exactly and with runs of at most a third of a module
+    removed. Of the readings whose middle runs match the `profile` of a pattern and are together
+    `expected_count` pixels wide, the one closest to the ideal proportions gives the six positions
+    where its five runs begin and end.
     """
-    module = expected_count / 7
+    module = expected_count / sum(profile)
+    skip = (5 - len(profile)) // 2
     best: list[int] | None = None
     best_misfit = 0.0
-    for edges in _readings(line, start, expected_count / 21):
-        counts = [end - begin for begin, end in zip(edges, edges[1:])]
-        if not _check_ratio(counts) or abs(sum(counts) - expected_count) > expected_count * 0.5:
+    for edges in _readings(line, start, module / 3):
+        counts = [end - begin for begin, end in zip(edges, edges[1:])][skip:5 - skip]
+        if not _check_ratio(counts, profile) or abs(sum(counts) - expected_count) > expected_count * 0.5:
             continue
-        misfit = _misfit(counts, module)
+        misfit = _misfit(counts, module, profile)
         if best is None or misfit < best_misfit:
             best = edges
             best_misfit = misfit
@@ -241,18 +254,18 @@ def _vertical_line(
 
 
 def _cross_check_vertical(
-    matrix: BinaryImage, cx: int, cy: int, expected_count: int,
+    matrix: BinaryImage, cx: int, cy: int, expected_count: int, profile: tuple[int, ...] = _FINDER_PROFILE,
 ) -> float:
     line, start = _vertical_line(matrix, cx, cy, expected_count)
-    edges = _cross_check(line, start, expected_count)
+    edges = _cross_check(line, start, expected_count, profile)
     return -1 if edges is None else cy - start + (edges[2] + edges[3]) / 2
 
 
 def _cross_check_horizontal(
-    matrix: BinaryImage, cx: int, cy: int, expected_count: int,
+    matrix: BinaryImage, cx: int, cy: int, expected_count: int, profile: tuple[int, ...] = _FINDER_PROFILE,
 ) -> float:
     line, start = _horizontal_line(matrix, cx, cy, expected_count)
-    edges = _cross_check(line, start, expected_count)
+    edges = _cross_check(line, start, expected_count, profile)
     return -1 if edges is None else cx - start + (edges[2] + edges[3]) / 2
 
 
@@ -267,14 +280,15 @@ def _cross_check_diagonal(
     return _cross_check(line, -lowest, expected_count) is not None
 
 
-def _crossing(values: bytes, at: int, level: float) -> float:
+def _crossing(values: bytes, at: int, level: float, low: int, high: int) -> float:
     """
     The position near the edge at `at` where the grey `values` along a line cross `level`,
-    interpolated between the centers of the two pixels on either side of the crossing. Without such
-    a pair next to the edge, the edge stays where it is.
+    interpolated between the centers of the two pixels on either side of the crossing. Only pairs
+    of pixels between `low` and `high` count, so that the edge at the far side of a thin run is not
+    taken for this one. Without such a pair next to the edge, the edge stays where it is.
     """
     for index in (at, at - 1, at + 1):
-        if 1 <= index < len(values):
+        if low < index < high:
             before = values[index - 1] - level
             after = values[index] - level
             if before * after <= 0 and before != after:
@@ -284,17 +298,17 @@ def _crossing(values: bytes, at: int, level: float) -> float:
 
 def _center_between_edges(values: bytes, edges: list[int]) -> float:
     """
-    The middle of the center square of a finder pattern along a line, where each of its two edges
-    lies halfway between the grey level of the square and the grey level of the light run next to
-    it. `values` are the grey values along the line, from the first pixel of the outer run before
-    the square to the last pixel of the outer run after it, and `edges` are the six positions where
-    the runs begin and end, counted from the first of these pixels.
+    The middle of the center square of a pattern along a line, where each of its two edges lies
+    halfway between the grey level of the square and the grey level of the light run next to it.
+    `values` are the grey values along the line, from the first pixel of the outer run before the
+    square to the last pixel of the outer run after it, and `edges` are the six positions where the
+    runs begin and end, counted from the first of these pixels.
     """
     _, ring, first, end, outer, _ = edges
     dark = median(values[first:end])
     before = (median(values[ring:first]) + dark) / 2
     after = (median(values[end:outer]) + dark) / 2
-    return (_crossing(values, first, before) + _crossing(values, end, after)) / 2
+    return (_crossing(values, first, before, ring, end) + _crossing(values, end, after, first, outer)) / 2
 
 
 def _lines_through_center(center: float, module: float, size: int) -> range:
@@ -306,31 +320,43 @@ def _lines_through_center(center: float, module: float, size: int) -> range:
     return range(max(0, first), min(size, last + 1))
 
 
-def _refine(matrix: BinaryImage, gray: Image, finder: FinderPattern) -> FinderPattern:
+def _refine_center(
+    matrix: BinaryImage,
+    gray: Image,
+    x: float,
+    y: float,
+    module: float,
+    profile: tuple[int, ...],
+) -> tuple[float, float]:
     """
-    Binary runs place the center of a finder pattern only to the whole pixel. On each row and each
-    column through its center module, this locates the edges of the center square in the grey
-    values, and moves the center to the median of the middles between those edges.
+    Binary runs place the center of a pattern with the given `profile` only to the whole pixel. On
+    each row and each column through its center module, this locates the edges of the center square
+    in the grey values, and moves the center to the median of the middles between those edges.
     """
-    module = finder.estimated_module_size
-    expected = int(module * 7 + 0.5)
-    cx = int(finder.x)
-    cy = int(finder.y)
+    expected = int(module * sum(profile) + 0.5)
+    cx = int(x)
+    cy = int(y)
     xs: list[float] = []
     ys: list[float] = []
-    for y in _lines_through_center(finder.y, module, len(matrix)):
-        line, start = _horizontal_line(matrix, cx, y, expected)
-        if (edges := _cross_check(line, start, expected)) is not None:
+    for row in _lines_through_center(y, module, len(matrix)):
+        line, start = _horizontal_line(matrix, cx, row, expected)
+        if (edges := _cross_check(line, start, expected, profile)) is not None:
             left = cx - start + edges[0]
-            values = gray.crop((left, y, left + edges[5] - edges[0], y + 1)).tobytes()
+            values = gray.crop((left, row, left + edges[5] - edges[0], row + 1)).tobytes()
             xs.append(left + _center_between_edges(values, [edge - edges[0] for edge in edges]))
-    for x in _lines_through_center(finder.x, module, len(matrix[0])):
-        line, start = _vertical_line(matrix, x, cy, expected)
-        if (edges := _cross_check(line, start, expected)) is not None:
+    for column in _lines_through_center(x, module, len(matrix[0])):
+        line, start = _vertical_line(matrix, column, cy, expected)
+        if (edges := _cross_check(line, start, expected, profile)) is not None:
             top = cy - start + edges[0]
-            values = gray.crop((x, top, x + 1, top + edges[5] - edges[0])).tobytes()
+            values = gray.crop((column, top, column + 1, top + edges[5] - edges[0])).tobytes()
             ys.append(top + _center_between_edges(values, [edge - edges[0] for edge in edges]))
-    return FinderPattern(median(xs) if xs else finder.x, median(ys) if ys else finder.y, module)
+    return median(xs) if xs else x, median(ys) if ys else y
+
+
+def _refine(matrix: BinaryImage, gray: Image, finder: FinderPattern) -> FinderPattern:
+    module = finder.estimated_module_size
+    x, y = _refine_center(matrix, gray, finder.x, finder.y, module, _FINDER_PROFILE)
+    return FinderPattern(x, y, module)
 
 
 def _find_finder_patterns(matrix: BinaryImage) -> list[FinderPattern]:
@@ -489,38 +515,84 @@ def _transform_point(
     return px, py
 
 
+def _last_alignment_center(version: int) -> float | None:
+    """
+    The row and column in modules of the center of the alignment pattern closest to the bottom right
+    corner, which lies on the diagonal of the code; codes of version 1 have no alignment pattern.
+    """
+    positions = ALIGNMENT_POSITIONS[version]
+    return positions[-1] + 0.5 if positions else None
+
+
+def _rings(x: int, y: int, radius: int) -> Iterator[tuple[int, int]]:
+    """
+    The pixels around the pixel at `x` and `y`, ring by ring outward, up to `radius` pixels away.
+    """
+    yield x, y
+    for distance in range(1, radius + 1):
+        for offset in range(-distance, distance):
+            yield x + offset, y - distance
+            yield x + distance, y + offset
+            yield x - offset, y + distance
+            yield x - distance, y - offset
+
+
 def _find_alignment_pattern(
     matrix: BinaryImage,
-    coeffs: list[float],
-    expected_x: float,
-    expected_y: float,
-    module_size: float,
+    gray: Image,
+    top_left: FinderPattern,
+    top_right: FinderPattern,
+    bottom_left: FinderPattern,
+    version: int,
 ) -> tuple[float, float] | None:
-    ix, iy = _transform_point(coeffs, expected_x, expected_y)
-    ix_int = int(ix + 0.5)
-    iy_int = int(iy + 0.5)
+    """
+    The center of the alignment pattern closest to the bottom right corner. The search begins at the
+    pixel where the finder patterns place that center and widens ring by ring up to five modules.
+    The first pixel that looks like the center of an alignment pattern and whose runs match its
+    profile across both axes gives the center, which is then refined like that of a finder pattern.
+    """
+    if (center := _last_alignment_center(version)) is None:
+        return None
+    module = (
+        top_left.estimated_module_size
+        + top_right.estimated_module_size
+        + bottom_left.estimated_module_size
+    ) / 3.0
+    coeffs = _finder_transform(top_left, top_right, bottom_left, version_size(version))
+    px, py = _transform_point(coeffs, center, center)
     height = len(matrix)
     width = len(matrix[0])
-    search = int(module_size * 5)
-    for dy in range(-search, search + 1):
-        for dx in range(-search, search + 1):
-            ny = iy_int + dy
-            nx = ix_int + dx
-            if 0 <= ny < height and 0 <= nx < width and matrix[ny][nx]:
-                if _check_alignment_at(matrix, nx, ny, module_size):
-                    return (float(nx), float(ny))
+    expected = int(module * sum(_ALIGNMENT_PROFILE) + 0.5)
+    for x, y in _rings(math.floor(px), math.floor(py), int(module * 5)):
+        if not (0 <= y < height and 0 <= x < width and matrix[y][x]):
+            continue
+        if not _check_alignment_at(matrix, x, y, module):
+            continue
+        if (vy := _cross_check_vertical(matrix, x, y, expected, _ALIGNMENT_PROFILE)) < 0:
+            continue
+        if (hx := _cross_check_horizontal(matrix, x, int(vy), expected, _ALIGNMENT_PROFILE)) < 0:
+            continue
+        return _refine_center(matrix, gray, hx, vy, module, _ALIGNMENT_PROFILE)
     return None
 
 
 def _check_alignment_at(
     matrix: BinaryImage, cx: int, cy: int, module_size: float = 1.0,
 ) -> bool:
+    """
+    Whether the pixel at `cx` and `cy` looks like the center of an alignment pattern: of the pixels
+    that hold the middles of the 25 modules around its middle, those of the center and of the outer
+    ring are dark and those in the middles of the sides of the inner ring are light. The corners of
+    the inner ring are not read, because five of the eight modules around each are dark, so that a
+    blur darkens them the most.
+    """
     height = len(matrix)
     width = len(matrix[0])
-    step = max(1, round(module_size))
+    module = max(1.0, module_size)
+    offsets = {step: math.floor(0.5 + step * module) for step in range(-2, 3)}
     for dx in range(-2, 3):
         for dy in range(-2, 3):
-            nx, ny = cx + dx * step, cy + dy * step
+            nx, ny = cx + offsets[dx], cy + offsets[dy]
             if nx < 0 or nx >= width or ny < 0 or ny >= height:
                 return False
             is_dark = matrix[ny][nx]
@@ -530,7 +602,7 @@ def _check_alignment_at(
             elif abs(dx) == 2 or abs(dy) == 2:
                 if not is_dark:
                     return False
-            elif abs(dx) == 1 or abs(dy) == 1:
+            elif abs(dx) + abs(dy) == 1:
                 if is_dark:
                     return False
     return True
@@ -611,36 +683,29 @@ def _sample_grid(
     top_right: FinderPattern,
     bottom_left: FinderPattern,
     version: int,
+    alignment: tuple[float, float] | None = None,
 ) -> QRGrid:
+    """
+    Samples the modules of a code of the given `version` at the places where the three finder
+    patterns put them. With the center of the `alignment` pattern closest to the bottom right
+    corner, that center takes the place of the fourth corner the finder patterns can only infer.
+    """
     size = version_size(version)
-    src = [
-        (top_left.x, top_left.y),
-        (top_right.x, top_right.y),
-        (bottom_left.x, bottom_left.y),
-    ]
-    dst = [
-        (3.5, 3.5),
-        (size - 3.5, 3.5),
-        (3.5, size - 3.5),
-    ]
-    avg_module = (
-        top_left.estimated_module_size
-        + top_right.estimated_module_size
-        + bottom_left.estimated_module_size
-    ) / 3.0
     coeffs = _finder_transform(top_left, top_right, bottom_left, size)
-    if version >= 2:
-        positions = ALIGNMENT_POSITIONS[version]
-        if len(positions) >= 2:
-            ax_expected = positions[-1] + 0.5
-            ay_expected = positions[-1] + 0.5
-            found = _find_alignment_pattern(
-                matrix, coeffs, ax_expected, ay_expected, avg_module)
-            if found:
-                br_x, br_y = found
-                new_src = src + [(br_x, br_y)]
-                new_dst = dst + [(ax_expected, ay_expected)]
-                coeffs = _perspective_transform(new_dst, new_src)
+    if alignment is not None and (center := _last_alignment_center(version)) is not None:
+        src = [
+            (top_left.x, top_left.y),
+            (top_right.x, top_right.y),
+            (bottom_left.x, bottom_left.y),
+            alignment,
+        ]
+        dst = [
+            (3.5, 3.5),
+            (size - 3.5, 3.5),
+            (3.5, size - 3.5),
+            (center, center),
+        ]
+        coeffs = _perspective_transform(dst, src)
     grid = [
         [_sample_module(matrix, coeffs, row, col) for col in range(size)] for row in range(size)
     ]
@@ -660,8 +725,8 @@ def locate_qr_codes(image: Image) -> list[QRGrid]:
         top_left, top_right, bottom_left = _order_finders(triplet)
         version = _choose_version(matrix, top_left, top_right, bottom_left)
         try:
-            grid = _sample_grid(
-                matrix, top_left, top_right, bottom_left, version)
+            alignment = _find_alignment_pattern(matrix, gray, top_left, top_right, bottom_left, version)
+            grid = _sample_grid(matrix, top_left, top_right, bottom_left, version, alignment)
             results.append(grid)
         except Exception:
             continue

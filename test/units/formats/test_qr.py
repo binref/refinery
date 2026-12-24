@@ -68,6 +68,17 @@ def _damage_codewords_of_a_version_1_code(b64: str, count: int):
     return _invert_modules(b64, 21 - 2 * count, 9, 21, 13)
 
 
+def _modules_drawn_in(b64: str) -> list[list[bool]]:
+    image = _png(b64).convert('L')
+    quiet_zone = 1
+    size = image.width - 2 * quiet_zone
+    pixels = image.tobytes()
+    return [
+        [pixels[(row + quiet_zone) * image.width + column + quiet_zone] < 128 for column in range(size)]
+        for row in range(size)
+    ]
+
+
 def _rs_encode(data: list[int], nsym: int) -> list[int]:
     from refinery.lib.qr.correct import gf_mul, gf_pow
     gen = [1]
@@ -811,6 +822,28 @@ class TestQRLibrary(unittest.TestCase):
         for code, count, payload in codes:
             with self.subTest(payload=payload, count=count):
                 self.assertEqual(qrlib.load(_damage_codewords_of_a_version_1_code(code, count)), [payload])
+
+    def test_a_version_7_code_enlarged_by_whole_factors_is_sampled_exactly_as_drawn(self):
+        from PIL import Image
+        from refinery.lib.qr.locate import locate_qr_codes
+        base = _png(_BYTE_V7_M).convert('L')
+        drawn = _modules_drawn_in(_BYTE_V7_M)
+        for scale in (1, 2, 3, 5, 8):
+            with self.subTest(scale=scale):
+                big = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+                self.assertEqual([grid.modules for grid in locate_qr_codes(big)], [drawn])
+
+    def test_a_version_7_code_enlarged_with_interpolation_is_sampled_exactly_as_drawn(self):
+        from PIL import Image
+        from refinery.lib.qr.locate import locate_qr_codes
+        base = _png(_BYTE_V7_M).convert('L')
+        drawn = _modules_drawn_in(_BYTE_V7_M)
+        for method in (Image.Resampling.BILINEAR, Image.Resampling.BICUBIC, Image.Resampling.LANCZOS):
+            for factor in (3.0, 4.0, 5.0):
+                with self.subTest(method=method.name, factor=factor):
+                    side = int(base.width * factor)
+                    big = base.resize((side, side), method)
+                    self.assertEqual([grid.modules for grid in locate_qr_codes(big)], [drawn])
 
     def test_alphanumeric_out_of_range_is_safe(self):
         from refinery.lib.qr.tables import ECLevel
