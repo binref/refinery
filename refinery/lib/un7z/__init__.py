@@ -157,25 +157,22 @@ class SzArchive:
     ):
         self._view = memoryview(data)
         self._password = password
-        self._sig_header: SignatureHeader | None = None
-        self._header: ArchiveHeader | None = None
-        self._files: list[SzFile] = []
         self._folder_streams: weakref.WeakValueDictionary[tuple[int, str | bytes | None], SolidStream]
         self._folder_streams = weakref.WeakValueDictionary()
         self._packed: list[list[memoryview]] | None = None
-        self._parse()
+        self._sig_header = parse_signature_header(self._view)
+        self._header = self._read_header()
+        self._files = self._build_file_list()
 
     @property
     def signature_header(self) -> SignatureHeader:
-        assert self._sig_header is not None
         return self._sig_header
 
     @property
     def files(self) -> list[SzFile]:
         return list(self._files)
 
-    def _parse(self):
-        self._sig_header = parse_signature_header(self._view)
+    def _read_header(self) -> ArchiveHeader:
         sh = self._sig_header
         header_offset = SIGNATURE_HEADER_SIZE + sh.next_header_offset
         header_end = header_offset + sh.next_header_size
@@ -188,12 +185,10 @@ class SzArchive:
         reader = StructReader(header_view)
         prop_id = reader.u8()
         if prop_id == PropertyID.HEADER:
-            self._header = parse_header(reader)
-        elif prop_id == PropertyID.ENCODED_HEADER:
-            self._header = self._decode_encoded_header(reader)
-        else:
-            raise SzCorruptArchive(F'Unexpected top-level property: {prop_id:#x}')
-        self._build_file_list()
+            return parse_header(reader)
+        if prop_id == PropertyID.ENCODED_HEADER:
+            return self._decode_encoded_header(reader)
+        raise SzCorruptArchive(F'Unexpected top-level property: {prop_id:#x}')
 
     def _decode_encoded_header(self, reader: StructReader) -> ArchiveHeader:
         enc_header = parse_encoded_header(reader)
@@ -211,16 +206,18 @@ class SzArchive:
         else:
             raise SzCorruptArchive(F'Unexpected property in decoded header: {inner_prop:#x}')
 
-    def _build_file_list(self):
-        assert (header := self._header) is not None
+    def _build_file_list(self) -> list[SzFile]:
+        header = self._header
         streams = header.unpack_streams()
+        files: list[SzFile] = []
         for entry in header.files:
             if not entry.has_stream or (stream := next(streams, None)) is None:
-                self._files.append(SzFile(entry, self, None, None))
+                files.append(SzFile(entry, self, None, None))
                 continue
             entry.size = stream.size
             entry.crc = stream.crc
-            self._files.append(SzFile(entry, self, stream.folder_index, stream.index, stream.offset))
+            files.append(SzFile(entry, self, stream.folder_index, stream.index, stream.offset))
+        return files
 
     def _folder_stream(self, folder_index: int, password: str | bytes | None) -> SolidStream:
         key = folder_index, password
@@ -236,12 +233,10 @@ class SzArchive:
         in order, and the table of the streams of every folder is computed once.
         """
         if (table := self._packed) is None:
-            assert (header := self._header) is not None
-            table = self._packed = header.packed_streams(self._view)
+            table = self._packed = self._header.packed_streams(self._view)
         return table[folder_index]
 
     def _folder_encrypted(self, folder_index: int) -> bool:
-        assert self._header is not None
         return any(coder.codec_id == CODEC_AES256SHA256 for coder in self._header.folders[folder_index].coders)
 
     def _decompress_folder(
@@ -249,9 +244,7 @@ class SzArchive:
         folder_index: int,
         password: str | bytes | None = None,
     ) -> buf:
-        assert self._header is not None
-        header = self._header
-        folder = header.folders[folder_index]
+        folder = self._header.folders[folder_index]
         if password is None and self._folder_encrypted(folder_index):
             raise SzPasswordRequired('Password required for encrypted archive.')
         packed_streams = self._packed_streams(folder_index)

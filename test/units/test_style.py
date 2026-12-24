@@ -702,6 +702,19 @@ class TestPartialReadDiscipline(TestBase):
         self.assertListEqual(sorted(unclosed), [])
 
 
+class TestAssertDiscipline(TestBase):
+
+    def test_no_assert_statement_contains_an_assignment_expression(self):
+        offenders = [
+            F'{os.path.relpath(path, _project_root())}:{node.lineno}'
+            for path, tree in _sources('refinery')
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assert)
+            and any(isinstance(part, ast.NamedExpr) for part in ast.walk(node))
+        ]
+        self.assertListEqual(offenders, [])
+
+
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
