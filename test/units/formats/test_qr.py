@@ -68,6 +68,16 @@ def _damage_codewords_of_a_version_1_code(b64: str, count: int):
     return _invert_modules(b64, 21 - 2 * count, 9, 21, 13)
 
 
+def _enlarged_with_inverted_pixels(b64: str, scale: int, *pixels: tuple[int, int]):
+    from PIL import Image, ImageOps
+    base = _png(b64).convert('L')
+    image = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+    for x, y in pixels:
+        box = (x, y, x + 1, y + 1)
+        image.paste(ImageOps.invert(image.crop(box)), box)
+    return image
+
+
 def _modules_drawn_in(b64: str) -> list[list[bool]]:
     image = _png(b64).convert('L')
     quiet_zone = 1
@@ -844,6 +854,50 @@ class TestQRLibrary(unittest.TestCase):
                     side = int(base.width * factor)
                     big = base.resize((side, side), method)
                     self.assertEqual([grid.modules for grid in locate_qr_codes(big)], [drawn])
+
+    def test_a_finder_whose_light_ring_is_broken_by_two_dark_pixels_on_its_diagonal_is_found(self):
+        image = _enlarged_with_inverted_pixels(_NUMERIC_V1_M, 10, (162, 22), (166, 26))
+        self.assertEqual(qrlib.load(image), [b'01234567890123'])
+
+    def test_a_finder_with_inverted_pixels_in_its_outer_ring_and_at_its_center_edge_on_its_center_row_is_found(self):
+        image = _enlarged_with_inverted_pixels(_BYTE_V7_M, 4, (6, 18), (12, 18))
+        self.assertEqual(qrlib.load(image), [b'A' * 120])
+
+    def test_a_code_enlarged_by_3_2_with_bilinear_interpolation_decodes(self):
+        from PIL import Image
+        base = _png(_ALPHANUM_V1_L).convert('L')
+        side = int(base.width * 3.2)
+        self.assertEqual(qrlib.load(base.resize((side, side), Image.Resampling.BILINEAR)), [b'HELLO WORLD'])
+
+    def test_a_code_with_inverted_pixels_at_the_centers_of_three_modules_in_three_codewords_decodes(self):
+        image = _enlarged_with_inverted_pixels(_ALPHANUM_V1_L, 3, (64, 31), (58, 31), (52, 31))
+        self.assertEqual(qrlib.load(image), [b'HELLO WORLD'])
+
+    def test_codes_enlarged_twice_with_interpolation_decode_to_their_payloads(self):
+        from PIL import Image
+        codes = [
+            (_NUMERIC_V1_M, b'01234567890123'),
+            (_ALPHANUM_V1_L, b'HELLO WORLD'),
+            (_BYTE_V1_Q, b'binary\x00\xff'),
+            (_BYTE_V1_H, b'test'),
+            (_BYTE_V7_M, b'A' * 120),
+        ]
+        for method in (Image.Resampling.BILINEAR, Image.Resampling.BICUBIC, Image.Resampling.LANCZOS):
+            for code, payload in codes:
+                with self.subTest(method=method.name, payload=payload[:14]):
+                    base = _png(code).convert('L')
+                    self.assertEqual(qrlib.load(base.resize((base.width * 2, base.height * 2), method)), [payload])
+
+    def test_a_version_7_code_enlarged_by_2_85_with_bilinear_interpolation_decodes(self):
+        from PIL import Image
+        base = _png(_BYTE_V7_M).convert('L')
+        side = int(base.width * 2.85)
+        self.assertEqual(qrlib.load(base.resize((side, side), Image.Resampling.BILINEAR)), [b'A' * 120])
+
+    def test_a_code_with_2_pixel_modules_and_an_inverted_pixel_in_a_finder_center_is_sampled_exactly_as_drawn(self):
+        from refinery.lib.qr.locate import locate_qr_codes
+        image = _enlarged_with_inverted_pixels(_NUMERIC_V1_M, 2, (8, 8))
+        self.assertEqual([grid.modules for grid in locate_qr_codes(image)], [_modules_drawn_in(_NUMERIC_V1_M)])
 
     def test_alphanumeric_out_of_range_is_safe(self):
         from refinery.lib.qr.tables import ECLevel

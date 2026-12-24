@@ -38,20 +38,68 @@ class QRGrid(NamedTuple):
     size: int
 
 
+_CONTRAST = 32
+"""
+The least difference between the darkest and the lightest grey in a window for which the window
+is taken to hold both shades.
+"""
+
+
+def _extremes(image: Image, reach: int) -> tuple[Image, Image]:
+    """
+    The darkest and the lightest grey within `reach` pixels of each pixel along both axes. A window
+    along one axis grows by taking the extreme of itself and of the window next to it, so that its
+    width doubles with each step.
+    """
+    from PIL import ImageChops, ImageOps
+    width = 2 * reach + 1
+    extremes: list[Image] = []
+    for pick, fill in ((ImageChops.darker, 255), (ImageChops.lighter, 0)):
+        extreme = ImageOps.expand(image, reach, fill)
+        for vertical in (False, True):
+            span = 1
+            while span < width:
+                shift = min(span, width - span)
+                right, bottom = extreme.size
+                if vertical:
+                    extreme = pick(extreme.crop((0, 0, right, bottom - shift)), extreme.crop((0, shift, right, bottom)))
+                else:
+                    extreme = pick(extreme.crop((0, 0, right - shift, bottom)), extreme.crop((shift, 0, right, bottom)))
+                span += shift
+        extremes.append(extreme)
+    return extremes[0], extremes[1]
+
+
 def _binarize(image: Image) -> list[bytes]:
     """
-    A pixel is dark when it is darker than its threshold: three parts the mean of a near window
-    and one part the mean of a window four times as wide. The near mean follows uneven lighting.
-    The far mean keeps both shades in the threshold where one shade fills the near window, as in
-    the dark center of a finder pattern that is drawn with large modules.
+    A pixel is dark when it is darker than its threshold. Where a near window around it holds both
+    shades, the threshold lies midway between the darkest and the lightest grey in the window; their
+    mean would lean toward the shade that fills most of the window, so that next to a wide light
+    area, a light pixel that a blur has darkened a little would read as dark. Where the near window
+    holds one shade only, the threshold is three parts the mean of the near window and one part the
+    mean of a window four times as wide. The far mean keeps both shades in the threshold there, as
+    in the dark center of a finder pattern that is drawn with large modules. The threshold changes
+    only over the width of a window, so it is found for blocks a quarter of the near radius wide
+    and interpolated between them.
     """
     from PIL import ImageChops, ImageFilter
+    from PIL.Image import Resampling, composite
     gray = image.convert('L')
     width, height = gray.size
     radius = max(3, max(width, height) // 16)
-    near_mean = gray.filter(ImageFilter.BoxBlur(radius))
-    far_mean = gray.filter(ImageFilter.BoxBlur(radius * 4))
-    threshold = ImageChops.blend(near_mean, far_mean, 0.25)
+    block = max(1, radius // 4)
+    blocks = gray.reduce(block)
+    reach = radius // block
+    near_mean = blocks.filter(ImageFilter.BoxBlur(reach))
+    far_mean = blocks.filter(ImageFilter.BoxBlur(reach * 4))
+    darkest, lightest = _extremes(blocks, reach)
+    threshold = composite(
+        ImageChops.add(darkest, lightest, scale=2.0),
+        ImageChops.blend(near_mean, far_mean, 0.25),
+        ImageChops.subtract(lightest, darkest).point([255 if difference >= _CONTRAST else 0 for difference in range(256)]),
+    )
+    if block > 1:
+        threshold = threshold.resize(gray.size, Resampling.BILINEAR)
     dark = ImageChops.subtract(threshold, gray).point(lambda shortfall: 1 if shortfall else 0)
     pixels = dark.tobytes()
     return [pixels[y * width:(y + 1) * width] for y in range(height)]
@@ -96,100 +144,76 @@ def _scan_line_for_patterns(
     return candidates
 
 
-class _Boundaries:
+def _boundaries(line: bytes, position: int, forward: bool) -> list[int]:
     """
-    The positions where the runs of a line begin when going backward from a position, or where they
-    end when going forward from it. Index zero is that position. The line is read one run at a time
-    as boundaries are asked for, and the last boundary is the end of the line.
+    The positions where the runs of `line` end when going forward from `position`, or where they
+    begin when going backward from it. The first is `position` itself, and the last is the end of
+    the line in that direction.
     """
-    def __init__(self, line: bytes, position: int, forward: bool):
-        self._line = line
-        self._forward = forward
-        self._found = [position]
+    found = [position]
+    if forward:
+        while position < len(line):
+            end = line.find(line[position] ^ 1, position)
+            position = len(line) if end < 0 else end
+            found.append(position)
+    else:
+        while position > 0:
+            position = line.rfind(line[position - 1] ^ 1, 0, position - 1) + 1
+            found.append(position)
+    return found
 
-    def at(self, index: int) -> int | None:
-        line = self._line
-        found = self._found
-        while len(found) <= index:
-            position = found[-1]
-            if self._forward:
-                if position >= len(line):
-                    return None
-                end = line.find(line[position] ^ 1, position)
-                found.append(len(line) if end < 0 else end)
-            else:
-                if position <= 0:
-                    return None
-                found.append(line.rfind(line[position - 1] ^ 1, 0, position - 1) + 1)
-        return found[index]
 
-    def is_noise(self, index: int, noise: float) -> bool:
-        """
-        Whether the run between the boundaries at `index` and `index + 1` is at most `noise` pixels
-        long and has another run beyond it.
-        """
-        if self.at(index + 2) is None:
-            return False
-        return abs(self._found[index + 1] - self._found[index]) <= noise
+def _sides(boundaries: list[int], center: int, noise: float) -> list[tuple[int, int, int]]:
+    """
+    The ways to read the three runs of a pattern from its center outward, given the `boundaries` of
+    the runs on one side of the center: the positions where the center run, the run next to it and
+    the outer run end. The center run ends at the boundary at index `center` or beyond. A run takes
+    in the run beyond it as noise, together with the run after that, when that run is at most
+    `noise` pixels long and another run follows it.
+    """
+    count = len(boundaries)
+
+    def extensions(index: int) -> list[int]:
+        reached = [index]
+        while index + 2 < count and abs(boundaries[index + 1] - boundaries[index]) <= noise:
+            index += 2
+            reached.append(index)
+        return reached
+
+    return [
+        (boundaries[inner], boundaries[middle], boundaries[outer])
+        for inner in extensions(center) if inner < count
+        for middle in extensions(inner + 1) if middle < count
+        for outer in extensions(middle + 1) if outer < count
+    ]
 
 
 def _readings(line: bytes, start: int, noise: float) -> list[list[int]]:
     """
-    Reads the five runs of a finder pattern profile around the dark run that holds the pixel at
-    `start` in `line`, in two ways: exactly, and with noise removed. Noise is a run of at most
-    `noise` pixels within the center run or within one of the two runs next to it; it counts as part
-    of the run around it. The two outer runs end at their first pixel of the other color, because
-    the pixels beyond them are not part of the pattern; they may be cut off by the end of the line.
-    Each reading is the list of the six positions where the five runs begin and end.
+    Reads the five runs of a pattern profile around the dark run that holds the pixel at `start`
+    in `line`, in every way that noise allows. Noise is a run of at most `noise` pixels within one
+    of the five runs; it counts as part of the run around it. Each reading takes in a different
+    choice of such runs, so that the profile decides which of them are noise: a light ring broken by
+    dark pixels into short pieces must not be read as part of the center. The two outer runs end at
+    their first pixel of the other color that is not noise, because the pixels beyond them are not
+    part of the pattern; they may be cut off by the end of the line. Each reading is the list of the
+    six positions where the five runs begin and end.
     """
     color = line[start]
     first = line.rfind(color ^ 1, 0, start) + 1
     end = line.find(color ^ 1, start)
     if first == 0 or end < 0:
         return []
-    readings: list[list[int]] = []
-    if color:
-        ring = line.rfind(1, 0, first) + 1
-        outer = line.find(1, end)
-        if ring > 0 and outer > 0:
-            last = line.find(0, outer)
-            last = len(line) if last < 0 else last
-            exact = [line.rfind(0, 0, ring) + 1, ring, first, end, outer, last]
-            readings.append(exact)
-            counts = [stop - begin for begin, stop in zip(exact, exact[1:])]
-            if min(counts[:2] + counts[3:]) > noise:
-                return readings
-        center = 0
-    else:
-        center = 1
-        if end - first > noise:
-            return readings
-    behind = _Boundaries(line, first, False)
-    beyond = _Boundaries(line, end, True)
-    if center and (behind.at(1) is None or beyond.at(1) is None):
-        return readings
-    lo = hi = center
-    while behind.is_noise(lo, noise):
-        lo += 2
-    while beyond.is_noise(hi, noise):
-        hi += 2
-    back = lo + 1
-    while behind.is_noise(back, noise):
-        back += 2
-    ahead = hi + 1
-    while beyond.is_noise(ahead, noise):
-        ahead += 2
-    denoised = [
-        behind.at(back + 1),
-        behind.at(back),
-        behind.at(lo),
-        beyond.at(hi),
-        beyond.at(ahead),
-        beyond.at(ahead + 1),
+    center = 0 if color else 1
+    if not color and end - first > noise:
+        return []
+    behind = _sides(_boundaries(line, first, False), center, noise)
+    beyond = _sides(_boundaries(line, end, True), center, noise)
+    return [
+        [outset, back, lo, hi, ahead, overshoot]
+        for lo, back, outset in behind
+        for hi, ahead, overshoot in beyond
     ]
-    if len(edges := [edge for edge in denoised if edge is not None]) == 6 and edges not in readings:
-        readings.append(edges)
-    return readings
 
 
 def _misfit(counts: list[int], module: float, profile: tuple[int, ...]) -> float:
@@ -311,12 +335,12 @@ def _center_between_edges(values: bytes, edges: list[int]) -> float:
     return (_crossing(values, first, before, ring, end) + _crossing(values, end, after, first, outer)) / 2
 
 
-def _lines_through_center(center: float, module: float, size: int) -> range:
+def _lines_through_center(center: float, width: float, size: int) -> range:
     """
-    The rows or columns whose middle lies within half a module of `center`.
+    The rows or columns whose middle lies within half of `width` pixels of `center`.
     """
-    first = math.floor(center - module / 2 - 0.5) + 1
-    last = math.ceil(center + module / 2 - 0.5) - 1
+    first = math.floor(center - width / 2 - 0.5) + 1
+    last = math.ceil(center + width / 2 - 0.5) - 1
     return range(max(0, first), min(size, last + 1))
 
 
@@ -330,21 +354,26 @@ def _refine_center(
 ) -> tuple[float, float]:
     """
     Binary runs place the center of a pattern with the given `profile` only to the whole pixel. On
-    each row and each column through its center module, this locates the edges of the center square
-    in the grey values, and moves the center to the median of the middles between those edges.
+    rows and columns about a third of a module apart through its center square, this locates the
+    edges of the square in the grey values, and moves the center to the median of the middles
+    between those edges. Every such line crosses the whole profile, and the median over all of them
+    keeps a line that noise has misread from moving the center, even where modules are only a few
+    pixels wide.
     """
     expected = int(module * sum(profile) + 0.5)
+    square = module * profile[len(profile) // 2]
+    stride = max(1, int(module / 3))
     cx = int(x)
     cy = int(y)
     xs: list[float] = []
     ys: list[float] = []
-    for row in _lines_through_center(y, module, len(matrix)):
+    for row in _lines_through_center(y, square, len(matrix))[::stride]:
         line, start = _horizontal_line(matrix, cx, row, expected)
         if (edges := _cross_check(line, start, expected, profile)) is not None:
             left = cx - start + edges[0]
             values = gray.crop((left, row, left + edges[5] - edges[0], row + 1)).tobytes()
             xs.append(left + _center_between_edges(values, [edge - edges[0] for edge in edges]))
-    for column in _lines_through_center(x, module, len(matrix[0])):
+    for column in _lines_through_center(x, square, len(matrix[0]))[::stride]:
         line, start = _vertical_line(matrix, column, cy, expected)
         if (edges := _cross_check(line, start, expected, profile)) is not None:
             top = cy - start + edges[0]
@@ -384,6 +413,19 @@ def _find_finder_patterns(matrix: BinaryImage) -> list[FinderPattern]:
     return _cluster_candidates(candidates)
 
 
+def _same_pattern(candidate: FinderPattern, representative: FinderPattern) -> bool:
+    """
+    Whether a candidate belongs to the same finder pattern as a representative of earlier ones: it
+    lies within one of its modules of the representative along both axes, and its module size
+    differs from that of the representative by at most one pixel or by at most that module size.
+    """
+    module = candidate.estimated_module_size
+    if abs(candidate.x - representative.x) > module or abs(candidate.y - representative.y) > module:
+        return False
+    difference = abs(module - representative.estimated_module_size)
+    return difference <= 1 or difference <= representative.estimated_module_size
+
+
 def _cluster_candidates(
     candidates: list[FinderPattern],
 ) -> list[FinderPattern]:
@@ -393,9 +435,7 @@ def _cluster_candidates(
     for c in candidates:
         merged = False
         for g in groups:
-            rep = g[0]
-            dist = math.hypot(c.x - rep.x, c.y - rep.y)
-            if dist < rep.estimated_module_size * 5:
+            if _same_pattern(c, g[0]):
                 g.append(c)
                 merged = True
                 break
@@ -677,8 +717,48 @@ def _choose_version(
     return min([estimate, *neighbors], key=timing_errors)
 
 
+_SUBSTEPS = 5
+"""
+The number of points per module and axis at which `_read_modules` can read a module.
+"""
+
+
+def _read_modules(matrix: list[bytes], coeffs: list[float], size: int, module: float) -> list[list[bool]]:
+    """
+    Reads each of the `size` by `size` modules that `coeffs` place in `matrix` as the majority of
+    its pixels at those points of a five by five grid over it whose pixels lie wholly inside the
+    module, which is `module` pixels wide. A single pixel can be noise, and the pixels at the edges
+    of a module share their grey with the modules next to it.
+    """
+    from PIL import ImageFilter
+    from PIL.Image import Resampling, Transform, frombytes
+    height = len(matrix)
+    width = len(matrix[0])
+    dark = frombytes('L', (width, height), b''.join(matrix)).point(lambda value: 255 if value else 0)
+    steps = _SUBSTEPS
+    a, b, c, d, e, f, g, h = coeffs
+    points = dark.transform(
+        (size * steps, size * steps),
+        Transform.PERSPECTIVE,
+        (a / steps, b / steps, c, d / steps, e / steps, f, g / steps, h / steps),
+        Resampling.NEAREST,
+        fillcolor=0,
+    )
+    reach = steps * (0.5 - 0.5 / module)
+    half = steps // 2
+    weights = [
+        int(abs(dx) <= reach and abs(dy) <= reach)
+        for dy in range(-half, half + 1)
+        for dx in range(-half, half + 1)
+    ]
+    if (count := sum(weights)) > 1:
+        points = points.filter(ImageFilter.Kernel((steps, steps), weights, count))
+    votes = points.resize((size, size), Resampling.NEAREST).tobytes()
+    return [[votes[row * size + col] > 127 for col in range(size)] for row in range(size)]
+
+
 def _sample_grid(
-    matrix: BinaryImage,
+    matrix: list[bytes],
     top_left: FinderPattern,
     top_right: FinderPattern,
     bottom_left: FinderPattern,
@@ -686,7 +766,7 @@ def _sample_grid(
     alignment: tuple[float, float] | None = None,
 ) -> QRGrid:
     """
-    Samples the modules of a code of the given `version` at the places where the three finder
+    Reads the modules of a code of the given `version` at the places where the three finder
     patterns put them. With the center of the `alignment` pattern closest to the bottom right
     corner, that center takes the place of the fourth corner the finder patterns can only infer.
     """
@@ -706,10 +786,12 @@ def _sample_grid(
             (center, center),
         ]
         coeffs = _perspective_transform(dst, src)
-    grid = [
-        [_sample_module(matrix, coeffs, row, col) for col in range(size)] for row in range(size)
-    ]
-    return QRGrid(grid, version, size)
+    module = (
+        top_left.estimated_module_size
+        + top_right.estimated_module_size
+        + bottom_left.estimated_module_size
+    ) / 3.0
+    return QRGrid(_read_modules(matrix, coeffs, size, module), version, size)
 
 
 def locate_qr_codes(image: Image) -> list[QRGrid]:
