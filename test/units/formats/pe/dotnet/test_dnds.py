@@ -621,6 +621,34 @@ class TestDotNetDeserializer(TestUnitBase):
             },
         ])
 
+    def test_arrays_that_hold_each_other_show_the_inner_occurrence_as_a_reference_when_a_later_array_reuses_an_id(self):
+        stream = OBJECT_ARRAY_OF_SIX.replace(
+            bytes.fromhex('10 01000000 06000000 06 02000000 05 6669727374 0D 05'),
+            bytes.fromhex(
+                '10 02000000 01000000 09 03000000'
+                '10 03000000 01000000 09 02000000'
+                '10 02000000 00000000'
+            ),
+        )
+        output = json.loads(stream | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'ArraySingleObject',
+                'Data': {
+                    'Length': 1,
+                    'Value': [[{'IdRef': 2}]],
+                },
+            },
+            {
+                'Type': 'ArraySingleObject',
+                'Data': {
+                    'Length': 0,
+                    'Value': [],
+                },
+            },
+        ])
+
     def test_object_array_that_holds_itself_shows_the_inner_occurrence_as_a_reference(self):
         stream = OBJECT_ARRAY_OF_SIX.replace(
             bytes.fromhex('06 02000000 05 6669727374'),

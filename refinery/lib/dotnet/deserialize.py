@@ -62,6 +62,7 @@ class Context:
     log_warn: Callable[[str], Any]
     null_run_budget: int = NullRunBudget
     unfinished: set[int] = field(default_factory=set)
+    object_arrays: list[ArrayRecord] = field(default_factory=list)
 
     def expand_null_run(self, nulls: int) -> int:
         expanded = min(nulls, self.null_run_budget)
@@ -431,6 +432,7 @@ class ArrayRecord(Record):
             elements, references = self._read_element_records(reader, count)
             self.Value = values = _nested(elements, lengths)
             self._resolve_references(values, references, lengths)
+            self._context.object_arrays.append(self)
         elif primitive == PrimitiveTypeCode.Byte:
             self.Value = _nested(reader.read(count), lengths)
         else:
@@ -692,11 +694,7 @@ class BinaryFormatterParser(list):
                 record = record.unpack()
             self.append(record)
 
-        owners = {
-            id(record.Value): object_id for object_id, record in context.object_catalogue.items()
-            if isinstance(getattr(record, 'Value', None), list)
-        }
-        _cut_cycles(self, owners)
+        _cut_cycles(self, {id(array.Value): array._object_id for array in context.object_arrays})
 
 
 RecordsByTypeCode: dict[int, type[Record]] = {
