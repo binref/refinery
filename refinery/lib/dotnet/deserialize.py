@@ -239,7 +239,7 @@ class Record(DotNetStruct):
         if not isinstance(value, MemberReference):
             return value
         if target := self._context.object_catalogue.get(value.IdRef, None):
-            return target
+            return target.unpack()
         self._context.unresolved_references[value.IdRef].append(partial(store, key))
         return value
 

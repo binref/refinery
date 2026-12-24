@@ -81,6 +81,34 @@ JAGGED_INT_ARRAY_OUTER = {
     },
 }
 
+LIST_WITH_A_REPEATED_STRING = bytes.fromhex(
+    '0001000000FFFFFFFF010000000000000004010000007F53797374656D2E436F6C6C65637469'
+    '6F6E732E47656E657269632E4C69737460315B5B53797374656D2E537472696E672C206D7363'
+    '6F726C69622C2056657273696F6E3D342E302E302E302C2043756C747572653D6E6575747261'
+    '6C2C205075626C69634B6579546F6B656E3D623737613563353631393334653038395D5D0300'
+    '0000065F6974656D73055F73697A65085F76657273696F6E0600000808090200000003000000'
+    '03000000110200000004000000060300000005616C7068610604000000046265746109030000'
+    '000A0B'
+)
+
+LISTS_SHARING_AN_INT_ARRAY = bytes.fromhex(
+    '0001000000FFFFFFFF010000000000000004010000001C53797374656D2E436F6C6C65637469'
+    '6F6E732E41727261794C69737403000000065F6974656D73055F73697A65085F76657273696F'
+    '6E05000008080902000000020000000200000010020000000400000009030000000904000000'
+    '0D020F0300000003000000080100000002000000030000000104000000010000000905000000'
+    '010000000100000010050000000400000009030000000D030B'
+)
+
+ARRAY_LIST_CLASS_INFO = {
+    'ClassName': 'System.Collections.ArrayList',
+    'Members': ['_items', '_size', '_version'],
+}
+
+ARRAY_LIST_MEMBER_TYPE_INFO = {
+    'TypeCodes': ['ObjectArray', 'Primitive', 'Primitive'],
+    'TypeInfos': [None, 'Int32', 'Int32'],
+}
+
 
 class TestDotNetDeserializer(TestUnitBase):
 
@@ -236,3 +264,60 @@ class TestDotNetDeserializer(TestUnitBase):
             R'6ynlc2jeE1TPvJJGZ_-cGJNh1jjVRSjErFKuG866qCz-rcAMjOCb44nCZzVnTwxyo9A-NLTQAZPV081Bj65rrZCuAC3i75ExoHRlPL'
             R'aH1jDoHlQTh8EO1o3kkVK2T4qht-s7Ap3769qEsreh_pELiYNdmLfA5ei6tIp7VVCTGZaa##'
         )
+
+    def test_list_shows_a_string_it_holds_twice_as_that_string_both_times(self):
+        output = json.loads(LIST_WITH_A_REPEATED_STRING | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': {
+                        'ClassName': (
+                            'System.Collections.Generic.List`1[[System.String, mscorlib, '
+                            'Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]]'
+                        ),
+                        'Members': ['_items', '_size', '_version'],
+                    },
+                    'MemberTypeInfo': {
+                        'TypeCodes': ['StringArray', 'Primitive', 'Primitive'],
+                        'TypeInfos': [None, 'Int32', 'Int32'],
+                    },
+                    'Members': {
+                        '_items': ['alpha', 'beta', 'alpha', None],
+                        '_size': 3,
+                        '_version': 3,
+                    },
+                },
+            },
+        ])
+
+    def test_lists_sharing_an_int_array_both_show_its_values(self):
+        output = json.loads(LISTS_SHARING_AN_INT_ARRAY | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': ARRAY_LIST_CLASS_INFO,
+                    'MemberTypeInfo': ARRAY_LIST_MEMBER_TYPE_INFO,
+                    'Members': {
+                        '_items': [
+                            [1, 2, 3],
+                            {
+                                'MetadataId': 1,
+                                'Members': {
+                                    '_items': [[1, 2, 3], None, None, None],
+                                    '_size': 1,
+                                    '_version': 1,
+                                },
+                            },
+                            None,
+                            None,
+                        ],
+                        '_size': 2,
+                        '_version': 2,
+                    },
+                },
+            },
+        ])
