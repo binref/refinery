@@ -49,7 +49,6 @@ from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.environment import typeof_of_global
 from refinery.lib.scripts.js.analysis.evaluation import walk_scope
 from refinery.lib.scripts.js.analysis.intrinsics import (
-    PROTOTYPE_OWNERS,
     IntrinsicWrites,
     UnfollowedWriteRefusals,
     build_intrinsic_writes,
@@ -941,19 +940,19 @@ class EffectModel(EffectJudgments):
             return False
         base = strip_parens(callee.object)
         if isinstance(base, JsIdentifier):
-            name = self.trusted_intrinsic(base)
-            return name is not None and self.called_method_unwritten(callee, name)
+            return self.trusted_intrinsic(base) is not None
         if isinstance(base, JsCallExpression):
             # A chained call (`Buffer.from(x).toString('hex')`, `[1, 2].map(f).join('')`) has no name at
             # this link. Its receiver is whatever the inner call returned, so it is trustworthy exactly
             # when that inner call is admissible in full — including its arguments, since an effectful
             # argument to the inner link is just as observable as one to the outer.
             return self.call_is_foldable(base)
-        value_type = _LITERAL_RECEIVER_TYPES.get(type(base)) or receiver_type
-        if value_type is None or not self.trusted_prototype(value_type):
+        literal_type = _LITERAL_RECEIVER_TYPES.get(type(base))
+        if literal_type is not None:
+            return self.trusted_prototype(literal_type)
+        if receiver_type is None:
             return False
-        owner = PROTOTYPE_OWNERS.get(value_type.__name__)
-        return owner is not None and self.called_method_unwritten(callee, owner)
+        return self.trusted_prototype(receiver_type)
 
     def _argument_is_admissible(self, arg: Node | None, trust: AnchoredTrust | None = None) -> bool:
         """

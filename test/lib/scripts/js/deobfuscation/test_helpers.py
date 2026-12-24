@@ -3,8 +3,6 @@ from __future__ import annotations
 import inspect
 import struct
 
-from typing import Callable
-
 from test import TestBase
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.node.oracle import behavior, requires_node
@@ -12,22 +10,14 @@ from test.lib.scripts.js.printing import printed
 
 from refinery.lib.scripts import Transformer, _clone_node, set_child
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
-from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.analysis.effects import EffectModel
-from refinery.lib.scripts.js.analysis.environment import HostEnvironment
-from refinery.lib.scripts.js.analysis.intrinsics import UnfollowedWriteRefusals
 from refinery.lib.scripts.js.analysis.model import is_use_position
-from refinery.lib.scripts.js.builtins import CONSTRUCTORS
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     BatchedUnitTransformer,
     Landing,
     binding_has_references,
-    coerces_uninterceptably,
     collect_identifier_names,
-    converted_operand,
     declares_a_watched_name,
     extract_literal_value,
-    inherited_member,
     insert_after_prologue,
     make_numeric_literal,
     make_string_literal,
@@ -56,10 +46,9 @@ from refinery.lib.scripts.js.model import (
     JsVarKind,
     stands_in_a_with_body,
 )
-from refinery.lib.scripts.js.options import DeobfuscationOptions
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer, escape_js_string
-from refinery.lib.scripts.js.values import JS_NULL, ArrayIterator, JsBuffer, RegExpObject
+from refinery.lib.scripts.js.values import JS_NULL, JsBuffer
 
 
 class TestDeobfuscationHelpers(TestJsDeobfuscator):
@@ -823,71 +812,3 @@ class TestABatchedUnitPassThatWalks(TestBase):
         with self.assertRaises(TypeError):
             class _Walking(BatchedUnitTransformer[str]):
                 walks = True
-
-
-def _tells_the_run_of_a_write_it_does_not_follow(source: str, ask: Callable[[EffectModel], object]) -> bool:
-    ast = JsParser(F'var c = {{}}; c[process.argv[2]][process.argv[3]] = 1; {source}').parse()
-    refusals = UnfollowedWriteRefusals()
-    ask(ModelCache(ast, DeobfuscationOptions(environment=HostEnvironment.node), refusals=refusals).effects)
-    return refusals.refused
-
-
-_A_REPLACED_OBJECT_CONVERSION = 'Object.prototype.toString = function () { return "x"; };'
-
-_A_FOLD_AND_A_WRITE_ANOTHER_OF_ITS_QUESTIONS_REFUSES = {
-    'the text of a built-in function': (
-        lambda effects: effects.builtin_function_text(CONSTRUCTORS['Array']),
-        'Function.prototype.toString = function () { return "x"; };',
-    ),
-    'the text of a regular expression': (
-        lambda effects: effects.regexp_text(RegExpObject('a')),
-        _A_REPLACED_OBJECT_CONVERSION,
-    ),
-    'an array iterator converted': (
-        lambda effects: coerces_uninterceptably(effects, ArrayIterator()),
-        _A_REPLACED_OBJECT_CONVERSION,
-    ),
-    'the name of a built-in function': (
-        lambda effects: effects.builtin_function_named(CONSTRUCTORS['Array']),
-        'Object.defineProperty(Array, "name", { value: "x" });',
-    ),
-    'the constructor of a built-in function': (
-        lambda effects: effects.builtin_function_constructor_untouched(CONSTRUCTORS['Array']),
-        'Function.prototype.constructor = function () {};',
-    ),
-    'an object converted': (
-        lambda effects: coerces_uninterceptably(effects, {}),
-        _A_REPLACED_OBJECT_CONVERSION,
-    ),
-    'an object converted as an operand': (
-        lambda effects: converted_operand({}, lambda value: effects.conversion_keys_unwritten(dict), lambda: effects, gated=True),
-        _A_REPLACED_OBJECT_CONVERSION,
-    ),
-    'a method an array inherits': (
-        lambda effects: inherited_member([1], 'join', effects),
-        'Array.prototype.join = function () {};',
-    ),
-}
-
-
-class TestAFoldAsksWhetherEveryWriteIsFollowedOnlyWhereNothingElseRefuses(TestBase):
-
-    def test_a_fold_nothing_else_refuses_tells_the_run_of_a_write_it_does_not_follow(self):
-        rows = _A_FOLD_AND_A_WRITE_ANOTHER_OF_ITS_QUESTIONS_REFUSES
-        self.assertEqual(
-            {label: _tells_the_run_of_a_write_it_does_not_follow('', ask) for label, (ask, _) in rows.items()},
-            {label: True for label in rows},
-        )
-
-    def test_a_fold_another_question_refuses_tells_the_run_of_no_write_it_does_not_follow(self):
-        rows = _A_FOLD_AND_A_WRITE_ANOTHER_OF_ITS_QUESTIONS_REFUSES
-        self.assertEqual(
-            {label: _tells_the_run_of_a_write_it_does_not_follow(written, ask) for label, (ask, written) in rows.items()},
-            {label: False for label in rows},
-        )
-
-    def test_a_conversion_a_later_value_refuses_tells_the_run_of_no_write_it_does_not_follow(self):
-        self.assertFalse(_tells_the_run_of_a_write_it_does_not_follow(
-            '',
-            lambda effects: coerces_uninterceptably(effects, ArrayIterator(), {'toString': 1}),
-        ))

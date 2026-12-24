@@ -348,23 +348,7 @@ class _HelperRecognizer:
             if not self.multiplication(binding, es2015):
                 return False
             placeholders[id(binding)] = 'IMUL'
-        if not self._matches(function, _HASH_TEMPLATE, placeholders):
-            return False
-        return self._string_methods_unwritten('charCodeAt')
-
-    def _string_methods_unwritten(self, *methods: str) -> bool:
-        """
-        Whether the methods *methods* of `String.prototype` a helper calls are the language's: the
-        program writes `String` by no name
-        (`refinery.lib.scripts.js.analysis.effects.EffectModel.trusted_prototype`), and neither by
-        name, nor by code `String` is handed to, nor through a value no name leads to any method or
-        a key one reads besides
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`).
-        """
-        effects = self.effects
-        if not effects.trusted_prototype(str):
-            return False
-        return all(effects.method_keys_unwritten('String', method) for method in methods)
+        return self._matches(function, _HASH_TEMPLATE, placeholders) and self.effects.trusted_prototype(str)
 
     def text_hash(self, function: JsFunctionNode) -> bool:
         """
@@ -382,7 +366,7 @@ class _HelperRecognizer:
         return (
             self._matches(function, _TEXT_HASH_TEMPLATE, placeholders)
             and self.effects.trusted_intrinsic_name('RegExp')
-            and self._string_methods_unwritten('replace')
+            and self.effects.trusted_prototype(str)
         )
 
     def text(self, function: JsFunctionNode) -> bool:
@@ -395,7 +379,7 @@ class _HelperRecognizer:
         return (
             self._matches(function, _TEXT_TEMPLATE, {})
             and self.effects.trusted_intrinsic_name('RegExp')
-            and self._string_methods_unwritten('replace')
+            and self.effects.trusted_prototype(str)
         )
 
     def hashed(self, call: Node | None) -> _Hashed | None:
@@ -780,7 +764,6 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
                 if model.reading_the_whole_program(
                     partial(effects.function_conversion_untouched, subject, (hashed.subject,))
                 )
-                and effects.builtin_writes_followed()
             ]
         if folds or alone:
             self._submit(_Folds(program, folds, decided, alone, statics))
@@ -843,6 +826,8 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
         value = model.singular_value(binding)
         if not isinstance(value, FUNCTION_NODES) or value.source_text is None or '\n' in value.source_text:
             return []
+        if not effects.read_chain_intact(type(value)):
+            return []
         declarator = check.parent
         if not isinstance(declarator, JsVariableDeclarator) or not isinstance(declarator.id, JsIdentifier):
             return []
@@ -860,34 +845,9 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
                 and dominance.binding_established_before(name, call)
             ):
                 calls.append(call)
-        if not calls or not self._tests_the_text_the_language_gives(effects, type(value)):
-            return []
-        if not effects.function_conversion_untouched(value, (subject,)):
-            return []
-        if not effects.builtin_writes_followed():
+        if not calls or not effects.function_conversion_untouched(value, (subject,)):
             return []
         return calls
-
-    @staticmethod
-    def _tests_the_text_the_language_gives(effects: EffectModel, function_type: type) -> bool:
-        """
-        Whether a line-break check testing a function of *function_type* runs what the language put
-        on the chains it reads: the chain of the function is intact
-        (`refinery.lib.scripts.js.analysis.effects.EffectModel.read_chain_intact`), no write may
-        store a key the conversion reads
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.conversion_keys_unwritten`),
-        or the `test` the check calls, or a key that reads besides
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`). None
-        of these tells the run anything, so the caller asks them before the questions that do: the
-        conversion of the function itself, which may wait for the settled tree, and whether the
-        scan follows every write
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`).
-        """
-        return (
-            effects.read_chain_intact(function_type)
-            and effects.conversion_keys_unwritten(function_type)
-            and effects.method_keys_unwritten('RegExp', 'test')
-        )
 
     @staticmethod
     def _line_break_subject(model: SemanticModel, effects: EffectModel, check: JsFunctionNode) -> JsIdentifier | None:
@@ -964,8 +924,6 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
             return None
         if not effects.function_conversion_untouched(subject, (hashed.subject,)):
             return None
-        if not effects.builtin_writes_followed():
-            return None
         return declarator, hashed
 
     @staticmethod
@@ -977,13 +935,7 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
     ) -> JsFunctionNode | None:
         """
         The function whose text *hashed* hashes, when it and every helper the hash runs are in place
-        before the call, a property read on it runs nothing, and no write may replace the
-        `toString` the helpers call on it
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.method_keys_unwritten`).
-        Whether the scan follows every write, as a write under a key it cannot bound may replace any
-        method the helpers call, is the callers' last question
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`),
-        since a no to it is told the run.
+        before the call and a property read on it runs nothing.
         """
         subject_binding, subject = recognizer.function_held_by(hashed.subject)
         if subject_binding is None or subject is None:
@@ -992,8 +944,6 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
             if not dominance.binding_established_before(helper, hashed.call):
                 return None
         if not effects.read_chain_intact(type(subject)):
-            return None
-        if not effects.method_keys_unwritten('Function', 'toString'):
             return None
         return subject
 
@@ -1014,13 +964,11 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
         number is not the value the script ends on where that value is kept
         (`refinery.lib.scripts.js.options.preserves_script_return`).
 
-        Whether the match statics the call sets are read, whether the program gave the function a
-        conversion of its own, and whether the scan follows every write are the caller's questions,
-        in that order: a call the first one keeps is not worth a run, the second one is noted
-        against the run wherever the tree is not yet settled
-        (`refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched`), and
-        a no to the third is told the run
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`).
+        Whether the match statics the call sets are read, and whether the program gave the function
+        a conversion of its own, are the caller's questions, in that order: a call the first one
+        keeps is not worth a run, and the second one is noted against the run wherever the tree is
+        not yet settled
+        (`refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched`).
         """
         hashed = recognizer.hashed(self._hash_call(model, effects, dominance, statement.expression))
         if hashed is None or hashed.carries:
@@ -1044,9 +992,7 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
         The hash call *init* makes: *init* itself, or the call it keeps in a property of the one
         function `F` a name holds, as `F.P || (F.P = call)`. The key `P` has to be one a function
         object does not have before the program writes it: `F.name || …` answers the name, and the
-        call never runs; nor may a write give the chain of `F` one, by name, by code a built-in on
-        that chain is handed to, or through a value no name leads to
-        (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.chain_key_unwritten`).
+        call never runs.
         """
         init = strip_parens(init)
         if isinstance(init, JsCallExpression):
@@ -1074,7 +1020,5 @@ class JsSelfCheckFolding(BatchedUnitTransformer[_Folds]):
         if not isinstance(value, FUNCTION_NODES) or not dominance.binding_established_before(binding, owner):
             return None
         if not effects.function_object_untouched(value, (owner, other)) or not effects.read_chain_intact(type(value)):
-            return None
-        if not effects.chain_key_unwritten(type(value), key):
             return None
         return store.right

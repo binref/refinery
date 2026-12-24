@@ -26,14 +26,6 @@ _AN_ACCESSOR_WHOSE_TEXT_THE_PROGRAM_PRINTS = inspect.cleandoc(
     """
 )
 
-_AN_ACCESSOR_READING_A_NUMBERED_ELEMENT_WHOSE_TEXT_THE_PROGRAM_PRINTS = inspect.cleandoc(
-    """
-    var get = function () { var data = [1, 2]; return function (i) { return data[i | 0]; }; }();
-    function f() { return String(get); }
-    console.log(f(), get(0));
-    """
-)
-
 
 class TestAPromotedAccessorKeepsTheTextOfTheFunctionTheProgramHeld(_PromotionTest):
 
@@ -56,7 +48,7 @@ class TestAPromotedAccessorKeepsTheTextOfTheFunctionTheProgramHeld(_PromotionTes
 
     @requires_node
     def test_a_fold_after_the_promotion_prints_the_text_the_program_prints(self):
-        source = _AN_ACCESSOR_READING_A_NUMBERED_ELEMENT_WHOSE_TEXT_THE_PROGRAM_PRINTS
+        source = _AN_ACCESSOR_WHOSE_TEXT_THE_PROGRAM_PRINTS
         promoted_and_folded = self._run_transformers(source, JsIIFEAccessorPromoter, JsFunctionEvaluator)
         self.assertEqual(behavior(source), behavior(promoted_and_folded))
 

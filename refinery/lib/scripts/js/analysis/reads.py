@@ -125,16 +125,6 @@ class ReadKind(enum.Enum):
     Whether a binding may hold a built-in object no name leads to
     (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`).
     """
-    OWNERS = 'owners'
-    """
-    The roots whose objects a built-in object no name leads to that a binding may hold may be
-    (`refinery.lib.scripts.js.analysis.records.BindingRecords.unattributed_owners`).
-    """
-    KEYS = 'keys'
-    """
-    What a value a binding holds, and an element of a list it holds, may evaluate to as a key
-    (`refinery.lib.scripts.js.analysis.records.BindingRecords.key_fact_of`).
-    """
     REFERENCES = 'references'
     """
     Where the references of a binding stand and of which kind they are.
@@ -522,24 +512,6 @@ def covers(walked: AbstractSet[Node], subject: Hashable, kind: ReadKind) -> bool
     return _at_or_below(node, walked)
 
 
-def notes_cover(kept: ReadNotes | None, fresh: ReadNotes) -> bool:
-    """
-    Whether the notes *kept*, of an answer kept across updates, note every read the notes *fresh*,
-    of the same answer given from scratch, note, so that whatever would answer the fresh one again
-    answers the kept one again. No notes cover only notes of no read.
-    """
-    theirs = fresh.flattened()
-    if kept is None:
-        return not theirs
-    mine = kept.flattened()
-    return mine.whole or (
-        not theirs.whole
-        and set(theirs.reads()) <= set(mine.reads())
-        and theirs.units <= mine.units
-        and theirs.facts <= mine.facts
-    )
-
-
 def settle_every_standing(notes: ReadNotes | None, unit_of: Callable[[Node], Node | None]) -> None:
     """
     Take, in *notes* and every note they took, the nodes whose standing was read as the units
@@ -611,8 +583,6 @@ KINDS_OF_GROUPS: dict[RecordGroup, ReadKind] = {
     RecordGroup.OWNED        : ReadKind.OWNED,
     RecordGroup.NAMES        : ReadKind.NAMES,
     RecordGroup.UNATTRIBUTED : ReadKind.UNATTRIBUTED,
-    RecordGroup.OWNERS       : ReadKind.OWNERS,
-    RecordGroup.KEYS         : ReadKind.KEYS,
     RecordGroup.ONE_FUNCTION : ReadKind.ONE_FUNCTION,
 }
 """
@@ -650,8 +620,6 @@ NOTED: dict[ReadKind, Noted] = {
     ReadKind.VALUES       : _binding(_published(ReadKind.VALUES), _grouped(ReadKind.VALUES)),
     ReadKind.NAMES        : _binding(_grouped(ReadKind.NAMES)),
     ReadKind.UNATTRIBUTED : _binding(_grouped(ReadKind.UNATTRIBUTED)),
-    ReadKind.OWNERS       : _binding(_grouped(ReadKind.OWNERS)),
-    ReadKind.KEYS         : _binding(_grouped(ReadKind.KEYS)),
     ReadKind.REFERENCES   : _binding(_published(ReadKind.REFERENCES), _MOVED),
     ReadKind.OWNED        : _binding(_published(ReadKind.OWNED), _MOVED, _grouped(ReadKind.OWNED)),
     ReadKind.CALLEE       : Noted('bodies', body=True, stands=_itself),

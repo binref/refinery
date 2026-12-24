@@ -95,7 +95,6 @@ from refinery.lib.scripts.js.analysis.units import MODEL_UNITS, stands_at_the_to
 from refinery.lib.scripts.js.builtins import OBJECT_PROTOTYPE_MEMBERS, PURE_INTRINSIC_ROOTS
 from refinery.lib.scripts.js.keys import (
     NO_IS_STRICTER,
-    NO_KEY,
     NO_KNOWN_KEYS,
     UNHELD,
     ArgumentTexts,
@@ -207,7 +206,6 @@ from refinery.lib.scripts.js.model import (
 from refinery.lib.scripts.js.numbers import canonical_array_index
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.strict import (
-    directive_prologue,
     has_simple_parameters,
     joins_directive_prologue,
     strict_mode_at,
@@ -216,7 +214,6 @@ from refinery.lib.scripts.js.token import RESERVED_WORD_NAMES
 from refinery.lib.scripts.js.utf16 import from_code_units
 
 if TYPE_CHECKING:
-    from refinery.lib.scripts.js.analysis.intrinsics import WrittenPart
     from refinery.lib.scripts.js.analysis.pieces import (
         Growth,
         Piece,
@@ -1247,54 +1244,25 @@ def _prototype_surface_escapes(access: JsMemberExpression) -> bool:
     """
     Whether the prototype-surface value the member *access* yields can be written through or flow
     onward. The chain above it is climbed while its keys keep yielding the surface
-    (`_prototype_surface_climbed`); a write reached on that climb lands on the surface and counts,
-    and so does a chain result that flows onward (`_prototype_surface_flows_onward`). A read of
-    any other key ends the climb holding an ordinary property, which does not count.
-    """
-    end, outer = _prototype_surface_climbed(access)
-    if outer is None:
-        return _flows_onward(end)
-    return is_member_write_target(outer)
-
-
-def _prototype_surface_flows_onward(access: JsMemberExpression) -> bool:
-    """
-    Whether the prototype-surface value the member *access* yields, or one the chain above it
-    yields while its keys keep yielding the surface (`_prototype_surface_climbed`), flows onward
-    as a value: it is neither invoked, nor written into, nor consumed as a bare verdict, since an
-    escape may be the surface itself under a new name. A write through it, as in
-    `[].constructor.prototype.x = 1`, lands on the surface and hands it to no code; the write scan
-    answers for what it stores (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites`).
-    """
-    end, outer = _prototype_surface_climbed(access)
-    return outer is None and _flows_onward(end)
-
-
-def _prototype_surface_climbed(access: JsMemberExpression) -> tuple[JsMemberExpression, JsMemberExpression | None]:
-    """
-    The chain above the member *access* climbed while its keys keep yielding a prototype surface
-    (`_PROTOTYPE_KEEPING_KEYS`, and a key not statically known stays conservative): the last
-    access of the climb, and the access of another key that ends it, or `None` where none does.
+    (`_PROTOTYPE_KEEPING_KEYS`, and a key not statically known stays conservative); a write
+    reached on that climb lands on the surface and counts, and so does a chain result that is
+    neither invoked nor consumed as a bare verdict, since an escape may be the surface itself
+    under a new name. A read of any other key ends the climb holding an ordinary property, and a
+    write into the access's own key merely swaps one object's chain, so neither counts.
     """
     cursor: JsMemberExpression = access
     while True:
         outer = enclosing_member_access(cursor)
-        if outer is None or not key_may_be(outer, _PROTOTYPE_KEEPING_KEYS):
-            return cursor, outer
-        cursor = outer
-
-
-def _flows_onward(access: JsMemberExpression) -> bool:
-    """
-    Whether what the member *access* yields flows onward as a value: it is neither invoked, nor
-    the target of a write into its own key, which merely swaps one object's chain, nor consumed
-    as a bare verdict (`_read_forwards_no_alias`).
-    """
-    if _is_invocation_of(enclosing_operator(access), access):
-        return False
-    if is_member_write_target(access):
-        return False
-    return not _read_forwards_no_alias(access)
+        if outer is None:
+            if _is_invocation_of(enclosing_operator(cursor), cursor):
+                return False
+            if is_member_write_target(cursor):
+                return False
+            return not _read_forwards_no_alias(cursor)
+        if key_may_be(outer, _PROTOTYPE_KEEPING_KEYS):
+            cursor = outer
+            continue
+        return is_member_write_target(outer)
 
 
 def walk_skipping_functions(stmts: list) -> Iterator[Node]:
@@ -1822,27 +1790,6 @@ def stored_value(write: Node) -> Node | None:
     return None
 
 
-def compound_store(write: Node) -> JsUpdateExpression | JsAssignmentExpression | None:
-    """
-    The update or the compound assignment the name *write* is the whole target of, as in `k++`,
-    `--k`, `k += 2` and `k ||= v`; `None` for any other store. Such a store reads the name and
-    stores what the expression evaluates to, which for a postfix update is the number after the
-    one it evaluates to.
-    """
-    if not isinstance(write, JsIdentifier):
-        return None
-    parent = enclosing_operator(write)
-    if isinstance(parent, JsUpdateExpression) and strip_parens(parent.argument) is write:
-        return parent
-    if (
-        isinstance(parent, JsAssignmentExpression)
-        and parent.operator != '='
-        and strip_parens(parent.left) is write
-    ):
-        return parent
-    return None
-
-
 _GOVERNING_A_STORE = (JsVariableDeclarator, JsAssignmentExpression, JsUpdateExpression)
 
 
@@ -2272,32 +2219,6 @@ def _declared_parameter(declaration: Node) -> tuple[JsFunctionNode, int, Node | 
         if candidate is parameter:
             return parent, position, default
     return None
-
-
-_OPERATOR_PARTS = (
-    JsIdentifier,
-    JsNumericLiteral,
-    JsStringLiteral,
-    JsBooleanLiteral,
-    JsNullLiteral,
-    JsUnaryExpression,
-    JsBinaryExpression,
-    JsLogicalExpression,
-    JsConditionalExpression,
-    JsSequenceExpression,
-    JsParenthesizedExpression,
-)
-
-
-def _made_of_operators(expression: Node) -> bool:
-    """
-    Whether *expression* is made of names, literals and operators alone, but `delete`: evaluating
-    it calls no function but those a conversion of what a name holds finds.
-    """
-    return all(
-        isinstance(node, _OPERATOR_PARTS) and not (isinstance(node, JsUnaryExpression) and node.operator == 'delete')
-        for node in expression.walk()
-    )
 
 
 def constructed_class(function: Node) -> JsClassDeclaration | JsClassExpression | None:
@@ -3253,7 +3174,6 @@ class _Fact(enum.Enum):
     IMPORTS_CODE = 'imports_code'
     DISPATCH_SURFACE = 'dispatch_surface'
     SPELLS_CALLER = 'spells_caller'
-    SPELLS_ARGUMENTS = 'spells_arguments'
     CONSTRUCTOR_ESCAPES = 'constructor_escapes'
     CONSTRUCTS_UNSEEN = 'constructs_unseen'
     NOT_A_FUNCTION = 'not_a_function'
@@ -3705,17 +3625,6 @@ def _constructed_without_its_name(cls: JsClassDeclaration | JsClassExpression) -
     return False
 
 
-class _ShownCalls(NamedTuple):
-    """
-    The answer of `SemanticModel._calls_shown`: the calls of a function the text shows, whether no
-    call can come another way, and whether a class extends the function or the class it constructs
-    under one of the names that hold it, whose static code reads its properties through `super`.
-    """
-    calls: list[ShownCall]
-    complete: bool
-    extended: bool
-
-
 class _Way(NamedTuple):
     """
     A name `SemanticModel._calls_shown` follows to a function or class: its binding, the nodes
@@ -3723,14 +3632,12 @@ class _Way(NamedTuple):
     to be every way there, `None` where whatever else it holds changes nothing: the own name of a
     function or class expression, and the name of a table, which is reached through its reads
     alone. Of a table, *unkeyed* are the nodes that select under a key only the run knows, which
-    may name what the table inherits rather than one of its own entries, and *table* is set: a node
-    that reads the name alone gives the table, not what it holds.
+    may name what the table inherits rather than one of its own entries.
     """
     binding: Binding
     nodes: Sequence[Node]
     alone: Node | None
     unkeyed: frozenset[Node] = frozenset()
-    table: bool = False
 
 
 def _passed_at(call: ShownCall, position: int) -> tuple[Node | None, bool]:
@@ -4610,13 +4517,12 @@ def _is_reflective_member(
 
     A `constructor` key is one more spelling of the read: what it hands out is a constructor — off
     a function value, the `Function` intrinsic itself — which compiles strings the way the named
-    intrinsic does. It counts where its yield flows onward (`_prototype_surface_flows_onward`), and
-    where it may build code from text where it is read, called with an argument directly or
-    through `call` or `apply`, or read for `bind`, off a value whose constructor may build code
+    intrinsic does. It counts where its yield flows onward (`_prototype_surface_escapes`), and where
+    it may build code from text where it is read, called with an argument directly or through
+    `call` or `apply`, or read for `bind`, off a value whose constructor may build code
     (`_builds_code_on_the_spot`); one feeding a further read of an ordinary key, such as
-    `.constructor.name`, or a write through its prototype, as `[].constructor.prototype.x = 1`, is
-    left uncounted: neither hands the constructor to code. A key in *trusted*, which the model
-    takes for no surface (`SemanticModel.trust_eval`), counts for none.
+    `.constructor.name`, is left uncounted. A key in *trusted*, which the model takes for no
+    surface (`SemanticModel.trust_eval`), counts for none.
     """
     if (
         key_text(member) is None
@@ -4630,7 +4536,7 @@ def _is_reflective_member(
     return (
         'constructor' not in trusted
         and key_may_be(member, _CONSTRUCTOR)
-        and (_prototype_surface_flows_onward(member) or _builds_code_on_the_spot(member))
+        and (_prototype_surface_escapes(member) or _builds_code_on_the_spot(member))
         and code_key(member, _CONSTRUCTOR, assumptions) is not None
     )
 
@@ -4883,44 +4789,31 @@ def _reaches_beyond_its_names(source: str, function: bool, environment: HostEnvi
     installs what a read of a global name may run
     (`refinery.lib.scripts.js.analysis.summaries.global_installs`), binds or writes a global some
     host the environment covers has (`HostEnvironment.has_a_global`), as `escape = f` replaces the
-    `escape` a fold trusts, or its write scan finds a key of a watched built-in written, a watched
-    built-in written under a key it cannot bound or handed on, or a write through a value no name
-    leads to (`_writes_a_watched_key`). A site running such code may replace a built-in a fold
-    trusts, so it is opaque.
+    `escape` a fold trusts, or its write scan finds a key of a watched built-in written or a write
+    through a value no name leads to (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites`).
+    A site running such code may replace a built-in a fold trusts, so it is opaque. A built-in the
+    code hands back or hands to a function of the file is not: the trusting model accepts what the
+    program does with a value code from a text gives it, and the code of the file is scanned where
+    it stands.
     """
     held, found = _held_reaches.get(source, (function, environment))
     if held:
         return bool(found)
     from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
-    from refinery.lib.scripts.js.analysis.intrinsics import written_parts
+    from refinery.lib.scripts.js.analysis.intrinsics import build_intrinsic_writes
     from refinery.lib.scripts.js.analysis.summaries import global_installs, intrinsics_pristine
     with apart():
         model = build_semantic_model(JsParser(from_code_units(source)).parse(), environment, trust_eval=True)
-        parts = written_parts(model).values()
+        writes = build_intrinsic_writes(model)
         found = (
             not intrinsics_pristine(model)
             or not global_installs(model).pristine
             or any(environment.has_a_global(name) for name in model.root_scope.bindings)
-            or any(_writes_a_watched_key(part) for part in parts)
+            or any(keys for keys in writes.keys.values())
+            or bool(writes.ownerless)
         )
     _held_reaches.put(source, (function, environment), found)
     return found
-
-
-def _writes_a_watched_key(part: WrittenPart) -> bool:
-    """
-    Whether the code of the unit *part* scans writes a key of a watched built-in, under a key the
-    scan names or one it cannot bound, or hands one on, after which its keys are unbounded, or
-    writes through a value no name leads to. A binding is no write here, since a part holds no
-    binding. A built-in the code hands back or to a function of the file is counted: the scan of
-    the file follows no parameter and no call result, so a write through what the code handed over
-    is one it may not see. A built-in the scan records by name alone, as `return Date` hands one
-    back, is not: code written in six characters reads letters off `Function('return Date')()`, and
-    counting it leaves every such program unread.
-    """
-    if any(keys is None or keys for keys in part.keys.values()):
-        return True
-    return part.ownerless != NO_KEY or part.ownerless_unbounded
 
 
 def _read_source(source: str, function: bool, environment: HostEnvironment) -> CodeReading | None:
@@ -5149,7 +5042,6 @@ class ProgramFacts:
     - *opaque_global_writes*: the stores on the global object under a key only the runtime resolves;
     - *dispatch_surface*: whether text reaches the prototype surface a dispatch walks;
     - *spells_caller*: whether the program may read the `caller` of a function;
-    - *spells_arguments*: whether the program may read the `arguments` of a function;
     - *constructors_escape*: whether a constructor may escape;
     - *constructs_unseen*: whether the program constructs a function without naming it;
     - *code_loads*: the calls by which `require` may load code the text does not hold;
@@ -5168,7 +5060,6 @@ class ProgramFacts:
     opaque_global_writes: tuple[JsMemberExpression, ...]
     dispatch_surface: bool
     spells_caller: bool
-    spells_arguments: bool
     constructors_escape: bool
     constructs_unseen: bool
     code_loads: tuple[Node, ...]
@@ -5284,8 +5175,8 @@ class StoredAnswers:
     code_around_dynamic_references: dict[Binding, ReadNotes | None] = field(default_factory=dict)
     names_read: set[str] | None = None
     names_dynamic_scopes_create: frozenset[str] | None = None
-    values_through_calls: NotedAnswers[tuple[Binding, bool], tuple[list[Node], bool]] = field(default_factory=NotedAnswers)
-    shown_calls: NotedAnswers[tuple[Node, bool], _ShownCalls] = field(default_factory=NotedAnswers)
+    values_through_calls: dict[Binding, tuple[list[Node], bool]] = field(default_factory=dict)
+    shown_calls: NotedAnswers[tuple[Node, bool], tuple[list[ShownCall], bool]] = field(default_factory=NotedAnswers)
     table_ways: dict[JsObjectExpression, _Way | None] = field(default_factory=dict)
     direct_eval_sites: dict[Node, list[Node]] = field(default_factory=dict)
     unread_source_sites: dict[Node, list[Node]] = field(default_factory=dict)
@@ -6482,11 +6373,7 @@ class SemanticModel:
 
     @read_path(ReadKind.VALUES, subject='binding')
     def binding_values(
-        self,
-        binding: Binding | None,
-        *,
-        ignore_dynamic_rebinds: bool = False,
-        compound_stores: bool = False,
+        self, binding: Binding | None, *, ignore_dynamic_rebinds: bool = False,
     ) -> tuple[list[Node], bool]:
         """
         Every value expression the text stores under *binding* through a channel that spells its stored
@@ -6510,11 +6397,7 @@ class SemanticModel:
         back what the file stored. With *ignore_dynamic_rebinds* the dynamic-rebind conjunct is left
         out of the completeness verdict: the values answer what the text spells, and whether a
         rebind crosses a given read is the caller's ordering question over
-        `binding_dynamic_rebind_sites`. With *compound_stores*, an update or a compound assignment
-        of the name (`compound_store`), such as the `k++` of a loop, is a readable channel too,
-        whose value is the update or the assignment itself: a value the name holds is then one such
-        an expression may evaluate to only as far as what kind of value it is, which is all a caller
-        asking for them may read off it.
+        `binding_dynamic_rebind_sites`.
 
         The values hold wherever the name is not in their temporal dead zone; a bare declarator
         contributes no value even though the name reads `undefined` there, and a consumer that needs a
@@ -6527,18 +6410,13 @@ class SemanticModel:
         the one that lists where a value is stored rather than which.
         """
         channels, complete = self._binding_value_channels(
-            binding,
-            ignore_dynamic_rebinds=ignore_dynamic_rebinds,
-            compound_stores=compound_stores,
-        )
+            binding, ignore_dynamic_rebinds=ignore_dynamic_rebinds)
         return [value for _, value in channels], complete
 
     def values_at_call(
         self,
         binding: Binding | None,
         arguments: dict[Binding | None, Node | None],
-        *,
-        compound_stores: bool = False,
     ) -> tuple[list[Node], bool]:
         """
         `binding_values` read at one call site: *arguments* maps each parameter binding of the
@@ -6551,77 +6429,12 @@ class SemanticModel:
         `binding_values`' own: a write the text spells no value for, and any dynamic rebinding —
         a direct `eval` in the function, and a write through its own `arguments` object — still
         poison the answer. For a binding *arguments* does not cover, the answer is exactly
-        `binding_values`. With *compound_stores*, the channels are read as `binding_values` reads
-        them with it.
+        `binding_values`.
         """
-        channels, complete = self._binding_value_channels(binding, arguments, compound_stores=compound_stores)
+        channels, complete = self._binding_value_channels(binding, arguments)
         return [value for _, value in channels], complete
 
-    @read_path(ReadKind.VALUES, subject='binding')
-    def entry_overwrite(self, binding: Binding) -> JsAssignmentExpression | None:
-        """
-        The store that overwrites the parameter *binding* before any code but the value it stores
-        may read what a call passes, or `None`: the first statement of the body of its function,
-        after the directive prologue, is the plain store `p = E`; the parameters of the function are
-        plain names (`refinery.lib.scripts.js.strict.has_simple_parameters`), so that no default
-        runs first or keeps a scope of its own; nothing else declares the name; and *E* is made of
-        names, literals and operators alone (`_made_of_operators`), each name a parameter of the
-        function or one outside it, so that nothing runs before the store that could reach a
-        function of the body, which alone could read the parameter: a function the body declares is
-        made on entry, and converting it may call it. And the program may read the `arguments` of no
-        function (`spells_arguments`), through which JScript writes a parameter of the call running.
-        A read of the parameter anywhere but in *E* sees the value of the store or of a later write
-        (`values_past_entry`).
-        """
-        if len(binding.declarations) != 1 or self.spells_arguments():
-            return None
-        declared = _declared_parameter(binding.declarations[0])
-        if declared is None or not has_simple_parameters(function := declared[0]):
-            return None
-        body = function.body
-        if not isinstance(body, JsBlockStatement):
-            return None
-        statements = body.body[len(directive_prologue(body)):]
-        if not statements or not isinstance(first := statements[0], JsExpressionStatement):
-            return None
-        store = strip_parens(first.expression)
-        if (
-            not isinstance(store, JsAssignmentExpression)
-            or store.operator != '='
-            or not isinstance(target := strip_parens(store.left), JsIdentifier)
-            or self.resolve(target) is not binding
-            or store.right is None
-            or not _made_of_operators(store.right)
-        ):
-            return None
-        own = {self.parameter_scope(function), self.function_scope(function)}
-        for node in store.right.walk():
-            if (
-                isinstance(node, JsIdentifier)
-                and (named := self.resolve(node)) is not None
-                and named.scope in own
-                and named.kind is not BindingKind.PARAM
-            ):
-                return None
-        return store
-
-    @read_path(ReadKind.VALUES, subject='binding')
-    def values_past_entry(self, binding: Binding, *, compound_stores: bool = False) -> tuple[list[Node], bool]:
-        """
-        `binding_values` of a parameter its first statement overwrites (`entry_overwrite`), read
-        wherever no code but that store's value reads it: what a call passes is no value there, so
-        the declaration of the parameter is no channel, and every other rule is `binding_values`'
-        own.
-        """
-        channels, complete = self._binding_value_channels(binding, compound_stores=compound_stores, past_entry=True)
-        return [value for _, value in channels], complete
-
-    def values_through_calls(
-        self,
-        binding: Binding | None,
-        *,
-        compound_stores: bool = False,
-    ) -> tuple[list[Node], bool]:
+    def values_through_calls(self, binding: Binding | None) -> tuple[list[Node], bool]:
         """
         `binding_values`, with a parameter read through the calls of its function the text shows:
         its values are its own writes, its default, and the argument each such call passes at its
@@ -6635,56 +6448,19 @@ class SemanticModel:
 
         The list is complete only when no call can come another way (`_calls_shown`) and every
         shown call passes an argument at the position, or the parameter has a default. Every
-        consumer reads a parameter through here, so none can forget a way a call comes. A name more
-        than one parameter declares (`declared_by_more_than_one_parameter`) holds what the last of
-        them is passed, so it is read as `binding_values` reads it. With *compound_stores*, the
-        values are read as `binding_values` reads them with it. Memoized per binding and reading,
-        with the notes of what finding the values read
-        (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`).
+        consumer reads a parameter through here, so none can forget a way a call comes. Memoized
+        per binding.
         """
         if binding is None or not binding.declarations:
-            return self.binding_values(binding, compound_stores=compound_stores)
+            return self.binding_values(binding)
         declared = _declared_parameter(binding.declarations[0])
-        if declared is None or self.declared_by_more_than_one_parameter(binding):
-            return self.binding_values(binding, compound_stores=compound_stores)
-        return self._answers.values_through_calls.answer(
-            (binding, compound_stores),
-            lambda _: self._find_values_through_calls(binding, declared, compound_stores),
-        )
-
-    @read_path(ReadKind.VALUES, subject='binding')
-    def declared_by_more_than_one_parameter(self, binding: Binding) -> bool:
-        """
-        Whether more than one parameter of a list declares *binding*, as `function f(k, k)` may
-        outside strict code: the name holds what the last of them is passed.
-        """
-        return sum(_declared_parameter(declaration) is not None for declaration in binding.declarations) > 1
-
-    @read_path(ReadKind.VALUES, subject='binding')
-    def passed_through_its_arguments(self, binding: Binding) -> bool:
-        """
-        Whether what a call passes the parameter *binding* may be reached through the `arguments`
-        object of its function, which its own code reads (`references_own_arguments`): a reference
-        of the object reads or changes what the call passed with no reference of the parameter,
-        whatever the mode and the parameter list, where an element and the parameter hold the same
-        object.
-        """
-        if not binding.declarations or (declared := _declared_parameter(binding.declarations[0])) is None:
-            return False
-        return references_own_arguments(declared[0])
-
-    def _find_values_through_calls(
-        self,
-        binding: Binding,
-        declared: tuple[JsFunctionNode, int, Node | None],
-        compound_stores: bool,
-    ) -> tuple[list[Node], bool]:
-        """
-        The answer of `values_through_calls` for the parameter *binding*, whose function, position
-        and default *declared* gives, found anew.
-        """
+        if declared is None:
+            return self.binding_values(binding)
+        cached = self._answers.values_through_calls.get(binding)
+        if cached is not None:
+            return cached
         function, position, default = declared
-        values, _ = self.binding_values(binding, compound_stores=compound_stores)
+        values, _ = self.binding_values(binding)
         listed = {id(value) for value in values}
 
         def list_value(value: Node) -> None:
@@ -6692,19 +6468,20 @@ class SemanticModel:
                 listed.add(id(value))
                 values.append(value)
 
-        calls, complete, _ = self._calls_shown(function)
+        calls, complete = self._calls_shown(function)
         for call in calls:
             argument, hidden = _passed_at(call, position)
             if hidden:
                 complete = False
                 continue
-            received, received_all = self.values_at_call(binding, {binding: argument}, compound_stores=compound_stores)
+            received, received_all = self.values_at_call(binding, {binding: argument})
             complete = complete and received_all
             for value in received:
                 list_value(value)
         if default is not None:
             list_value(default)
-        return values, complete
+        cached = self._answers.values_through_calls[binding] = values, complete
+        return cached
 
     def arguments_through_calls(self, function: JsFunctionNode, position: int | None) -> tuple[list[Node], bool]:
         """
@@ -6713,7 +6490,7 @@ class SemanticModel:
         when it is `None`. The list is complete only when no call can come another way
         (`_calls_shown`) and every shown call passes an argument there that no spread hides.
         """
-        calls, complete, _ = self._calls_shown(function)
+        calls, complete = self._calls_shown(function)
         passed: list[Node] = []
         for call in calls:
             if position is None:
@@ -6922,7 +6699,7 @@ class SemanticModel:
         if declared is None:
             return False
         function, position, _ = declared
-        calls, complete, _ = self._calls_shown(function, own_keys=own_keys)
+        calls, complete = self._calls_shown(function, own_keys=own_keys)
         if not complete or not calls:
             return False
         for call in calls:
@@ -7028,7 +6805,7 @@ class SemanticModel:
             if not known:
                 unkeyed.add(access)
             nodes.append(access)
-        return _Way(holder, nodes, None, frozenset(unkeyed), True)
+        return _Way(holder, nodes, None, frozenset(unkeyed))
 
     def _keys_a_call_spells(self, access: JsMemberExpression) -> tuple[set[str], bool]:
         """
@@ -7054,47 +6831,59 @@ class SemanticModel:
         Every call and construction that runs *function*, which are the expressions its return
         value becomes (`_calls_shown`), or `None` where one may come another way.
         """
-        shown = self._calls_shown(function)
-        return [call.node for call in shown.calls] if shown.complete else None
+        calls, complete = self._calls_shown(function)
+        return [call.node for call in calls] if complete else None
 
     @read_path(ReadKind.CALLS)
     def reached_only_by_shown_calls(self, function: JsFunctionNode, *, own_keys: bool = False) -> bool:
         """
         Whether every way to *function* is a call the text shows or a test of its names
-        (`SemanticModel._calls_shown`, with *own_keys*), and no class extends it under a name
-        holding it, so that nothing reads a property of it: the static code of a class extending it
-        reads its properties through `super`.
+        (`SemanticModel._calls_shown`, with *own_keys*), and no class extends it, so that nothing
+        reads a property of it: the static code of a class extending it reads its properties
+        through `super`.
         """
-        shown = self._calls_shown(function, own_keys=own_keys)
-        return shown.complete and not shown.extended
+        if not self._calls_shown(function, own_keys=own_keys)[1]:
+            return False
+        return not any(
+            _extended_by(read) is not None
+            for _, reads in self._shown_names(function)
+            for read in reads
+        )
+
+    def _shown_names(self, function: JsFunctionNode) -> list[tuple[Binding, Sequence[Node]]]:
+        """
+        The names `_calls_shown` follows to *function* or to the class it constructs, each with the
+        nodes through which it may reach it.
+        """
+        held = constructed_class(function) or function
+        return [(way.binding, way.nodes) for way in self._names_calling(held) if way is not None]
 
     def _calls_shown(
         self,
         function: JsFunctionNode,
         *,
         own_keys: bool = False,
-    ) -> _ShownCalls:
+    ) -> tuple[list[ShownCall], bool]:
         """
         The calls of *function* the text shows, in the sense of `values_through_calls`, and whether
         no call can come another way: every node through which a name it is called through may
         reach it (`_names_calling`) is invoked (`_invocation_of`), only tested
-        (`read_is_only_tested`), the whole value stored into one name (`name_holding`), which is
-        then a name it is called through where the node gives the function rather than the table
-        holding it, or the `extends` clause of a class whose own constructor makes the `super` calls
-        shown, or which has none, so that its own calls are shown in turn; the names of such a class
-        are read the same way, since its prototype is the one it extends; each name holds what it
-        has to hold alone (`_Way`), and nothing reaches it where no read of it stands
+        (`read_is_only_tested`), or the `extends` clause of a class whose own constructor makes the
+        `super` calls shown, or which has none, so that its own calls are shown in turn; the names
+        of such a class are read the same way, since its prototype is the one it extends; each name
+        holds what it has to hold alone (`_Way`), and nothing reaches it where no read of it stands
         (`reached_without_a_read`): it is neither exported nor written at entry nor reached through
         a handed object, by reflection, or by code outside the file; no class among them can be
-        constructed without its name (`_constructed_without_its_name`); nothing reaches the function
-        without its name (`reached_without_its_name`); no class among them extends a constructor the
-        program does not declare (`_extends_beyond_the_program`), whose methods construct it; and
-        where a shown call constructs it, no construction is hidden (`constructions_may_be_hidden`),
-        through an escaping `constructor` property, a `new` of one, or `new.target`. A table read
-        under a key only the run knows (`_Way.unkeyed`) may select what the table inherits,
-        `valueOf` handing it back, so it is a way no call shows, unless *own_keys* has such a key
-        taken for one of the literal's own: an assumption only a caller that has argued it may make.
-        Memoized per function and assumption, with the notes of what finding the calls read
+        constructed without its name
+        (`_constructed_without_its_name`); nothing reaches the function without its name
+        (`reached_without_its_name`); no class among them extends a constructor the program does
+        not declare (`_extends_beyond_the_program`), whose methods construct it; and where a shown
+        call constructs it, no construction is hidden (`constructions_may_be_hidden`), through an
+        escaping `constructor` property, a `new` of one, or `new.target`. A table read under a key
+        only the run knows (`_Way.unkeyed`) may select what the table inherits, `valueOf` handing it
+        back, so it is a way no call shows, unless *own_keys* has such a key taken for one of the
+        literal's own: an assumption only a caller that has argued it may make. Memoized per
+        function and assumption, with the notes of what finding the calls read
         (`refinery.lib.scripts.js.analysis.reads.NotedAnswers`, `_find_calls_shown`).
         """
         return self._answers.shown_calls.answer(
@@ -7107,7 +6896,7 @@ class SemanticModel:
         function: JsFunctionNode,
         own_keys: bool,
         notes: ReadNotes,
-    ) -> _ShownCalls:
+    ) -> tuple[list[ShownCall], bool]:
         """
         The answer of `_calls_shown`, found anew, noting in *notes* what the search followed besides
         the read paths it asks: each name it follows, with its values, what it is and its
@@ -7119,15 +6908,15 @@ class SemanticModel:
         """
         calls: list[ShownCall] = []
         complete = not self.reached_without_its_name(function)
-        extended = False
         root = constructed_class(function) or function
-        pending: list[tuple[Node, bool, bool]] = [(root, True, True)]
-        seen: set[Node] = {root}
+        pending: list[Node] = [root]
+        seen = {root}
         while pending:
-            held, forwards, names_root = pending.pop()
+            held = pending.pop()
             cls = held if isinstance(held, (JsClassDeclaration, JsClassExpression)) else None
             if cls is not None or _written_in_a_literal(held):
                 notes.whole = True
+            forwards = held is root or (cls is not None and _super_calls(cls) is None)
             if cls is not None and (
                 _constructed_without_its_name(cls)
                 or self._extends_beyond_the_program(cls)
@@ -7155,19 +6944,11 @@ class SemanticModel:
                         if forwards:
                             calls.append(call)
                     elif subclass is not None:
-                        extended = extended or names_root
-                        supers = _super_calls(subclass)
-                        calls.extend(ShownCall(call, call.arguments) for call in supers or ())
+                        supers = _super_calls(subclass) or ()
+                        calls.extend(ShownCall(call, call.arguments) for call in supers)
                         if subclass not in seen:
                             seen.add(subclass)
-                            pending.append((subclass, supers is None, False))
-                    elif (
-                        not (way.table and isinstance(read, JsIdentifier))
-                        and self.name_holding(read) is not None
-                    ):
-                        if read not in seen:
-                            seen.add(read)
-                            pending.append((read, forwards, names_root))
+                            pending.append(subclass)
                     elif not read_is_only_tested(read):
                         complete = False
         if (
@@ -7180,7 +6961,7 @@ class SemanticModel:
             if node is not None and (unit := self.unit_of(node)) is not None:
                 notes.looked_at(unit)
         notes.read(function, ReadKind.CALLEE)
-        return _ShownCalls(calls, complete, extended)
+        return calls, complete
 
     def _note_followed(self, way: _Way, notes: ReadNotes) -> None:
         """
@@ -7290,8 +7071,6 @@ class SemanticModel:
         arguments: dict[Binding | None, Node | None] | None = None,
         *,
         ignore_dynamic_rebinds: bool = False,
-        compound_stores: bool = False,
-        past_entry: bool = False,
     ) -> tuple[list[tuple[Node, Node]], bool]:
         """
         The readable value channels of *binding* as `(site, value)` pairs — the node whose execution
@@ -7303,12 +7082,9 @@ class SemanticModel:
         reading; without it, a parameter declaration is an unseen channel. With
         *ignore_dynamic_rebinds* the dynamic-rebind conjunct is left out of the completeness
         verdict: the channels answer the one value the text spells, and whether a rebind crosses a
-        given read stays the caller's ordering question over `binding_dynamic_rebind_sites`. With
-        *compound_stores*, a store `compound_store` reads is a channel whose value is that store.
-        With *past_entry*, the declaration of a parameter is no channel at all, the
-        `values_past_entry` reading of one its first statement overwrites. The value of a
-        lone-assignment channel is returned with its parentheses stripped, the normalization every
-        consumer of `singular_value` has always received there.
+        given read stays the caller's ordering question over `binding_dynamic_rebind_sites`. The
+        value of a lone-assignment channel is returned with its parentheses stripped, the
+        normalization every consumer of `singular_value` has always received there.
         """
         if binding is None or not binding.declarations:
             return [], False
@@ -7350,16 +7126,12 @@ class SemanticModel:
                     channels.append((declaration, default))
                 elif argument is None:
                     complete = False
-            elif past_entry and _declared_parameter(declaration) is not None:
-                continue
             else:
                 complete = False
         for write in binding.writes:
             if isinstance(write.parent, JsVariableDeclarator):
                 self.read_around(write)
             stored = stored_value(write)
-            if stored is None and compound_stores:
-                stored = compound_store(write)
             if stored is None:
                 complete = False
             else:
@@ -7692,26 +7464,15 @@ class SemanticModel:
         """
         return self._facts().spells_caller
 
-    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.SPELLS_ARGUMENTS,))
-    def spells_arguments(self) -> bool:
+    def _may_read_caller_at(self, node: Node) -> bool:
         """
-        Whether the program may read the `arguments` of a function, in the sense `spells_caller`
-        reads `caller`: outside strict mode `g.arguments` is the `arguments` object of the call of
-        `g` that is running, and in JScript writing an element of it writes the parameter it maps.
-        A program that spells the name only as the `arguments` of its own functions reads no such
-        property. A fact of the program (`ProgramFacts`).
-        """
-        return self._facts().spells_arguments
-
-    def _may_read_property_at(self, node: Node, name: str) -> bool:
-        """
-        Whether *node* may read the property *name* of a function, in the sense of `spells_caller`.
+        Whether *node* may read the `caller` of a function, in the sense of `spells_caller`.
         """
         if isinstance(node, (JsStringLiteral, JsTemplateLiteral)):
-            return string_spells(node, name)
+            return string_spells(node, 'caller')
         if isinstance(node, JsMemberExpression) and node.computed:
-            return key_spells(node, name)
-        if not isinstance(node, JsIdentifier) or node.name != name:
+            return key_spells(node, 'caller')
+        if not isinstance(node, JsIdentifier) or node.name != 'caller':
             return False
         parent = node.parent
         if isinstance(parent, JsProperty) and isinstance(parent.parent, JsObjectPattern):
@@ -8056,18 +7817,14 @@ class SemanticModel:
         """
         The names of `refinery.lib.scripts.js.keys.STRINGS_READ_ANYWHERE` whose readers answer no
         for this program, so that a string spelling one anywhere would change an answer: one
-        spelling `constructor` lets a constructor escape (`constructors_may_escape`), one spelling
-        `caller` may read the function that called another (`spells_caller`), and one spelling
-        `arguments` may read the `arguments` of the call of a function that runs
-        (`spells_arguments`).
+        spelling `constructor` lets a constructor escape (`constructors_may_escape`), and one
+        spelling `caller` may read the function that called another (`spells_caller`).
         """
         unseen: set[str] = set()
         if not self.constructors_may_escape():
             unseen.add('constructor')
         if not self.spells_caller():
             unseen.add('caller')
-        if not self.spells_arguments():
-            unseen.add('arguments')
         return frozenset(unseen)
 
     def literal_shows_a_name(self, replaced: Node, text: str, string: bool) -> bool:
@@ -9523,7 +9280,6 @@ class SemanticModel:
             parts.opaque_writes,
             parts.holds(_Fact.DISPATCH_SURFACE),
             parts.holds(_Fact.SPELLS_CALLER),
-            parts.holds(_Fact.SPELLS_ARGUMENTS),
             parts.holds(_Fact.CONSTRUCTOR_ESCAPES),
             parts.holds(_Fact.CONSTRUCTS_UNSEEN),
             code_loads,
@@ -9571,10 +9327,8 @@ class SemanticModel:
                 writes.append((index, node))
             if self._reaches_dispatch_surface(node):
                 facts.add(_Fact.DISPATCH_SURFACE)
-            if self._may_read_property_at(node, 'caller'):
+            if self._may_read_caller_at(node):
                 facts.add(_Fact.SPELLS_CALLER)
-            if self._may_read_property_at(node, 'arguments'):
-                facts.add(_Fact.SPELLS_ARGUMENTS)
             if isinstance(node, JsBinaryExpression):
                 if node.operator == '+':
                     concatenations.append(node)

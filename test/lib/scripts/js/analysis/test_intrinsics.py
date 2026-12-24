@@ -918,14 +918,6 @@ class TestAWriteThroughAValueNoNameOwnsIsAWriteOfItsKeyOnEveryOwner(TestBase):
             {source: dict.fromkeys(('Object', 'Array', 'Function', 'String'), True) for source in rows},
         )
 
-    def test_only_a_key_not_known_written_through_a_value_no_name_owns_leaves_the_keys_unbounded(self):
-        rows = {source: False for source in A_WRITE_THROUGH_A_VALUE_NO_NAME_OWNS}
-        rows['var a = g(); a[i][j] = v;'] = True
-        self.assertEqual(
-            {source: ModelCache(JsParser(source).parse()).intrinsic_writes.ownerless_unbounded for source in rows},
-            rows,
-        )
-
     def test_a_key_not_known_written_through_a_value_no_name_owns_is_no_write_of_another_key(self):
         source = 'var a = g(); a[i][j] = v;'
         self.assertEqual(

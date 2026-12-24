@@ -8,12 +8,10 @@ name — `({}).__proto__.z = 9`, `Object.getPrototypeOf({}).z = 9`,
 write: the write scan records a write through a spelling under the owner of the literal, as it does
 one through the name (`refinery.lib.scripts.js.analysis.intrinsics.spelled_owners`), but follows it
 for certain only through the name, since a program that replaced the mechanism the spelling goes
-through writes elsewhere. While a spelling stands, the keys it writes count as written on every
-built-in object (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`), and a
-write under a key the scan cannot bound refuses every fold asking whether the scan follows each
+through writes elsewhere. While a spelling stands, every fold asking whether the scan follows each
 write on a built-in object
-(`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`); the gates below
-establish that the spelling reaches the owner.
+(`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`) is refused; the
+gates below establish that the spelling reaches the owner.
 
 The rewrite is the same shape as
 `refinery.lib.scripts.js.deobfuscation.globalfinder.JsGlobalFinderInlining`, which already rewrites

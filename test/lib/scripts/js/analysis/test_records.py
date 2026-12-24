@@ -8,7 +8,7 @@ import weakref
 from types import MappingProxyType
 from unittest import mock
 
-from test import TestBase, backlog, lines_executed, skipped_without_pin
+from test import TestBase, lines_executed, skipped_without_pin
 from test.lib.scripts.js import recordcheck
 from test.lib.scripts.js.recordcheck import UnreportedRecordChange
 from test.lib.scripts.keptcheck import KeptAnalysisTest
@@ -17,7 +17,6 @@ from refinery.lib.scripts import Node, _remove_from_parent, _replace_in_parent, 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.changes import ModelChange, RecordChange, RecordGroup
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
-from refinery.lib.scripts.js.analysis.owners import EVERY_OWNER, Owners
 from refinery.lib.scripts.js.analysis.records import (
     RecordState,
     ReferenceTest,
@@ -33,7 +32,6 @@ from refinery.lib.scripts.js.model import (
     JsIdentifier,
     JsNumericLiteral,
     JsScript,
-    JsStringLiteral,
     JsThisExpression,
     JsVariableDeclarator,
     JsWithStatement,
@@ -284,179 +282,6 @@ class TestWhetherAVariableMayHoldABuiltInObjectNoNameLeadsTo(KeptAnalysisTest):
         groups = first.since().groups
         self.assertIn(RecordGroup.NAMES, groups[_bound(model, 'n')])
         self.assertIn(RecordGroup.UNATTRIBUTED, groups[_bound(model, 'q')])
-
-
-class TestTheBuiltInsAVariableHoldingOneNoNameLeadsToMayHold(KeptAnalysisTest):
-
-    def _owners(self, source: str) -> dict[str, Owners]:
-        cache = ModelCache(_parse(source))
-        model = cache.model
-        return {
-            name: cache.binding_records.unattributed_owners(binding)
-            for name, binding in model.root_scope.bindings.items()
-            if name.startswith('v')
-        }
-
-    def test_a_read_under_a_key_the_run_reads_off_each_kind_of_literal_reaches_its_prototype_and_that_of_every_object(self):
-        self.assertEqual(self._owners('''
-            var k = process.argv[2];
-            var v1 = ({})[k];
-            var v2 = [][k];
-            var v3 = ''[k];
-            var v4 = (function () {})[k];
-        '''), {
-            'v1': Owners.of(('Object',)),
-            'v2': Owners.of(('Array', 'Object')),
-            'v3': Owners.of(('Object', 'String')),
-            'v4': Owners.of(('Function', 'Object')),
-        })
-
-    def test_a_read_off_what_a_built_in_holds_also_reaches_what_stands_behind_every_built_in(self):
-        self.assertEqual(self._owners('''
-            var k = process.argv[2];
-            var v1 = [][k][k];
-            var v2 = Array.prototype[k];
-        '''), {
-            'v1': Owners.of(('Array', 'Function', 'Object')),
-            'v2': Owners.of(('Array', 'Function', 'Object')),
-        })
-
-    def test_a_read_off_an_object_a_cache_fills_under_keys_the_run_reads_reaches_only_the_prototype_of_every_object(self):
-        self.assertEqual(self._owners('''
-            var cache = {};
-            function put(a, b, x) { (cache[a] = cache[a] || {})[b] = x; }
-            var v = cache[process.argv[2]];
-        '''), {'v': Owners.of(('Object',))})
-
-    def test_a_read_off_an_object_whose_prototype_code_may_replace_may_be_any_built_in(self):
-        self.assertEqual(self._owners('''
-            var k = process.argv[2];
-            var o1 = { m: function () { this.__proto__ = []; } };
-            o1.m();
-            var v1 = o1[k];
-            var o2 = {};
-            o2.__proto__ = [].__proto__;
-            var v2 = o2[k];
-            var o3 = {};
-            o3.__proto__ = {};
-            o3.__proto__.__proto__ = [];
-            var v3 = o3[k];
-            var o4 = { a: [] };
-            o4 = o4.a;
-            var v4 = o4[k];
-            var o5 = { prototype: [] };
-            var v5 = o5.prototype[k];
-            var a = [];
-            var o6 = (a ||= {});
-            var v6 = o6[k];
-        '''), {name: EVERY_OWNER for name in ('v1', 'v2', 'v3', 'v4', 'v5', 'v6')})
-
-    def test_a_read_off_an_object_another_name_may_give_a_prototype_may_be_any_built_in(self):
-        self.assertEqual(self._owners('''
-            var K = process.argv[2] ? 'join' : 'constructor';
-            var o1 = {};
-            var q1 = (o1.__proto__ = {});
-            var v1 = o1[K];
-            var o2 = {};
-            o2.__proto__ = {};
-            var q2 = (o2.__proto__ ??= {});
-            var v2 = o2[K];
-            var o3 = {};
-            var d3;
-            o3.__proto__ = d3 = {};
-            var v3 = o3[K];
-            var d4;
-            var o4 = d4 = {};
-            var v4 = o4[K];
-            var n5 = 1;
-            var o5 = (n5 += []);
-            var v5 = o5[K];
-        '''), {name: EVERY_OWNER for name in ('v1', 'v2', 'v3', 'v4', 'v5')})
-
-    def test_a_store_that_sets_no_prototype_leaves_what_a_read_off_the_object_reaches(self):
-        self.assertEqual(self._owners('''
-            var K = process.argv[2] ? 'join' : 'constructor';
-            var t = [];
-            for (var i = 0; i < 3; i++) { t[i] = {}; }
-            var v1 = t[K];
-            var o = {};
-            o[process.argv[3]] = 0;
-            var v2 = o[K];
-        '''), {'v1': Owners.of(('Array', 'Object')), 'v2': Owners.of(('Object',))})
-
-    def test_a_name_a_pattern_nested_in_another_takes_a_built_in_into_may_hold_any(self):
-        self.assertEqual(self._owners('''
-            var { [process.argv[2]]: v1 } = [];
-            var { a: { [process.argv[2]]: v2 } } = { a: [] };
-        '''), {'v1': Owners.of(('Array', 'Object')), 'v2': EVERY_OWNER})
-
-    def test_what_a_call_hands_back_holds_what_it_was_handed(self):
-        self.assertEqual(self._owners('''
-            var p = [][process.argv[2]];
-            var v1 = p.valueOf();
-            var v2 = Object(p);
-            var v3 = new Object(p);
-            var v4 = [].valueOf.call(p);
-            var v5 = Object.freeze(p);
-            var v6 = Object.freeze.call(null, p);
-        '''), {name: Owners.of(('Array', 'Object')) for name in ('v1', 'v2', 'v3', 'v4', 'v5', 'v6')})
-
-    def test_a_method_reading_a_prototype_or_handing_back_an_argument_called_through_call_or_apply_may_give_any(self):
-        self.assertEqual(self._owners('''
-            var p = [][process.argv[2]];
-            var v1 = Object.getPrototypeOf.call(null, []);
-            var v2 = Reflect.getPrototypeOf.apply(null, [[]]);
-            var v3 = Object.freeze.apply(null, [p]);
-        '''), {name: EVERY_OWNER for name in ('v1', 'v2', 'v3')})
-
-    def test_a_read_off_what_a_call_hands_back_may_be_any_built_in(self):
-        self.assertEqual(self._owners('''
-            var K = process.argv[2] ? 'join' : 'constructor';
-            var p = [][process.argv[2]];
-            var v1 = Object(p)[K];
-            var v2 = Object.freeze(p)[K];
-            var v3 = Object.assign(p, {})[K];
-        '''), {name: EVERY_OWNER for name in ('v1', 'v2', 'v3')})
-
-    def test_a_kept_answer_follows_code_the_model_cannot_read_coming_and_going(self):
-        ast = _parse('''
-            var k = process.argv[2];
-            var c = {};
-            var v = c[k];
-            function f() { }
-        ''')
-        cache = ModelCache(ast, DeobfuscationOptions(trust_eval=False))
-        binding = _bound(cache.model, 'v')
-        self.assertEqual(cache.binding_records.unattributed_owners(binding), Owners.of(('Object',)))
-        _prepend(_body(ast, 'f'), 'eval(process.argv[3]);')
-        binding = _bound(cache.model, 'v')
-        self.assertEqual(cache.binding_records.unattributed_owners(binding), EVERY_OWNER)
-        self.assertIn(RecordGroup.OWNERS, _groups(cache, binding))
-        set_child_list(_body(ast, 'f'), 'body', [])
-        binding = _bound(cache.model, 'v')
-        self.assertEqual(cache.binding_records.unattributed_owners(binding), Owners.of(('Object',)))
-
-
-class TestWhatTheLayerReportsOfTheKeysAVariableHolds(KeptAnalysisTest):
-
-    def test_an_edit_leaving_the_keys_a_name_holds_reports_no_change_of_them_in_whatever_order_names_are_held(self):
-        for count in range(24):
-            held_elsewhere = [object() for _ in range(count)]
-            ast = _parse('var o = {}; var s = \'a\'; var r = s; function e() { r = \'b\'; } o[r];')
-            held_elsewhere.clear()
-            cache = ModelCache(ast)
-            cache.binding_records
-            first, second = (node for node in ast.walk_in_order() if isinstance(node, JsStringLiteral))
-            _replace_in_parent(first, JsStringLiteral(value='b', raw='\'b\''))
-            _replace_in_parent(second, JsStringLiteral(value='a', raw='\'a\''))
-            self.assertNotIn(RecordGroup.KEYS, _groups(cache, _bound(cache.model, 'r')))
-
-    def test_a_statement_added_before_the_store_overwriting_a_parameter_reports_its_keys(self):
-        ast = _parse('function a(k) { k = k - 1; return [1, 2][k]; } f(a);')
-        cache = ModelCache(ast)
-        cache.binding_records
-        _prepend(_body(ast, 'a'), 'g();')
-        self.assertIn(RecordGroup.KEYS, _groups(cache, _declared(cache.model, 'k')))
 
 
 class TestWhatTheLayerReportsOfTheValuesOfAVariable(KeptAnalysisTest):
@@ -898,86 +723,6 @@ class TestTheWorkOfTheLayer(KeptAnalysisTest):
                 return lines_executed(lambda: cache.binding_records)
 
         self.assertWorkGrowsLinearly(work, 100)
-
-    def test_an_edit_leaving_what_a_key_many_reads_name_holds_costs_the_layer_work_not_growing_with_them(self):
-        def work(count: int) -> int:
-            reads = ' '.join(F'var x{index} = o[h];' for index in range(count))
-            ast = _parse(F'var o = {{}}, h = 0; function e() {{ h = 1; }} {reads}')
-            cache = ModelCache(ast)
-            cache.binding_records
-            one = next(node for node in ast.walk() if isinstance(node, JsNumericLiteral) and node.value == 1)
-            _replace_in_parent(one, JsNumericLiteral(value=2, raw='2'))
-            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
-                cache.model
-                return lines_executed(lambda: cache.binding_records)
-
-        self.assertLess(work(400) - work(100), 300)
-
-    def test_a_key_moving_along_a_chain_of_assignments_costs_the_layer_work_linear_in_its_length(self):
-        def work(count: int) -> int:
-            chain = ' '.join(F'var a{index + 1} = a{index};' for index in range(count))
-            ast = _parse(F'var o = {{}}, h = 0; function e() {{ h = 1; }} var a0 = h; {chain} o[a{count}];')
-            return self._work_after_a_key_moves(ast)
-
-        self.assertWorkGrowsLinearly(work, 50)
-
-    def test_a_key_moving_around_a_cycle_of_assignments_costs_the_layer_work_linear_in_its_length(self):
-        def work(count: int) -> int:
-            cycle = ' '.join(F'var a{index} = h; a{index} = a{(index + 1) % count};' for index in range(count))
-            ast = _parse(F'var o = {{}}, h = 0; function e() {{ h = 1; }} {cycle} o[a0];')
-            return self._work_after_a_key_moves(ast)
-
-        self.assertWorkGrowsLinearly(work, 25)
-
-    def test_a_key_moving_into_a_name_many_names_are_stored_into_costs_the_layer_work_linear_in_their_number(self):
-        def work(count: int) -> int:
-            sources = ' '.join(F'var a{index} = h;' for index in range(count))
-            stores = ' '.join(F'r = a{index};' for index in range(count))
-            ast = _parse(F'var o = {{}}, h = 0, r; function e() {{ h = 1; }} {sources} {stores} o[r];')
-            return self._work_after_a_key_moves(ast)
-
-        self.assertWorkGrowsLinearly(work, 25)
-
-    @backlog
-    def test_a_call_edited_among_many_calls_of_a_function_costs_the_layer_work_not_growing_with_them(self):
-        def work(count: int) -> int:
-            callers = ' '.join(F'function g{index}() {{ var t = 1; f(a(t)); }}' for index in range(count))
-            ast = _parse(F'function a(k) {{ return [1, 2][k]; }} {callers}')
-            cache = ModelCache(ast)
-            cache.binding_records
-            one = [node for node in ast.walk_in_order() if isinstance(node, JsNumericLiteral) and node.value == 1][-1]
-            _replace_in_parent(one, JsNumericLiteral(value=3, raw='3'))
-            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
-                cache.model
-                return lines_executed(lambda: cache.binding_records)
-
-        self.assertLess(work(400) - work(100), 300)
-
-    @backlog
-    def test_an_edit_beside_many_functions_a_table_holds_costs_the_layer_work_not_growing_with_them(self):
-        def work(count: int) -> int:
-            entries = ', '.join(F'e{index}: function (p) {{ return p; }}' for index in range(count))
-            calls = ' '.join(F't.e{index}(1);' for index in range(count))
-            ast = _parse(F'var t = {{ {entries} }}; {calls} function g() {{ var x = 7; return x; }}')
-            cache = ModelCache(ast)
-            cache.binding_records
-            seven = next(node for node in ast.walk() if isinstance(node, JsNumericLiteral) and node.value == 7)
-            _replace_in_parent(seven, JsNumericLiteral(value=8, raw='8'))
-            with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
-                cache.model
-                return lines_executed(lambda: cache.binding_records)
-
-        self.assertLess(work(400) - work(100), 300)
-
-    @staticmethod
-    def _work_after_a_key_moves(ast: JsScript) -> int:
-        cache = ModelCache(ast)
-        cache.binding_records
-        one = next(node for node in ast.walk() if isinstance(node, JsNumericLiteral) and node.value == 1)
-        _replace_in_parent(one, JsStringLiteral(value='constructor', raw='\'constructor\''))
-        with mock.patch.object(ModelCacheBase, 'check_reuse', False), mock.patch.object(recordcheck, 'checking', [False]):
-            cache.model
-            return lines_executed(lambda: cache.binding_records)
 
     def test_a_reference_added_to_a_contained_variable_with_many_costs_the_layer_work_not_growing_with_them(self):
         def work(count: int) -> int:

@@ -144,7 +144,6 @@ class ProgramFact(enum.Enum):
     OPAQUE_GLOBAL_WRITES = 'opaque_global_writes'
     DISPATCH_SURFACE = 'dispatch_surface'
     SPELLS_CALLER = 'spells_caller'
-    SPELLS_ARGUMENTS = 'spells_arguments'
     CONSTRUCTORS_ESCAPE = 'constructors_escape'
     CONSTRUCTS_UNSEEN = 'constructs_unseen'
     CODE_LOADS = 'code_loads'
@@ -444,10 +443,6 @@ class RecordGroup(enum.Flag):
       (`refinery.lib.scripts.js.analysis.records.BindingRecords.names_of`);
     - *UNATTRIBUTED*: whether it may hold a built-in object no name leads to
       (`refinery.lib.scripts.js.analysis.records.BindingRecords.may_hold_unattributed`);
-    - *OWNERS*: the roots whose objects such a built-in object may be
-      (`refinery.lib.scripts.js.analysis.records.BindingRecords.unattributed_owners`);
-    - *KEYS*: what a value it holds, and an element of a list it holds, may evaluate to as a key
-      (`refinery.lib.scripts.js.analysis.records.BindingRecords.key_fact_of`);
     - *ONE_FUNCTION*: the one function holding every read of it and every site that stores into
       it, where one does
       (`refinery.lib.scripts.js.analysis.records.BindingRecords.one_function_holding`).
@@ -457,8 +452,6 @@ class RecordGroup(enum.Flag):
     OWNED = enum.auto()
     NAMES = enum.auto()
     UNATTRIBUTED = enum.auto()
-    OWNERS = enum.auto()
-    KEYS = enum.auto()
     ONE_FUNCTION = enum.auto()
 
 

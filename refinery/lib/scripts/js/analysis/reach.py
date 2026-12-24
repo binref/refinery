@@ -14,17 +14,7 @@ import enum
 import functools
 
 from dataclasses import dataclass, field
-from typing import (
-    AbstractSet,
-    Callable,
-    Generic,
-    Hashable,
-    Iterable,
-    Iterator,
-    Mapping,
-    NamedTuple,
-    TypeVar,
-)
+from typing import AbstractSet, Callable, Generic, Hashable, Iterable, Iterator, Mapping, TypeVar
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.changes import (
@@ -46,7 +36,6 @@ from refinery.lib.scripts.js.analysis.reads import (
 )
 
 __all__ = [
-    'BindingOwner',
     'Holder',
     'KeptAnswers',
     'KeptReadTest',
@@ -55,7 +44,6 @@ __all__ = [
     'REFERENCED_KINDS',
     'holders',
     'reached',
-    'reached_bindings',
     'readers_of_the_code_of',
 ]
 
@@ -66,10 +54,7 @@ class Holder(enum.Enum):
     of a run, which reads the run as a whole; the flow of the value of a place where code may run,
     which reads every position the value reaches; a store on the global object, which reads where
     it stands; the places of a program, as its facts list them, held by its root; or an answer
-    kept across edits about the node, such as whether a call of a function may be run. What a
-    binding holds as a key, and the prototypes its values inherit from, are held beside the binding
-    (`BindingOwner`, `refinery.lib.scripts.js.analysis.keykinds.KeyFacts`,
-    `refinery.lib.scripts.js.analysis.records.ChainFacts`).
+    kept across edits about the node, such as whether a call of a function may be run.
     """
     PART = 'part'
     LAST_STEP = 'last_step'
@@ -77,8 +62,6 @@ class Holder(enum.Enum):
     STORE = 'store'
     PLACES = 'places'
     ANSWER = 'answer'
-    KEYS = 'keys'
-    CHAINS = 'chains'
 
 
 Owner = tuple[Holder, Node]
@@ -86,20 +69,10 @@ Owner = tuple[Holder, Node]
 A result that holds notes: what it is, and the node of its unit or of its run.
 """
 
-
-class BindingOwner(NamedTuple):
-    """
-    A result about a binding that holds notes: what it is, and the binding.
-    """
-    holder: Holder
-    binding: Binding
-
-
-_Key = Node | Owner | BindingOwner | int
+_Key = Node | Owner | int
 """
 What holds notes in the index: the part of a unit, as its node; the last step of a run, as its
-`Owner`; a result about a binding, as its `BindingOwner`; or the identity of the notes of an answer
-kept for many that results took.
+`Owner`; or the identity of the notes of an answer kept for many that results took.
 """
 
 _Held = _Key | set[_Key]
@@ -110,9 +83,7 @@ The holders of one entry of the index: one holder as it is, several in a set.
 _Answer = TypeVar('_Answer')
 
 
-def _stored(holder: Owner | BindingOwner | int) -> _Key:
-    if isinstance(holder, BindingOwner):
-        return holder
+def _stored(holder: Owner | int) -> _Key:
     if isinstance(holder, tuple) and holder[0] is Holder.PART:
         return holder[1]
     return holder
@@ -191,7 +162,7 @@ class NoteIndex:
     facts: dict[Fact, _Held] = field(default_factory=dict)
     whole: set[_Key] = field(default_factory=set)
 
-    def take(self, holder: Owner | BindingOwner | int, notes: ReadNotes | None) -> None:
+    def take(self, holder: Owner | int, notes: ReadNotes | None) -> None:
         """
         Index *notes*, held by *holder*, which has none indexed, and the notes of every answer they
         take through any number of answers that the index holds no notes of yet, one after the
@@ -200,7 +171,7 @@ class NoteIndex:
         if notes is None:
             return
         subjects = self.subjects
-        pending: list[tuple[Owner | BindingOwner | int, ReadNotes]] = [(holder, notes)]
+        pending: list[tuple[Owner | int, ReadNotes]] = [(holder, notes)]
         while pending:
             holding, held = pending.pop()
             key = _stored(holding)
@@ -225,7 +196,7 @@ class NoteIndex:
                     takers.add(key)
                     self.results[noted] += result
 
-    def drop(self, holder: Owner | BindingOwner | int, notes: ReadNotes | None) -> None:
+    def drop(self, holder: Owner | int, notes: ReadNotes | None) -> None:
         """
         Forget the notes *notes* that *holder* holds, and the notes of every answer that no result
         takes any more through any number of answers: the notes of a value kept for many take the
@@ -309,23 +280,9 @@ class NoteIndex:
 
     def owners_of(self, holders: Iterable[_Key]) -> set[Owner]:
         """
-        The results held by a node (`Owner`) that *holders* are, or that took notes from them,
-        through any number of answers.
-        """
-        return {owner for owner in self._results_of(holders) if not isinstance(owner, BindingOwner)}
-
-    def binding_owners_of(self, holders: Iterable[_Key]) -> set[BindingOwner]:
-        """
-        The results about a binding (`BindingOwner`) that *holders* are, or that took notes from
-        them, through any number of answers.
-        """
-        return {owner for owner in self._results_of(holders) if isinstance(owner, BindingOwner)}
-
-    def _results_of(self, holders: Iterable[_Key]) -> set[Owner | BindingOwner]:
-        """
         The results *holders* are, or that took notes from them, through any number of answers.
         """
-        found: set[Owner | BindingOwner] = set()
+        found: set[Owner] = set()
         seen: set[int] = set()
         pending = list(holders)
         while pending:
@@ -340,19 +297,18 @@ class NoteIndex:
                 found.add((Holder.PART, holder))
         return found
 
-    def holdings(self) -> dict[tuple[str, object], dict[Owner | BindingOwner, frozenset[ReadKind]]]:
+    def holdings(self) -> dict[tuple[str, object], dict[Owner, frozenset[ReadKind]]]:
         """
         What the index holds, each holder taken to the results it stands for, so that two indexes
         built over the same notes compare equal however their answers kept for many are held: per
         read of a subject, unit looked at, fact and the whole program, the results whose notes name
-        it, those held by a node and those about a binding, with the kinds of read they name of a
-        subject.
+        it, with the kinds of read they name of a subject.
         """
-        owned: dict[tuple[str, object], dict[Owner | BindingOwner, frozenset[ReadKind]]] = {}
+        owned: dict[tuple[str, object], dict[Owner, frozenset[ReadKind]]] = {}
 
         def add(where: tuple[str, object], holder: _Key, kinds: frozenset[ReadKind]) -> None:
             entry = owned.setdefault(where, {})
-            for owner in self._results_of([holder]):
+            for owner in self.owners_of([holder]):
                 entry[owner] = entry.get(owner, frozenset()) | kinds
 
         for kind, held_of in self.subjects.items():
@@ -666,29 +622,6 @@ def reached(
     something only a report of a state the reader does not read names. Where it is not known what
     changed in another state, every result whose notes name something a report of that state names
     is reached. The results reading the code of the units are found by `readers_of_the_code_of`.
-    The results about a binding are not among the results answered (`reached_bindings`).
-    """
-    return index.owners_of(_due(index, model, changed, referenced))
-
-
-def reached_bindings(index: NoteIndex, model: SemanticModel, changed: Changed) -> set[Binding]:
-    """
-    The bindings whose results about them (`BindingOwner`) an update computes again: those whose
-    notes name what `reached` reaches results by, through their notes alone.
-    """
-    return {owner.binding for owner in index.binding_owners_of(_due(index, model, changed, frozenset()))}
-
-
-def _due(
-    index: NoteIndex,
-    model: SemanticModel,
-    changed: Changed,
-    referenced: AbstractSet[ReadKind],
-) -> set[_Key]:
-    """
-    The holders in *index* an update reaches (`reached`), and the units built again, made or
-    looked up again, and those referencing a binding that changed in a kind of read among
-    *referenced*, as the parts of those units.
     """
     report = changed.known(ModelChange)
     layer = changed.known(RecordChange)
@@ -721,4 +654,4 @@ def _due(
         for fact in facts:
             due.update(holders(index.facts.get(fact)))
     due.update(index.whole)
-    return due
+    return index.owners_of(due)

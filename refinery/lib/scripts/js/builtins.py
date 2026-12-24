@@ -178,75 +178,11 @@ ITERATOR_METHODS = frozenset({'entries', 'keys', 'values'})
 The methods of `Array.prototype` that return an iterator over the array.
 """
 
-ARRAY_SPECIES_METHODS = frozenset({'concat', 'filter', 'flat', 'flatMap', 'map', 'slice', 'splice'})
-"""
-The methods of `Array.prototype` that build the array they return through the species of their
-receiver (ArraySpeciesCreate), which reading `constructor` off the receiver finds.
-"""
-
 PROTOTYPE_CHAIN_PROPERTIES = frozenset({'__proto__', 'constructor'})
 """
 The two properties that expose the prototype chain itself. Both exist on every value, so answering
 `undefined` for them is wrong, and a read of either hands out an object whose properties are the
 built-ins every value of a type inherits.
-"""
-
-_REGEXP_EXEC_KEYS = frozenset({
-    'constructor',
-    'dotAll',
-    'exec',
-    'flags',
-    'global',
-    'hasIndices',
-    'ignoreCase',
-    'lastIndex',
-    'multiline',
-    'sticky',
-    'unicode',
-    'unicodeSets',
-    '__proto__',
-})
-"""
-The keys a method that matches a regular expression reads off it besides the method itself: the
-`exec` it runs, the flags it reads through their getters, the `lastIndex` it moves, and the species
-`split` builds its splitter through.
-"""
-
-_BUFFER_SLICES = frozenset({
-    'asciiSlice',
-    'base64Slice',
-    'base64urlSlice',
-    'hexSlice',
-    'latin1Slice',
-    'length',
-    'ucs2Slice',
-    'utf8Slice',
-})
-"""
-The keys `Buffer.prototype.toString` of Node reads off the buffer it converts: the decoder of each
-encoding, and the length it decodes up to.
-"""
-
-METHOD_KEYS_READ: dict[tuple[str, str], dict[str, frozenset[str]]] = {
-    **{('Array', method): {'Array': PROTOTYPE_CHAIN_PROPERTIES} for method in ARRAY_SPECIES_METHODS},
-    **{('Buffer', method): {'Buffer': PROTOTYPE_CHAIN_PROPERTIES} for method in ('filter', 'map', 'subarray')},
-    **{
-        ('String', method): {'RegExp': _REGEXP_EXEC_KEYS}
-        for method in ('match', 'matchAll', 'replace', 'replaceAll', 'search', 'split')
-    },
-    ('Array', 'from'): {'Array': frozenset({'next'})},
-    ('Array', 'toString'): {'Array': frozenset({'join'})},
-    ('Buffer', 'includes'): {'Buffer': frozenset({'indexOf'})},
-    ('Buffer', 'toString'): {'Buffer': _BUFFER_SLICES},
-    ('RegExp', 'test'): {'RegExp': frozenset({'exec'})},
-}
-"""
-For a method of a built-in, by the global that owns it and its name, the keys it reads besides its
-own on each built-in, by the global that owns that one: a method building an array builds it
-through the species of its receiver, which reading `constructor` off the receiver finds,
-`[].toString()` runs the `join` of the array, `Array.from` steps an iterator through its `next`,
-and a method matching a regular expression runs its `exec`. A write under one of these keys
-changes what the method gives as much as a write of the method does.
 """
 
 OBJECT_PROTOTYPE_MEMBERS = PROTOTYPE_METHODS['Object'] | PROTOTYPE_CHAIN_PROPERTIES

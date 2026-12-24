@@ -13,12 +13,12 @@ from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
 _A_WRITE_UNDER_A_KEY_THE_SPECULATION_DECODES = (
-    "var parts = ['constr', 'uctor']; [][parts.join('')].prototype[k()] = function () { return 3; };"
-    " console.log([1, 2] + '', 'a'.toUpperCase());"
+    "var parts = ['fl', 'oor']; Math[parts.join('')] = function () { return 3; };"
+    " console.log(Math.floor(1.5), 'a'.toUpperCase());"
 )
 
 A_WRAPPER_ONLY_THE_SPECULATION_UNWRAPS = inspect.cleandoc("""
-    [][k()][k()] = function () { return 3; };
+    Math[k()] = function () { return 3; };
     function w() {
       foo(), bar();
       qux();

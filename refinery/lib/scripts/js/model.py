@@ -713,14 +713,6 @@ LOOP_NODES = (JsWhileStatement, JsDoWhileStatement, JsForStatement, JsForInState
 #: The assignment operators that store only where the value of their target asks for it.
 LOGICAL_ASSIGNMENT_OPERATORS = frozenset({'&&=', '||=', '??='})
 
-#: The binary operators whose result is a number or a big integer, whatever their operands: every
-#: arithmetic, shift and bitwise operator but `+`, which joins texts.
-NUMERIC_BINARY_OPERATORS = frozenset({'-', '*', '/', '%', '**', '<<', '>>', '>>>', '&', '|', '^'})
-
-#: The compound assignment operators that store a number or a big integer, whatever their operands
-#: (`NUMERIC_BINARY_OPERATORS`).
-NUMERIC_ASSIGNMENT_OPERATORS = frozenset(F'{operator}=' for operator in NUMERIC_BINARY_OPERATORS)
-
 
 class AwaitReading(enum.Enum):
     """

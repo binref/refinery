@@ -164,7 +164,6 @@ from refinery.lib.scripts.js.values import (
     GLOBAL_VALUE_NAMES,
     JS_HOLE,
     JS_NULL,
-    MAX_VALUE_DEPTH,
     OBJECT_VALUE_TYPES,
     UNARY_OPS,
     ArrayIterator,
@@ -255,21 +254,20 @@ rendered back as the computed form.
 _TO_PRIMITIVE_METHODS = frozenset({'valueOf', 'toString', 'Symbol.toPrimitive'})
 
 
-def coerces_uninterceptably(effects: EffectModel | None, *values: Value) -> bool:
+def coerces_uninterceptably(effects: EffectModel | None, value: Value) -> bool:
     """
-    Whether converting each of *values* to a primitive — the string a `+`, a template hole, a
-    `String()` call, or a computed property key needs, or the number an arithmetic operator asks
-    for — is an operation no program can replace. This is `converts_uninterceptably` widened by
-    what an effect model can vouch for, which is the two halves of an object's conversion: it owns
-    none of `valueOf`, `toString` or `Symbol.toPrimitive` — this domain's objects are plain data
-    dictionaries, so a program can have written one only as an own property — and the program
-    writes none of the keys the conversion reads on the chain that would supply them, which
-    `refinery.lib.scripts.js.analysis.judgments.EffectJudgments.conversion_untouched` answers. A
-    function is an object the program holds, and it may have given the function a conversion of
-    its own, which
-    `refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched` rules
-    out. An array converts element-wise, so each element has to answer this question too, and an
-    array that holds itself is refused (`_converts_without_installed_code`).
+    Whether converting *value* to a primitive — the string a `+`, a template hole, a `String()`
+    call, or a computed property key needs, or the number an arithmetic operator asks for — is an
+    operation no program can replace. This is `converts_uninterceptably` widened by what an
+    effect model can vouch for, which is the two halves of an object's conversion: it owns none of
+    `valueOf`, `toString` or `Symbol.toPrimitive` — this domain's objects are plain data
+    dictionaries, so a program can have written one only as an own property — and the prototype
+    chain that would supply them is still the one the language describes, which
+    `EffectModel.read_chain_intact` answers. A function is an object the program holds, and it may
+    have given the function a conversion of its own, which
+    `refinery.lib.scripts.js.analysis.effects.EffectModel.function_conversion_untouched` rules out.
+    An array converts element-wise, so each element has to answer this question too, and an array
+    that holds itself is refused (`_converts_without_installed_code`).
 
     A caller with no effect model gets `False` for every object: the interpreter used on one
     expression in isolation cannot see the file the expression came from, and whether anything
@@ -277,58 +275,47 @@ def coerces_uninterceptably(effects: EffectModel | None, *values: Value) -> bool
     """
     return _converts_without_installed_code(
         effects,
-        values,
-        lambda model, value_type, holes: model.conversion_untouched(value_type, holes),
+        value,
+        lambda model, value_type: model.read_chain_intact(value_type),
     )
 
 
-def coerces_uninterceptably_from_written_chain(effects: EffectModel | None, *values: Value) -> bool:
+def coerces_uninterceptably_from_written_chain(effects: EffectModel | None, value: Value) -> bool:
     """
     `coerces_uninterceptably` for a caller the tampering oracle has cleared at an anchor: the
-    chain is asked
-    `refinery.lib.scripts.js.analysis.judgments.EffectJudgments.conversion_keys_unwritten`, which
-    leaves out the reflection term the oracle's clearance replaced. A caller that has not asked the
+    chain is asked `EffectModel.chain_roots_unwritten` — the same half
+    `property_absent_from_written_chain` takes — so an anchored execution converts a value where
+    the reflection term is what the oracle's clearance replaced. A caller that has not asked the
     oracle takes `coerces_uninterceptably` itself.
     """
     return _converts_without_installed_code(
         effects,
-        values,
-        lambda model, value_type, holes: model.conversion_keys_unwritten(value_type, holes),
+        value,
+        lambda model, value_type: model.chain_roots_unwritten(value_type),
     )
 
 
 def _converts_without_installed_code(
     effects: EffectModel | None,
-    values: Iterable[Value],
-    chain_untouched: Callable[[EffectModel, type, list[int]], bool],
+    value: Value,
+    chain_untouched: Callable[[EffectModel, type], bool],
 ) -> bool:
     """
     The walk `coerces_uninterceptably` and `coerces_uninterceptably_from_written_chain` share, which
-    differ only in what *chain_untouched* asks of the keys a conversion of each object's type reads,
-    given the indices of the holes of an array, which its conversion reads off the chain. Where an
-    object converts, the walk asks as well whether the scan follows every write on a built-in
-    object (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`,
-    once and last, as a no is told the run): a write through a value no name leads to, under a key
-    the scan cannot bound, may store any key a conversion reads, as `[][k].prototype[q] = f` does
-    for a `q` that may hold anything. An array converts element-wise, so its elements answer in
-    turn. An array that holds itself at any depth is refused: asking its elements would never end,
-    and what converting it gives is the engine's cycle handling rather than anything the language
-    says; so is one nested past `refinery.lib.scripts.js.values.MAX_VALUE_DEPTH`. An array reached
-    along two paths, or from two of *values*, is asked once.
+    differ only in what *chain_untouched* asks of the prototype chain of each object's type. An
+    array converts element-wise, so its elements answer in turn. An array that holds itself at any
+    depth is refused: asking its elements would never end, and what converting it gives is the
+    engine's cycle handling rather than anything the language says. An array reached along two
+    paths is asked once.
     """
     cleared: set[int] = set()
     entered: set[int] = set()
-    an_object_converts = False
 
-    def answers(item: Value, depth: int) -> bool:
-        nonlocal an_object_converts
+    def answers(item: Value) -> bool:
         if converts_uninterceptably(item):
             return True
         if isinstance(item, ArrayIterator):
-            if effects is None or not effects.array_iterator_conversion_keys_unwritten():
-                return False
-            an_object_converts = True
-            return True
+            return effects is not None and effects.array_iterator_conversion_untouched()
         if isinstance(item, RegExpObject):
             return False
         if isinstance(item, dict):
@@ -336,30 +323,24 @@ def _converts_without_installed_code(
                 return False
         elif not isinstance(item, OBJECT_VALUE_TYPES):
             return False
-        if effects is None:
-            return False
-        holes = [index for index, element in enumerate(item) if element is JS_HOLE] if isinstance(item, list) else []
-        if not chain_untouched(effects, type(item), holes):
+        if effects is None or not chain_untouched(effects, type(item)):
             return False
         if isinstance(item, FUNCTION_NODES) and not effects.function_conversion_untouched(item):
             return False
-        an_object_converts = True
         if not isinstance(item, list):
             return True
         key = id(item)
         if key in cleared:
             return True
-        if key in entered or depth >= MAX_VALUE_DEPTH:
+        if key in entered:
             return False
         entered.add(key)
-        if not all(answers(element, depth + 1) for element in item):
+        if not all(answers(element) for element in item):
             return False
         cleared.add(key)
         return True
 
-    if not all(answers(value, 0) for value in values):
-        return False
-    return not an_object_converts or effects is not None and effects.builtin_writes_followed()
+    return answers(value)
 
 
 class MemberRead(Enum):
@@ -468,21 +449,9 @@ def property_absent_from_written_chain(
     costs the pipeline a pass rather than an expression — namespace flattening and the dispatcher
     unwrapper — and the interpreter's anchored arm, whose justification is the tampering oracle
     having answered the reflection term at the anchor. Every caller that folds one expression takes
-    `property_provably_absent`, which keeps both arms and gains nothing by the weaker question. A
-    write through a value no name leads to under a key the scan bounds is asked of *key* here as
-    well (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.key_unwritten_for_no_owner`),
-    since no name answers for it. Whether the scan follows every write is not asked, for the
-    reason the reflection term is not: a store under two keys only the run knows, as a cache's
-    `c[a][b] = v`, would then refuse the whole pass in every file holding one, while the folds of
-    one expression, which ask it, refuse where such a store may reach the key.
+    `property_provably_absent`, which keeps both arms and gains nothing by the weaker question.
     """
-    if effects is None:
-        return _absent(value_type, key, None)
-    return _absent(
-        value_type,
-        key,
-        lambda kind: effects.chain_roots_unwritten(kind) and effects.key_unwritten_for_no_owner(key),
-    )
+    return _absent(value_type, key, None if effects is None else effects.chain_roots_unwritten)
 
 
 def property_is_inherited_from_an_intact_chain(
@@ -504,33 +473,11 @@ def property_is_inherited_from_an_intact_chain(
     `property_provably_absent` refuses. The two are the halves of one read, and a half that answers
     under a reflective surface the other half declines under is a read decided by which half
     happened to be asked: an unresolvable `eval` that deleted `toString` would leave
-    `'toString' in o` folding to `true` while `'zz' in o` refused. For the same reason it asks what
-    that half asks of the writes through a value no name leads to: whether the scan follows each,
-    and whether one may write *key* (`chain_read_unchanged`), as `delete [][k].prototype.join`
-    takes `join` away from every array.
+    `'toString' in o` folding to `true` while `'zz' in o` refused.
     """
     if not property_is_inherited(value_type, key):
         return False
-    return effects is None or chain_read_unchanged(effects, value_type, key)
-
-
-def chain_read_unchanged(effects: EffectModel, value_type: type, key: str) -> bool:
-    """
-    Whether reading *key* off the prototype chain of a value of *value_type* reads what the
-    language put there: the chain is intact
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.read_chain_intact`), no write by name or
-    through a value no name leads to may store or delete *key* on it
-    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.chain_key_unwritten`), and the
-    scan follows every write to a built-in
-    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.builtin_writes_followed`). The last
-    is asked last, since a no to it is told the run, which then runs again assuming every write it
-    does not follow writes nothing: a read the other two refuse gains nothing by that run.
-    """
-    return (
-        effects.read_chain_intact(value_type)
-        and effects.chain_key_unwritten(value_type, key)
-        and effects.builtin_writes_followed()
-    )
+    return effects is None or effects.read_chain_intact(value_type)
 
 
 def property_is_inherited_from_an_unwritten_chain(
@@ -542,14 +489,12 @@ def property_is_inherited_from_an_unwritten_chain(
     `property_is_inherited_from_an_intact_chain` for a caller the tampering oracle has cleared at
     an anchor: the chain is asked `EffectModel.chain_roots_unwritten` — the same half
     `property_absent_from_written_chain` takes — so an anchored execution answers the two halves of
-    one read under one chain question, the keys written through a value no name leads to included
-    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.key_unwritten_for_no_owner`). A
-    caller that has not asked the oracle takes the intact-chain question, whose reflection term is
-    what the oracle's clearance replaces.
+    one read under one chain question. A caller that has not asked the oracle takes the intact-chain
+    question, whose reflection term is what the oracle's clearance replaces.
     """
     if not property_is_inherited(value_type, key):
         return False
-    return effects is None or effects.chain_roots_unwritten(value_type) and effects.key_unwritten_for_no_owner(key)
+    return effects is None or effects.chain_roots_unwritten(value_type)
 
 
 def property_is_inherited(value_type: type, key: str) -> bool:
@@ -597,8 +542,7 @@ def property_provably_absent(effects: EffectModel | None, value_type: type, key:
     answers `9`. The chain is read only where the scan follows every write to a built-in
     (`EffectModel.builtin_writes_followed`), as `inherited_member` reads it: a write through a
     value no name leads to, as `w(Object.prototype)` makes `o.k = 1` inside `w`, is attributed to
-    no name, so the chain of every type looks unwritten; one whose key the scan bounds is asked of
-    the key (`EffectModel.chain_key_unwritten`), as `[][k].prototype.z = 9` writes `z`.
+    no name, so the chain of every type looks unwritten.
 
     A caller with no effect model has nothing to consult and owns that assumption itself, the same
     way `EffectModel.trusted_intrinsic` leaves it with one. A `JsBuffer` is refused outright: its
@@ -608,7 +552,7 @@ def property_provably_absent(effects: EffectModel | None, value_type: type, key:
     """
     if effects is None:
         return _absent(value_type, key, None)
-    return _absent(value_type, key, lambda kind: chain_read_unchanged(effects, kind, key))
+    return _absent(value_type, key, lambda kind: effects.builtin_writes_followed() and effects.read_chain_intact(kind))
 
 
 def _absent(value_type: type, key: str, chain_unchanged: Callable[[type], bool] | None) -> bool:
@@ -905,7 +849,7 @@ def replace_with_value(node: Node, result: object) -> bool:
     return True
 
 
-def value_to_node(value: object, depth: int = 0) -> Expression | None:
+def value_to_node(value: object) -> Expression | None:
     """
     Convert a Python value to the corresponding AST literal node, or `None` when the value has no
     literal form that denotes it faithfully. Refusing is always sound — the caller leaves the original
@@ -926,11 +870,8 @@ def value_to_node(value: object, depth: int = 0) -> Expression | None:
     A list holding a hole has no faithful literal: a hole is spelled by an elision, which a
     synthesized array literal writes as no element at all, so a hole at any depth — including
     one inside a nested list, where the residual would flip an `in` the hole answered — refuses
-    the whole value. So does a list or a dictionary *depth* levels deep where *depth* reaches
-    `refinery.lib.scripts.js.values.MAX_VALUE_DEPTH`.
+    the whole value.
     """
-    if isinstance(value, (list, dict)) and depth >= MAX_VALUE_DEPTH:
-        return None
     if isinstance(value, str):
         return make_string_literal(value)
     if isinstance(value, bool):
@@ -947,7 +888,7 @@ def value_to_node(value: object, depth: int = 0) -> Expression | None:
             return None
         elements: list[Expression | None] = []
         for item in value:
-            el = value_to_node(item, depth + 1)
+            el = value_to_node(item)
             if el is None:
                 return None
             elements.append(el)
@@ -957,7 +898,7 @@ def value_to_node(value: object, depth: int = 0) -> Expression | None:
         for k, v in value.items():
             if not isinstance(k, str):
                 return None
-            val_node = value_to_node(v, depth + 1)
+            val_node = value_to_node(v)
             if val_node is None:
                 return None
             properties.append(JsProperty(
@@ -1313,9 +1254,8 @@ def converted_operand(
     (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_function_text`). Any other
     object converts where *uninterceptable* vouches for its conversion and, where *gated*, where
     the scan follows every write the program makes on a built-in object
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`, asked last, as
-    a no is told the run), which a binary operator and a key ask; a unary operator asks
-    *uninterceptable* alone.
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`), which a
+    binary operator and a key ask; a unary operator asks *uninterceptable* alone.
     """
     if isinstance(value, BuiltinFunction):
         text = None if effects is None else effects().builtin_function_text(value)
@@ -1325,9 +1265,9 @@ def converted_operand(
         return (False, None) if text is None else (True, text)
     if converts_uninterceptably(value):
         return True, value
-    if not uninterceptable(value):
-        return False, None
     if gated and (effects is None or not effects().builtin_writes_followed()):
+        return False, None
+    if not uninterceptable(value):
         return False, None
     return True, value
 
@@ -1372,10 +1312,9 @@ def inherited_member(value: Value, key: str, effects: EffectModel) -> tuple[bool
     What the prototype chain of *value*, which does not own *key*, answers for a read of it, as
     `(True, value)`, or `(False, None)` where nothing decides it. Every answer needs the scan to
     follow every write the program makes on a built-in object
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`, asked last, as
-    a no is told the run): the chain questions ask about names, and `[].constructor.prototype.x = 1`
-    writes the chain of every array through none, which only the key *key* is asked of
-    (`refinery.lib.scripts.js.analysis.effects.EffectModel.chain_key_unwritten`).
+    (`refinery.lib.scripts.js.analysis.effects.EffectModel.builtin_writes_followed`): the chain
+    questions ask about names, and `[].constructor.prototype.x = 1` writes the chain of every array
+    through none.
 
     On an intact chain (`refinery.lib.scripts.js.analysis.effects.EffectModel.read_chain_intact`),
     `constructor` is the constructor owning the prototype of the value's type. Where
@@ -1386,21 +1325,12 @@ def inherited_member(value: Value, key: str, effects: EffectModel) -> tuple[bool
     prototype of the chain holds is `undefined` (`property_provably_absent`). A function the
     language installs answers only for the keys `_builtin_function_member` reads.
     """
-    known, member = _chain_member(value, key, effects)
-    if not known or not effects.builtin_writes_followed():
+    if not effects.builtin_writes_followed():
         return False, None
-    return True, member
-
-
-def _chain_member(value: Value, key: str, effects: EffectModel) -> tuple[bool, Value]:
-    """
-    What the prototype chain of *value* answers for a read of *key* by the questions about names
-    and keys alone, for `inherited_member`, which asks whether the scan follows every write after.
-    """
     if isinstance(value, BuiltinFunction):
         return _builtin_function_member(value, key, effects)
     owner = PROTOTYPE_OWNERS.get(type(value).__name__)
-    if owner in CONSTRUCTORS and effects.read_chain_intact(type(value)) and effects.chain_key_unwritten(type(value), key):
+    if owner in CONSTRUCTORS and effects.read_chain_intact(type(value)):
         if key == 'constructor':
             return True, CONSTRUCTORS[owner]
         if owner not in PROTOTYPE_METHODS:
@@ -1433,8 +1363,6 @@ def _builtin_function_member(function: BuiltinFunction, key: str, effects: Effec
         return True, CONSTRUCTORS['Function']
     method = PROTOTYPE_FUNCTIONS.get(('Function', key))
     if method is None or not effects.read_chain_intact(JsFunctionExpression):
-        return False, None
-    if not effects.chain_key_unwritten(JsFunctionExpression, key):
         return False, None
     return True, method
 

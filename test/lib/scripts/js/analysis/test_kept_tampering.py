@@ -366,8 +366,8 @@ class TestAReaderOfTheSitesStandsOnlyWhereItReadsWhatChanged(KeptAnalysisTest):
 
     def test_a_reader_asking_the_sites_while_the_run_assumes_ends_no_assumption(self):
         ast = _parse(
-            'var p = [].constructor; function f() { p.x = 1; var o = {}; o.__proto__[k()] = 1; }'
-            ' function g() { Object.prototype.a = 1; } function h() { return 0; }'
+            'var p = [].constructor; function f() { p.x = 1; } function g() { Object.prototype.a = 1; }'
+            ' function h() { return 0; }'
         )
         reads = frozenset({ModelChange, RecordChange, TamperingChange})
         cache = ModelCache(ast)

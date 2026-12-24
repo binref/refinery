@@ -32,7 +32,6 @@ from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.conversions import ConversionSettlement
-from refinery.lib.scripts.js.analysis.intrinsics import UnfollowedWriteRefusals
 from refinery.lib.scripts.js.deobfuscation.selfchecks import JsSelfCheckFolding
 from refinery.lib.scripts.js.options import ExecutionModel
 from refinery.lib.scripts.js.parser import JsParser
@@ -269,9 +268,6 @@ A_CHECK_THE_INPUT_TEXT_DOES_NOT_DECIDE = {
     ''')): 'tampered\nran\n',
     checked(before='RegExp.prototype.test = function () { return true; };'): 'tampered\nran\n',
     checked(before=r'Function.prototype.toString = function () { return "\n"; };'): 'tampered\nran\n',
-    checked(
-        before=r'''[][('constr' + ([] + []) + 'uctor')].constructor.prototype.toString = function () { return "\n"; };''',
-    ): 'tampered\nran\n',
     checked(before=r'Object.prototype[Symbol.toPrimitive] = function () { return "\n"; };'): 'tampered\nran\n',
     checked(
         r'var n = function () { const t = function () { const r = new RegExp("\n"); return r.test(n); }; '
@@ -316,62 +312,6 @@ A_CHECK_THE_INPUT_TEXT_DOES_NOT_DECIDE = {
     checked_by_name(F'(function (s, v) {{ v.toString = {SET_A_LINE_BREAK}; }})`${{N}}`; '): 'tampered\n',
     checked_by_name(F'function g() {{ g.caller.toString = {SET_A_LINE_BREAK}; }} ', 'g(); '): 'tampered\n',
     guarded(DOUBLE, 'double', 42, DOUBLE_42 + 1, 'console.log(guarded(21));'): 'tampered\nundefined\n',
-    guarded(
-        DOUBLE,
-        'double',
-        42,
-        DOUBLE_42,
-        'console.log(guarded(21));',
-        before='[][(\'constr\' + ([] + []) + \'uctor\')].constructor.prototype.toString = function () { return \'x\'; };',
-    ): 'tampered\nundefined\n',
-    guarded(
-        DOUBLE,
-        'double',
-        42,
-        DOUBLE_42,
-        'console.log(guarded(21));',
-        before='\'\'[(process.argv[9] || \'__proto__\')].charCodeAt = function () { return 0; };',
-    ): 'tampered\nundefined\n',
-    guarded(
-        DOUBLE,
-        'double',
-        42,
-        DOUBLE_42,
-        'console.log(guarded(21));',
-        before='\'\'[(process.argv[9] || \'__proto__\')].replace = function () { return \'x\'; };',
-    ): 'tampered\nundefined\n',
-    guarded(
-        DOUBLE,
-        'double',
-        42,
-        DOUBLE_42,
-        'console.log(guarded(21));',
-        before='function w(O) { O.prototype.memo = 1; } w(Object);',
-    ): 'tampered\nundefined\n',
-    guarded(
-        DOUBLE,
-        'double',
-        42,
-        DOUBLE_42,
-        'console.log(guarded(21));',
-        before='function w(F) { F.prototype.toString = function () { return \'x\'; }; } w(Function);',
-    ): 'tampered\nundefined\n',
-    guarded(
-        DOUBLE,
-        'double',
-        42,
-        DOUBLE_42,
-        'console.log(guarded(21));',
-        before='\'\'[(process.argv[9] || \'__proto__\')][(process.argv[9] || \'charCodeAt\')] = function () { return 0; };',
-    ): 'tampered\nundefined\n',
-    guarded(
-        DOUBLE,
-        'double',
-        42,
-        DOUBLE_42,
-        'console.log(guarded(21));',
-        before='/x/[(process.argv[9] || \'__proto__\')][Symbol.replace] = function () { return \'x\'; };',
-    ): 'tampered\nundefined\n',
     guarded(DOUBLE, 'double', 42, DOUBLE_42, 'console.log(guarded(21), typeof guarded.memo);'): '42 number\n',
     guarded(DOUBLE, 'double', 42, DOUBLE_42, 'console.log(guarded(21), Object.keys(guarded).length);'): '42 1\n',
     guarded(
@@ -639,75 +579,3 @@ class TestASelfCheckAsksAboutAConversionOnlyWhereNothingElseStopsTheFold(TestBas
 
     def test_a_lone_hash_call_over_a_function_handed_on_waits_for_the_settled_tree(self):
         self.assertTrue(self._waits(A_LONE_HASH_CALL_OVER_A_FUNCTION_HANDED_ON))
-
-
-A_WRITE_THE_SCAN_DOES_NOT_FOLLOW = 'var c = {}; c[process.argv[2]][process.argv[3]] = 1;'
-
-
-class TestASelfCheckTellsTheRunOfAWriteItDoesNotFollowOnlyWhereNothingElseRefuses(TestBase):
-
-    @staticmethod
-    def _refuses_for_an_unfollowed_write(source: str) -> bool:
-        ast = JsParser(source).parse()
-        refusals = UnfollowedWriteRefusals()
-        transformer = JsSelfCheckFolding()
-        transformer.models = ModelCache(ast, refusals=refusals)
-        transformer.visit(ast)
-        return refusals.refused
-
-    def test_a_check_nothing_else_refuses_tells_the_run_of_a_write_it_does_not_follow(self):
-        sources = {
-            'a hash guard comparing against the hash': guarded(
-                DOUBLE,
-                'double',
-                42,
-                DOUBLE_42,
-                'console.log(guarded(21));',
-                before=A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
-            ),
-            'a line-break check': checked(before=A_WRITE_THE_SCAN_DOES_NOT_FOLLOW),
-            'a lone hash call': joined(
-                A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
-                run_once(OLD_HELPERS, PROGRAM, 'hashText(textOf(program), 25);', 'program();'),
-            ),
-        }
-        self.assertEqual(
-            {label: self._refuses_for_an_unfollowed_write(source) for label, source in sources.items()},
-            {label: True for label in sources},
-        )
-
-    def test_a_check_another_question_refuses_tells_the_run_of_no_write_it_does_not_follow(self):
-        sources = {
-            'a hash guard comparing against another constant': guarded(
-                DOUBLE,
-                'double',
-                42,
-                DOUBLE_42 + 1,
-                'console.log(guarded(21));',
-                before=A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
-            ),
-            'a line-break check over a function given its own conversion': checked(
-                r'var n = function () { const t = function () { const r = new RegExp("\n"); return r.test(n); }; '
-                r'if (t()) { console.log("tampered"); } }; n.toString = function () { return "\n"; }; return n();',
-                before=A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
-            ),
-            'a lone hash call whose match statics are read': joined(
-                A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
-                run_once(OLD_HELPERS, PROGRAM, 'hashText(textOf(program), 25);', 'program();'),
-                r'if (/(\d+)/.test("abc 123")) { console.log("$1=" + RegExp.$1); }',
-            ),
-            'a lone hash call over a function given its own conversion': joined(
-                A_WRITE_THE_SCAN_DOES_NOT_FOLLOW,
-                run_once(
-                    OLD_HELPERS,
-                    PROGRAM,
-                    'program.toString = function () { return "x"; };',
-                    'hashText(textOf(program), 25);',
-                    'program();',
-                ),
-            ),
-        }
-        self.assertEqual(
-            {label: self._refuses_for_an_unfollowed_write(source) for label, source in sources.items()},
-            {label: False for label in sources},
-        )

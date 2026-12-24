@@ -9,7 +9,7 @@ from typing import NamedTuple
 from test import backlog, opportunity
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.differential import before_and_after, each_program_still_prints
-from test.lib.scripts.js.node.oracle import behavior, code_units, completion_values, host_behavior, requires_node
+from test.lib.scripts.js.node.oracle import behavior, code_units, completion_values, requires_node
 from test.lib.scripts.js.run import folded
 
 from refinery.lib.scripts.js.analysis.environment import HostEnvironment
@@ -408,63 +408,6 @@ class TestABufferConvertsToTheTextItsBytesDecodeTo(_InNode):
         self.assertEqual(
             code_units(expressions),
             code_units([text.removeprefix('var x = ').removesuffix(';') for text in folded_text]),
-        )
-
-
-@requires_node
-class TestABufferMethodTakenFromUint8ArrayRunsTheReplacementTheProgramInstalls(TestJsDeobfuscator):
-
-    def test_under_either_model(self):
-        rows = [
-            (
-                'Uint8Array.prototype.join = function () { return \'X\'; };'
-                ' function f() { return Buffer.from(\'ab\').join(\'-\'); } console.log(f());'
-            ),
-            (
-                'Uint8Array.prototype.valueOf = function () { return \'X\'; };'
-                ' function f() { return Buffer.from(\'ab\') + \'\'; } console.log(f());'
-            ),
-            (
-                'Uint8Array.prototype[Symbol.iterator] = function* () { yield \'X\'; };'
-                ' function f() { var s = \'\'; for (var b of Buffer.from(\'a\')) { s += b; } return s; } console.log(f());'
-            ),
-        ]
-        self.assertEqual(
-            {(source, strict): host_behavior(folded(source, strict=strict)) for source in rows for strict in (False, True)},
-            {(source, strict): host_behavior(source) for source in rows for strict in (False, True)},
-        )
-
-
-@requires_node
-class TestABufferAnArrayHoldsIsOneElementOfWhatFlatGives(TestJsDeobfuscator):
-
-    def test_under_either_model(self):
-        source = 'function f() { return [Buffer.from(\'ab\')].flat().length; } console.log(f());'
-        self.assertEqual(
-            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
-            {strict: host_behavior(source) for strict in (False, True)},
-        )
-
-
-@requires_node
-class TestABufferConcatenatedOntoAnArrayIsOneElementOfIt(TestJsDeobfuscator):
-
-    def test_under_either_model(self):
-        source = 'function f() { return [1].concat(Buffer.from(\'ab\')).length; } console.log(f());'
-        self.assertEqual(
-            {strict: host_behavior(folded(source, strict=strict)) for strict in (False, True)},
-            {strict: host_behavior(source) for strict in (False, True)},
-        )
-
-
-class TestAnArrayFlattenedThatHoldsItselfRefusesOnlyItsFold(TestJsDeobfuscator):
-
-    def test_under_either_model(self):
-        source = 'function f() { var a = [1]; a.push(a); return a.flat(Infinity).length; } console.log(f(), \'a\' + \'b\');'
-        output = 'function f() {\n  var a = [1];\n  a.push(a);\n  return a.flat(Infinity).length;\n}\nconsole.log(f(), \'ab\');'
-        self.assertEqual(
-            {strict: folded(source, strict=strict) for strict in (False, True)},
-            {False: output, True: output},
         )
 
 

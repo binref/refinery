@@ -12,12 +12,10 @@ with the effect model (`refinery.lib.scripts.js.analysis.reach.NoteIndex`).
 """
 from __future__ import annotations
 
-import enum
-
 from collections import Counter
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Iterable, Iterator, Mapping
+from typing import Mapping
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.changes import (
@@ -40,7 +38,6 @@ from refinery.lib.scripts.js.analysis.intrinsics import (
 from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, reached
 from refinery.lib.scripts.js.analysis.reads import ReadNotes, settle_every_standing
 from refinery.lib.scripts.js.analysis.records import BindingRecords, RecordState
-from refinery.lib.scripts.js.keys import KeyKind
 from refinery.lib.scripts.modelcache import ChangeSet
 
 __all__ = [
@@ -59,62 +56,21 @@ The states the write scan reads the reports of
 """
 
 
-class _KindPart(enum.Enum):
-    """
-    A part of a key kind (`refinery.lib.scripts.js.keys.KeyKind`) besides its texts, which the
-    counts of the scan count apart from every text (`_kind_parts`).
-    """
-    NUMBERS = 'numbers'
-    UNDEFINED = 'undefined'
-    NUMERIC_LED = 'numeric_led'
-
-
-def _kind_parts(kind: KeyKind) -> Iterator[str | _KindPart]:
-    """
-    The parts of *kind*, a key kind that holds no value of any kind (`KeyKind.anything`), which the
-    scan never records for no owner: each of its texts, and a `_KindPart` for each other kind of
-    value it holds.
-    """
-    yield from kind.texts
-    if kind.numbers:
-        yield _KindPart.NUMBERS
-    if kind.undefined:
-        yield _KindPart.UNDEFINED
-    if kind.numeric_led:
-        yield _KindPart.NUMERIC_LED
-
-
-def _kind_of(parts: Iterable[str | _KindPart]) -> KeyKind:
-    """
-    The key kind whose parts are *parts* (`_kind_parts`).
-    """
-    parts = set(parts)
-    return KeyKind(
-        frozenset(part for part in parts if isinstance(part, str)),
-        _KindPart.NUMBERS in parts,
-        _KindPart.UNDEFINED in parts,
-        numeric_led=_KindPart.NUMERIC_LED in parts,
-    )
-
-
 @dataclass(eq=False)
 class _Counts:
     """
     What the scan is composed from, counted so that a part computed again takes its old counts out
     and puts its new ones in: per name, the bindings of that name (*bound*) and the parts writing it
     (*written*); per name and key, the parts writing the key (*keys*); per name, the parts leaving
-    its keys unbounded (*unbounded*); per part of a key kind (`_kind_parts`), the parts writing a
-    key of that part for no owner (*ownerless*,
-    `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); the parts writing for
-    no owner under a key they cannot bound (*ownerless_unbounded*); and the parts that do not follow
-    every write (*unfollowed*).
+    its keys unbounded (*unbounded*); per key, the parts writing it for no owner (*ownerless*,
+    `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); and the parts that do
+    not follow every write (*unfollowed*).
     """
     bound: Counter[str] = field(default_factory=Counter)
     written: Counter[str] = field(default_factory=Counter)
     keys: dict[str, Counter[str]] = field(default_factory=dict)
     unbounded: Counter[str] = field(default_factory=Counter)
-    ownerless: Counter[str | _KindPart] = field(default_factory=Counter)
-    ownerless_unbounded: int = 0
+    ownerless: Counter[str] = field(default_factory=Counter)
     unfollowed: int = 0
 
     def add(self, part: WrittenPart, sign: int, touched: set[str]) -> None:
@@ -134,11 +90,10 @@ class _Counts:
                 _move(counts, key, sign, touched, name)
             if not counts:
                 del self.keys[name]
-        crossed = [counted(self.ownerless, item, sign) for item in _kind_parts(part.ownerless)]
-        if part.ownerless_unbounded:
-            self.ownerless_unbounded += sign
-            crossed.append(self.ownerless_unbounded == 0 or self.ownerless_unbounded == sign)
-        if any(crossed):
+        crossed: set[str] = set()
+        for key in part.ownerless:
+            _move(self.ownerless, key, sign, crossed)
+        if crossed:
             touched.update(KEYED_WRITE_ROOTS)
         if not part.followable:
             self.unfollowed += sign
@@ -178,7 +133,6 @@ class _Counts:
             and self.keys == other.keys
             and self.unbounded == other.unbounded
             and self.ownerless == other.ownerless
-            and self.ownerless_unbounded == other.ownerless_unbounded
             and self.unfollowed == other.unfollowed
         )
 
@@ -217,19 +171,13 @@ class ScanState:
     parts: dict[Node, WrittenPart]
     index: NoteIndex
     counts: _Counts
-    composed: tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, KeyKind, bool]
+    composed: tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, frozenset[str]]
     change: ScanChange
     recorded: bool
 
 
-def _composed(counts: _Counts) -> tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, KeyKind, bool]:
-    return (
-        counts.names(),
-        MappingProxyType(counts.keyed()),
-        counts.unfollowed == 0,
-        _kind_of(counts.ownerless),
-        counts.ownerless_unbounded > 0,
-    )
+def _composed(counts: _Counts) -> tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, frozenset[str]]:
+    return counts.names(), MappingProxyType(counts.keyed()), counts.unfollowed == 0, frozenset(counts.ownerless)
 
 
 def build_scan(records: RecordState) -> ScanState:
@@ -311,15 +259,15 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
             counts.add(part, 1, touched)
         if state.recorded:
             record_assumptions(model, (state.parts[unit] for unit in due))
-    names, keys, followable, ownerless, ownerless_unbounded = state.composed
+    names, keys, followable, ownerless = state.composed
     if touched or followable != (counts.unfollowed == 0):
         state.composed = _composed(counts)
-    new_names, new_keys, new_followable, new_ownerless, new_ownerless_unbounded = state.composed
+    new_names, new_keys, new_followable, new_ownerless = state.composed
     changed_names = {
         name for name in touched
         if (name in names) != (name in new_names)
         or keys.get(name, ()) != new_keys.get(name, ())
-        or (ownerless, ownerless_unbounded) != (new_ownerless, new_ownerless_unbounded) and name in KEYED_WRITE_ROOTS
+        or ownerless != new_ownerless and name in KEYED_WRITE_ROOTS
     }
     change = ScanChange(frozenset(changed_names), followable != new_followable)
     state.change.later = change
@@ -341,7 +289,7 @@ def scans_agree(kept: ScanState, fresh: ScanState) -> bool:
     record = kept.records.model.assumed_keys
     for unit, part in kept.parts.items():
         other = fresh.parts[unit]
-        if part[:5] != other[:5]:
+        if (part.names, part.keys, part.followable, part.ownerless) != (other.names, other.keys, other.followable, other.ownerless):
             return False
         if (part.notes or ReadNotes()) != (other.notes or ReadNotes()):
             return False
@@ -350,7 +298,7 @@ def scans_agree(kept: ScanState, fresh: ScanState) -> bool:
     return (
         kept.composed[:1] == fresh.composed[:1]
         and dict(kept.composed[1]) == dict(fresh.composed[1])
-        and kept.composed[3:] == fresh.composed[3:]
+        and kept.composed[3] == fresh.composed[3]
     )
 
 
@@ -365,6 +313,5 @@ def served_scan(state: ScanState, records: BindingRecords) -> IntrinsicWrites:
     if not state.recorded:
         record_assumptions(state.records.model, state.parts.values())
         state.recorded = True
-    names, keys, followable, ownerless, ownerless_unbounded = state.composed
-    aliases = _IntrinsicAliases(records.model, records)
-    return IntrinsicWrites(names, dict(keys), aliases, followable, ownerless, ownerless_unbounded, state)
+    names, keys, followable, ownerless = state.composed
+    return IntrinsicWrites(names, dict(keys), _IntrinsicAliases(records.model, records), followable, ownerless, state)

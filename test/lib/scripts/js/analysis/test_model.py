@@ -1140,14 +1140,6 @@ class TestSemanticModel(TestBase):
         _, model = _model("t(''.__proto__.constructor.name);")
         self.assertFalse(model.has_reflection_surface())
 
-    def test_a_write_through_the_prototype_a_constructor_read_reaches_is_not_a_reflection_surface(self):
-        _, model = _model('(function () {}).constructor.prototype.y = 2;')
-        self.assertFalse(model.has_reflection_surface())
-
-    def test_a_constructor_read_through_a_prototype_handed_on_is_a_reflection_surface(self):
-        _, model = _model('t((function () {}).constructor.prototype.constructor);')
-        self.assertTrue(model.has_reflection_surface())
-
     def test_local_reachable_by_eval_inside_its_function(self):
         ast, model = _model("function f(){ var x; eval('x'); }")
         self.assertTrue(model.reflection_can_reach(model.binding_of(self._decl(ast, model, 'x'))))
@@ -2257,12 +2249,6 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
                 ['1', '2'],
             ),
             'another parameter named caller' : ('function f(p, caller) { return p; } f(1); f(2);', ['1', '2']),
-            'a name holding it'              : ('function f(p) { return p; } var g = f; g(1); f(2);', ['1', '2']),
-            'a name assigned it'             : ('function f(p) { return p; } var g; g = f; g(1); f(2);', ['1', '2']),
-            'a local name holding it'        : ('function f(p) { return p; } (function () { var g = f; g(1); })(); f(2);', ['1', '2']),
-            'an alias of a name holding it'  : ('function f(p) { return p; } var g = f, h = g; h(1); g(2);', ['1', '2']),
-            'a name holding an expression'   : ('var f = function (p) { return p; }; var g = f; g(1); f(2);', ['1', '2']),
-            'a name holding it constructing' : ('function f(p) { this.p = p; } var g = f; new g(1); new f(2);', ['1', '2']),
             'the prototype of new.target'    : (
                 'class B { constructor() { Object.setPrototypeOf(this, new.target.prototype); } }'
                 ' class C extends B { constructor(p) { super(); } } new C(1); new C(2);',
@@ -2302,54 +2288,11 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
                 ' class C extends B { constructor(p) { super(); } } new C(1);'
             ),
             'a subclass of a built-in'       : 'class C extends RegExp { constructor(p) { super(p); } } new C(1);',
-            'a name holding it stored again' : 'function f(p) { return p; } var g = f; g = h; g(2); f(1);',
-            'a name holding it handed on'    : 'function f(p) { return p; } var g = f; [2].forEach(g); f(1);',
-            'a sequence stored into a name'  : 'function f(p) { return p; } var g = (0, f); g(2); f(1);',
-            'a name holding a used store'    : 'function f(p) { return p; } var g, h = (g = f); g(2); f(1);',
-            'a name holding it bound'        : 'function f(p) { return p; } var g = f; g.bind(null)(2); f(1);',
-            'a name holding it reflected'    : 'function f(p) { return p; } (function () { var g = f; eval(s); })(); f(1);',
-            'a name holding its table'       : 'var t = { call: function (p) { return p; } }; var u = t; u.call(2, 3); t.call(1);',
-            'a method of it reading this'    : 'function f(p) { return p; } f.m = function () { return this(2); }; f(1); f.m();',
-            'a method a name holds for it'   : 'function f(p) { return p; } var m = function () { return this(2); }; f.m = m; f(1); f.m();',
-            'a method of it tagging a text'  : 'function f(p) { return p; } f.m = function () { return this(2); }; f(1); f.m``;',
-            'a store under a run-time key'   : 'function f(p) { return p; } f[q] = function () { return this(2); }; f(1); f.m();',
-            'a read under a run-time key'    : 'function f(p) { return p; } f(1); f[q](2);',
-            'its prototype'                  : 'function f(p) { return p; } f(1); f.prototype.constructor(2);',
-            'its prototype replaced'         : 'function f(p) { return p; } f.__proto__ = { get k() { return this(2); } }; f(1); f.k;',
-            'its value'                      : 'function f(p) { return p; } f(1); f.valueOf()(2);',
-            'a static getter of a class'     : 'class C { constructor(p) {} static get k() { return new this(2); } } new C(1); C.k;',
         }.items():
             with self.subTest(label):
                 values, complete = self._received(source)
                 self.assertFalse(complete)
                 self.assertIn('1', values)
-
-    @backlog
-    def test_the_values_a_parameter_of_a_table_entry_receives_do_not_depend_on_which_is_asked_first(self):
-        source = (
-            'var t = { a: function (p) { return t[p](); }, b: function (q) { return t[q](); }, c: function () { return 1; } };'
-            ' t.a(\'c\'); t.b(\'c\');'
-        )
-
-        def asked(order: tuple[str, ...]) -> dict[str, tuple[int, bool]]:
-            ast = JsParser(source).parse()
-            model = build_semantic_model(ast)
-            named = {
-                node.name: model.binding_of(node) for node in ast.walk_in_order()
-                if isinstance(node, JsIdentifier) and node.name in order and model.binding_of(node) is not None
-            }
-            answers: dict[str, tuple[int, bool]] = {}
-            for name in order:
-                values, complete = model.values_through_calls(named[name])
-                answers[name] = (len(values), complete)
-            return answers
-
-        self.assertEqual(asked(('p', 'q')), asked(('q', 'p')))
-
-    def test_a_function_a_host_calls_through_a_name_holding_it_leaves_the_list_incomplete(self):
-        values, complete = self._received('function f(p) { return p; } var install = f; f(1);', ('install',))
-        self.assertFalse(complete)
-        self.assertIn('1', values)
 
     def test_a_function_the_listed_global_object_holds_may_receive_values_no_call_shows(self):
         program = inspect.cleandoc("""
@@ -2371,37 +2314,6 @@ class TestTheValuesAParameterReceivesThroughTheCallsShown(TestBase):
         values, complete = self._received('function install(p) { return p; } install(1);', ('install',))
         self.assertFalse(complete)
         self.assertIn('1', values)
-
-
-class TestAFunctionReachedOnlyByTheCallsShown(TestBase):
-
-    @staticmethod
-    def _reached_only_by_calls(source: str) -> bool:
-        ast = JsParser(source).parse()
-        model = build_semantic_model(ast)
-        function = next(node for node in ast.walk() if isinstance(node, JsFunctionDeclaration))
-        return model.reached_only_by_shown_calls(function)
-
-    def test_a_function_called_through_a_name_holding_it_is_reached_only_by_its_calls(self):
-        self.assertTrue(self._reached_only_by_calls('function f(p) {} var g = f; g(1); f(2);'))
-
-    def test_a_class_extending_a_name_holding_the_function_reads_its_properties(self):
-        for source in (
-            'function f(p) {} class D extends f {} f(1);',
-            'function f(p) {} var g = f; class D extends g {} f(1);',
-        ):
-            with self.subTest(source=source):
-                self.assertFalse(self._reached_only_by_calls(source))
-
-    def test_a_function_whose_properties_the_program_reads_or_stores_is_reached_by_more_than_its_calls(self):
-        for source in (
-            'function f(p) {} f.k = 1; f(1);',
-            'function f(p) {} f(1); f.k;',
-            'function f(p) {} var g = f; g.k = 1; f(1);',
-            'function f(p) {} f(1); f.length;',
-        ):
-            with self.subTest(source=source):
-                self.assertFalse(self._reached_only_by_calls(source))
 
 
 class TestAFunctionDeclaredInABlockHasTwoNames(TestBase):

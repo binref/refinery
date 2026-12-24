@@ -99,7 +99,6 @@ from refinery.lib.scripts.js.model import (
     JsReturnStatement,
     JsScript,
     JsSequenceExpression,
-    JsSpreadElement,
     JsStringLiteral,
     JsThisExpression,
     JsVariableDeclaration,
@@ -782,30 +781,15 @@ def _is_object_create_null(node: Node, effects: EffectModel) -> bool:
     return not effects.global_key_written('Object', 'create')
 
 
-def _holes_read_undefined(cache: ModelCache, elements: list[Expression | None]) -> bool:
+def _a_hole_reads_undefined(cache: ModelCache) -> bool:
     """
-    Whether the positions of a payload of *elements* written with no element in them read
-    `undefined`, which is what spelling them out as `undefined` at the call site claims. A hole is
-    not an element whose value is `undefined`: the callee reaches it by reading that index off the
-    payload array, so what it finds is whatever `Array.prototype` answers there, and a file that
-    wrote that prototype by name, wrote the index on it, handed it to code that may write any key,
-    or wrote the index through a value no name leads to, answers something else
-    (`refinery.lib.scripts.js.analysis.judgments.EffectJudgments.holes_unwritten`). A hole behind a
-    spread stands at an index the literal does not show, so such a payload is refused. Whether the
-    scan follows every write is not asked, as
-    `refinery.lib.scripts.js.deobfuscation.helpers.property_absent_from_written_chain` does not ask
-    it. A payload without holes asks nothing.
+    Whether a payload position written with no element in it reads `undefined`, which is what
+    spelling it out as `undefined` at the call site claims. A hole is not an element whose value is
+    `undefined`: the callee reaches it by reading that index off the payload array, so what it finds
+    is whatever `Array.prototype` answers there, and a file that wrote that prototype answers
+    something else.
     """
-    holes: list[int] = []
-    for index, element in enumerate(elements):
-        if element is None:
-            holes.append(index)
-        elif isinstance(element, JsSpreadElement) and None in elements[index:]:
-            return False
-    if not holes:
-        return True
-    effects = cache.effects
-    return effects.chain_roots_unwritten(list) and effects.holes_unwritten(holes)
+    return cache.effects.chain_roots_unwritten(list)
 
 
 def _read_dispatch(
@@ -879,7 +863,7 @@ def _read_dispatch(
         if entries[key].unpacking is not None:
             return None
         return _Dispatch(expression, reference, key, [], receiver=receiver)
-    if not _holes_read_undefined(cache, in_front.elements):
+    if None in in_front.elements and not _a_hole_reads_undefined(cache):
         return None
     arguments: list[Expression] = [
         make_undefined_expression() if element is None else element

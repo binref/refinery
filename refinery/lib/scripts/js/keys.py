@@ -3,13 +3,11 @@ How the analyses read a property key, and what a call that may install an access
 
 A key is read as `refinery.lib.scripts.js.model.static_string` reads an expression, and a number,
 boolean or `null` key as the text it converts to, so `o['constr' + 'uctor']` reads `constructor`
-and `a[0]` reads `0` to every reader. A reader asks one of four questions of a key:
+and `a[0]` reads `0` to every reader. A reader asks one of three questions of a key:
 
 - its text (`key_text`), for a reader that records the key itself and is unbounded where there is
   none;
 - whether it may be one of a set of names (`key_may_be`), where a key without a text may be any;
-- what it may evaluate to (`expression_kind`, `KeyKind`), for a reader that bounds a key without
-  a text by what the names and elements it reads may hold, which the reader says;
 - whether it is certainly one of them (`key_is`), where a key without a text is none of them and is
   recorded as such in the `KeyAssumptions` of the model asking. A fold that writes one of the names
   into such a key shows that model a fact its answers do not record
@@ -30,9 +28,6 @@ an argument without a text names nothing, which the `KeyAssumptions` of the mode
 """
 from __future__ import annotations
 
-import functools
-import re
-
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Callable, Iterable, Iterator, Mapping, NamedTuple
@@ -40,12 +35,8 @@ from typing import Callable, Iterable, Iterator, Mapping, NamedTuple
 from refinery.lib.scripts import Node, tree_root
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
-    LOGICAL_ASSIGNMENT_OPERATORS,
-    NUMERIC_ASSIGNMENT_OPERATORS,
-    NUMERIC_BINARY_OPERATORS,
     RECEIVER_INSTALL_METHODS,
     JsArrayExpression,
-    JsAssignmentExpression,
     JsBigIntLiteral,
     JsBinaryExpression,
     JsBooleanLiteral,
@@ -74,7 +65,6 @@ from refinery.lib.scripts.js.model import (
     static_string,
     strip_parens,
 )
-from refinery.lib.scripts.js.numbers import js_number_to_string, js_string_to_number
 
 Keyed = JsMemberExpression | JsProperty | JsMethodDefinition | JsPropertyDefinition
 """
@@ -82,15 +72,13 @@ The nodes that name a property by a key: a member access, and a property of an o
 object pattern or a class.
 """
 
-STRINGS_READ_ANYWHERE = frozenset({'arguments', 'caller', 'constructor'})
+STRINGS_READ_ANYWHERE = frozenset({'caller', 'constructor'})
 """
 The names whose readers look at every string a program spells, keys among them: a string spelling
 `constructor` lets a constructor escape
-(`refinery.lib.scripts.js.analysis.model.SemanticModel.constructors_may_escape`), one spelling
+(`refinery.lib.scripts.js.analysis.model.SemanticModel.constructors_may_escape`), and one spelling
 `caller` may read the function that called another
-(`refinery.lib.scripts.js.analysis.model.SemanticModel.spells_caller`), and one spelling
-`arguments` may read the `arguments` of the call of a function that runs
-(`refinery.lib.scripts.js.analysis.model.SemanticModel.spells_arguments`). A fold that spells one of
+(`refinery.lib.scripts.js.analysis.model.SemanticModel.spells_caller`). A fold that spells one of
 them anywhere is checked by value against those answers, so their readers record no key
 (`string_spells`, `key_spells`, `concatenation_spells`).
 """
@@ -160,287 +148,6 @@ def key_may_be(owner: Keyed, names: frozenset[str]) -> bool:
     """
     text = key_text(owner)
     return text is None or text in names
-
-
-def _a_number_has(text: str) -> bool:
-    """
-    Whether a number or a big integer converts to *text* as a property key: it reads back as that
-    number, `NaN` and the infinities among them, or it is written in decimal digits alone, as the
-    text of a big integer is.
-    """
-    return js_number_to_string(js_string_to_number(text)) == text or re.fullmatch('-?[0-9]+', text) is not None
-
-
-@functools.lru_cache(maxsize=64)
-def _names_a_number(names: frozenset[str]) -> bool:
-    """
-    Whether a number or a big integer converts to one of *names* as a property key
-    (`_a_number_has`), kept for the few sets of names the readers ask about.
-    """
-    return any(_a_number_has(name) for name in names)
-
-
-_LED_BY_A_NUMERIC = re.compile('-?[0-9]|-?Infinity|NaN|undefined')
-
-
-def _led_by_a_numeric(text: str) -> bool:
-    """
-    Whether *text* begins with what a numeric key (`KeyKind.numeric`) converts to as a property key:
-    a decimal digit, a minus sign before one or before `Infinity`, `Infinity`, `NaN`, or
-    `undefined`.
-    """
-    return _LED_BY_A_NUMERIC.match(text) is not None
-
-
-@functools.lru_cache(maxsize=64)
-def _names_led_by_a_numeric(names: frozenset[str]) -> bool:
-    """
-    Whether one of *names* begins with what a numeric key converts to (`_led_by_a_numeric`), kept
-    for the few sets of names the readers ask about.
-    """
-    return any(_led_by_a_numeric(name) for name in names)
-
-
-class KeyKind(NamedTuple):
-    """
-    What a key expression may evaluate to (`expression_kind`): one of the texts *texts*, a number
-    or a big integer of any value where *numbers* holds, `undefined` where *undefined* holds, any
-    value at all where *anything* holds, and any text that begins with what a number or
-    `undefined` converts to where *numeric_led* holds, as such a value followed by any text is.
-    """
-    texts: frozenset[str] = frozenset()
-    numbers: bool = False
-    undefined: bool = False
-    anything: bool = False
-    numeric_led: bool = False
-
-    def united(self, other: KeyKind) -> KeyKind:
-        """
-        What either this key or *other* may evaluate to.
-        """
-        if self.anything or other.anything:
-            return ANY_KEY
-        return KeyKind(
-            self.texts | other.texts,
-            self.numbers or other.numbers,
-            self.undefined or other.undefined,
-            numeric_led=self.numeric_led or other.numeric_led,
-        )
-
-    def within(self, other: KeyKind) -> bool:
-        """
-        Whether every part of what this key may evaluate to is a part of what *other* may: its
-        texts are among those of *other*, and *other* holds each kind of value it holds. A text
-        that only a part of another kind of *other* covers answers no.
-        """
-        if other.anything:
-            return True
-        return (
-            not self.anything
-            and self.texts <= other.texts
-            and (other.numbers or not self.numbers)
-            and (other.undefined or not self.undefined)
-            and (other.numeric_led or not self.numeric_led)
-        )
-
-    def may_be(self, names: frozenset[str]) -> bool:
-        """
-        Whether the key may be one of *names* as a property key.
-        """
-        if self.anything or not self.texts.isdisjoint(names):
-            return True
-        return (
-            self.numbers and _names_a_number(names)
-            or self.undefined and 'undefined' in names
-            or self.numeric_led and _names_led_by_a_numeric(names)
-        )
-
-    @property
-    def numeric(self) -> bool:
-        """
-        Whether the key is a number, or `undefined`, which `+` reads as `NaN`.
-        """
-        return not self.anything and not self.texts and not self.numeric_led
-
-    @property
-    def begins_numeric(self) -> bool:
-        """
-        Whether the key is numeric (`numeric`) or a text that begins with what a numeric key
-        converts to: `+` then joins it to anything as a number or as such a text.
-        """
-        return not self.anything and all(_led_by_a_numeric(text) for text in self.texts)
-
-    @property
-    def an_element_or_length(self) -> bool:
-        """
-        Whether the key reads, off an array, an element or the length: a number, a text a number
-        has or that begins with what a numeric key converts to, `undefined`, or `length`. A read
-        under any other key reads a property the prototypes of an array hold, as a read under an
-        index past the end, under such a text or under `undefined` does only where the program
-        writes such a key on them (`element_read_kind`).
-        """
-        if self.anything:
-            return False
-        return all(text in _LENGTH or _led_by_a_numeric(text) for text in self.texts)
-
-
-ANY_KEY = KeyKind(anything=True)
-"""
-The kind of a key that may evaluate to any value.
-"""
-
-NO_KEY = KeyKind()
-"""
-The kind of a key that evaluates to nothing, the start of a search for what a name may hold.
-"""
-
-NUMBER_KEY = KeyKind(numbers=True)
-"""
-The kind of a key that evaluates to a number or a big integer.
-"""
-
-_NUMERIC_JOINED = KeyKind(numbers=True, numeric_led=True)
-"""
-The kind of a key `+` joins out of a numeric key and any value: a sum, or a text that begins with
-what the numeric key converts to.
-"""
-
-_LENGTH = frozenset({'length'})
-
-
-def element_read_kind(index: KeyKind, elements: KeyKind) -> KeyKind:
-    """
-    What a read of an array, whose elements may evaluate to *elements*, under a key that may
-    evaluate to *index* may evaluate to: an element or `undefined` under a number, a text a number
-    has or that begins with what a numeric key converts to, or `undefined`, which is what the
-    prototypes of an array hold where the program writes nothing on them; a number under `length`;
-    and any value under any other key, which may read a member of its prototypes.
-    """
-    if index.anything:
-        return ANY_KEY
-    kind = NO_KEY
-    for text in index.texts:
-        if text in _LENGTH:
-            kind = kind.united(NUMBER_KEY)
-        elif _led_by_a_numeric(text):
-            kind = kind.united(elements).united(KeyKind(undefined=True))
-        else:
-            return ANY_KEY
-    if index.numbers or index.undefined or index.numeric_led:
-        kind = kind.united(elements).united(KeyKind(undefined=True))
-    return kind
-
-
-KEY_DEPTH = 64
-"""
-How deeply nested a key expression `expression_kind` reads before it answers that the key may be
-any value.
-"""
-
-_NUMERIC_UNARY_OPERATORS = frozenset({'-', '+', '~'})
-
-_BOOLEAN_TEXTS = KeyKind(frozenset({'true', 'false'}))
-
-_TYPE_TEXTS = KeyKind(frozenset({
-    'undefined',
-    'object',
-    'boolean',
-    'number',
-    'string',
-    'symbol',
-    'function',
-    'bigint',
-    'unknown',
-}))
-"""
-What `typeof` may evaluate to; JScript answers `unknown` for some members of host objects.
-"""
-
-
-def _joined(left: KeyKind, right: KeyKind) -> KeyKind:
-    """
-    What `+` gives for a left operand of kind *left* and a right one of kind *right*: a number where
-    both are numeric (`KeyKind.numeric`), a number or a text that begins with what a numeric key
-    converts to where the left one begins numeric (`KeyKind.begins_numeric`), and any value
-    otherwise.
-    """
-    if left.numeric and right.numeric:
-        return NUMBER_KEY
-    if left.begins_numeric:
-        return _NUMERIC_JOINED
-    return ANY_KEY
-
-
-def expression_kind(
-    node: Node | None,
-    name_kind: Callable[[JsIdentifier], KeyKind],
-    element_kind: Callable[[JsMemberExpression, int], KeyKind],
-    depth: int = KEY_DEPTH,
-) -> KeyKind:
-    """
-    What the key expression *node* may evaluate to (`KeyKind`): a number for a numeric or big
-    integer literal; otherwise the text `expression_key` reads it as; a number for a numeric unary
-    operator, a binary operator that yields one
-    (`refinery.lib.scripts.js.model.NUMERIC_BINARY_OPERATORS`), an update, a numeric compound
-    assignment; for a `+` or a `+=`, what `_joined` gives of the kinds of its operands; `true` or
-    `false` for a negation, the texts of `typeof`, and `undefined` for `void`; what either operand a
-    conditional, a logical operator or a logical assignment may pick may be, the last expression
-    of a sequence, the value of a plain assignment; what *name_kind* says of a name and
-    *element_kind* of a member read, which it is handed the depth left to read; and any value for
-    every other expression and for one nested deeper than *depth*.
-    """
-    if depth <= 0:
-        return ANY_KEY
-    depth -= 1
-    node = strip_parens(node)
-    if isinstance(node, (JsNumericLiteral, JsBigIntLiteral, JsUpdateExpression)):
-        return NUMBER_KEY
-    if (text := expression_key(node)) is not None:
-        return KeyKind(frozenset({text}))
-    if isinstance(node, JsUnaryExpression):
-        if node.operator in _NUMERIC_UNARY_OPERATORS:
-            return NUMBER_KEY
-        if node.operator == '!':
-            return _BOOLEAN_TEXTS
-        if node.operator == 'typeof':
-            return _TYPE_TEXTS
-        if node.operator == 'void':
-            return KeyKind(undefined=True)
-        return ANY_KEY
-    if isinstance(node, JsBinaryExpression):
-        if node.operator in NUMERIC_BINARY_OPERATORS:
-            return NUMBER_KEY
-        if node.operator != '+':
-            return ANY_KEY
-        left = expression_kind(node.left, name_kind, element_kind, depth)
-        if not left.begins_numeric:
-            return ANY_KEY
-        return _joined(left, expression_kind(node.right, name_kind, element_kind, depth))
-    if isinstance(node, JsAssignmentExpression):
-        if node.operator == '=':
-            return expression_kind(node.right, name_kind, element_kind, depth)
-        if node.operator in NUMERIC_ASSIGNMENT_OPERATORS:
-            return NUMBER_KEY
-        if node.operator not in LOGICAL_ASSIGNMENT_OPERATORS and node.operator != '+=':
-            return ANY_KEY
-        left = expression_kind(node.left, name_kind, element_kind, depth)
-        right = expression_kind(node.right, name_kind, element_kind, depth)
-        if node.operator != '+=':
-            return left.united(right)
-        return _joined(left, right)
-    if isinstance(node, JsConditionalExpression):
-        either = expression_kind(node.consequent, name_kind, element_kind, depth)
-        return either.united(expression_kind(node.alternate, name_kind, element_kind, depth))
-    if isinstance(node, JsLogicalExpression):
-        either = expression_kind(node.left, name_kind, element_kind, depth)
-        return either.united(expression_kind(node.right, name_kind, element_kind, depth))
-    if isinstance(node, JsSequenceExpression):
-        return expression_kind(node.expressions[-1], name_kind, element_kind, depth) if node.expressions else ANY_KEY
-    if isinstance(node, JsIdentifier):
-        return name_kind(node)
-    if isinstance(node, JsMemberExpression):
-        return element_kind(node, depth)
-    return ANY_KEY
 
 
 KeyPlace = tuple[int, str]
@@ -993,20 +700,6 @@ def string_spells(node: Node | None, name: str) -> bool:
     return static_string(node) == name
 
 
-def same_key(first: Keyed, second: Keyed) -> bool:
-    """
-    Whether *first* and *second* certainly name the same key: the same `key_text`, or, for two
-    computed keys without one, the same name, as `c[k] = c[k] || {}` reads and stores under `k`.
-    """
-    if (text := key_text(second)) is not None:
-        return key_text(first) == text
-    if not first.computed or not second.computed:
-        return False
-    one = strip_parens(_key_of(first))
-    other = strip_parens(_key_of(second))
-    return isinstance(one, JsIdentifier) and isinstance(other, JsIdentifier) and one.name == other.name
-
-
 def key_spells(owner: Keyed, name: str) -> bool:
     """
     Whether the key *owner* names is certainly *name*, one of `STRINGS_READ_ANYWHERE`.
@@ -1155,7 +848,7 @@ def installs_read_off(call: JsCallExpression, callee: JsMemberExpression, receiv
         return
     method = key_text(callee)
     if receiver and (method is None or method in RECEIVER_INSTALL_METHODS):
-        if may_be_callable(call_argument(call, 1)):
+        if _may_be_callable(call_argument(call, 1)):
             yield AccessorInstall(callee.object, None if method is None else _argument_key(call, 0))
     if method is None:
         descriptors = (call_argument(call, 1), call_argument(call, 2))
@@ -1199,10 +892,9 @@ def _argument_key(call: JsCallExpression, index: int) -> str | None:
     return expression_key(argument)
 
 
-def may_be_callable(argument: Node | None) -> bool:
+def _may_be_callable(argument: Node | None) -> bool:
     """
-    Whether the argument *argument* may be a function: a receiver installer handed anything else
-    for its function throws and installs nothing (`accessor_installs`).
+    Whether the argument *argument* may be a function.
     """
     if argument is None:
         return False

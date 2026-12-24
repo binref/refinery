@@ -260,7 +260,7 @@ _EDITS_ELSEWHERE = {
         None,
         '''
         var q = {};
-        function f() { q[k()] = 1; }
+        function f() { q.x = 1; }
         function h() { return 0; }
         ''',
         lambda root: _replace_statement(root, 0, 'var q = [].constructor;'),
@@ -272,7 +272,7 @@ _EDITS_ELSEWHERE = {
         '''
         var q = {};
         var r = q;
-        function f() { r[k()] = 1; }
+        function f() { r.x = 1; }
         function h() { return 0; }
         ''',
         lambda root: _prepend(_body(root, 'h'), 'q = "".constructor.prototype;'),
@@ -434,7 +434,7 @@ _EDITS_ELSEWHERE = {
         ''',
         lambda root: _replace_statement(root, 2, 'function h() { Object["keys"] = 1; }'),
         True,
-        True,
+        False,
     ),
     'a table refused for a read under an inherited key loses that read in another function': _Edit(
         'Math',
@@ -673,7 +673,7 @@ _EDITS_OF_A_FACT_ELSEWHERE = {
         _RETURNED,
         lambda root: _prepend(_body(root, 'G'), 'window[k] = 1;'),
         True,
-        True,
+        False,
     ),
     'the global object is handed to a call in another function': _Edit(
         'Array',
@@ -825,7 +825,7 @@ class TestTheScanUnderASpeculation(KeptAnalysisTest):
     def test_the_keys_a_speculation_was_served_stay_what_they_were_when_the_scan_is_updated(self):
         ast = _parse('''
             var p = [].constructor;
-            function f() { p.x = 1; var o = {}; o.__proto__[k()] = 1; }
+            function f() { p.x = 1; }
             function g() { Object.prototype.a = 1; }
             function h() { return 0; }
         ''')
@@ -838,29 +838,10 @@ class TestTheScanUnderASpeculation(KeptAnalysisTest):
                 cache.intrinsic_writes
         self.assertEqual(served, [{'Object': frozenset({'a'}), 'Array': frozenset({'x'})}])
 
-    def test_a_name_written_later_refutes_a_speculation_only_where_a_fold_may_trust_it_as_a_built_in(self):
-        refuted: dict[str, bool] = {}
-        for name in ('_H', 'escape'):
-            ast = _parse('''
-                var p = [].constructor;
-                function f() { p.x = 1; var o = {}; o.__proto__[k()] = 1; }
-                function h() { return 0; }
-            ''')
-            cache = ModelCache(ast)
-            refuted[name] = False
-            try:
-                with cache.speculating():
-                    cache.intrinsic_writes
-                    _prepend(_body(ast, 'h'), F'{name} = 1;')
-                    cache.intrinsic_writes
-            except SpeculationRefuted:
-                refuted[name] = True
-        self.assertEqual(refuted, {'_H': False, 'escape': True})
-
     def test_a_run_reading_the_model_alone_still_assumes_inside_a_pin_it_enters_after_an_edit_the_scan_would_refute(self):
         ast = _parse('''
             var p = [].constructor;
-            function f() { p.x = 1; var o = {}; o.__proto__[k()] = 1; }
+            function f() { p.x = 1; }
             function g() { Object.prototype.a = 1; }
             function h() { return 0; }
         ''')

@@ -46,7 +46,6 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     PinnedUnitTransformer,
     access_key,
     allocated_object_type,
-    chain_read_unchanged,
     coerces_uninterceptably,
     converted_operand,
     denoted_value,
@@ -457,13 +456,11 @@ class JsSimplifications(PinnedUnitTransformer):
         alone, so **both** answers need the chain asked about, and both ask it the same way. A name
         the tables do not list is there once `Object.prototype.z = 9` has run, and a name they do
         list is gone once a `delete` has removed it, so neither side is free and neither may be
-        answered under a surface the other refuses under; a write or a `delete` through a value no
-        name leads to, as `[].__proto__.__proto__.z = 9` makes, is asked of the key
-        (`refinery.lib.scripts.js.deobfuscation.helpers.chain_read_unchanged`). The tables are asked
-        for the whole property set and not the inherited half `property_provably_absent` enumerates,
-        an own `length` and `prototype` included, so the membership question stays this one's and
-        only the chain question is shared. A class constructor is a function value, and its chain is
-        a function's. The chain asked about is the one the value starts with, so a name the tables
+        answered under a surface the other refuses under. The tables are asked for the whole
+        property set and not the inherited half `property_provably_absent` enumerates, an own
+        `length` and `prototype` included, so the membership question stays this one's and only the
+        chain question is shared. A class constructor is a function value, and its chain is a
+        function's. The chain asked about is the one the value starts with, so a name the tables
         list is answered only where every use of the value is one `_own_property_stores` reads:
         `Object.setPrototypeOf(o, null)` or `o.__proto__ = null` leaves no `toString` to find.
 
@@ -498,13 +495,13 @@ class JsSimplifications(PinnedUnitTransformer):
         if state is None:
             return None
         if key in members:
-            return True if chain_read_unchanged(self.effects, receiver_type, key) else None
+            return True if self.effects.read_chain_intact(receiver_type) else None
         present, any_store = state
         if key in present:
             return True
         if any_store:
             return None
-        if not chain_read_unchanged(self.effects, receiver_type, key):
+        if not self.effects.read_chain_intact(receiver_type):
             return None
         return False
 
@@ -862,17 +859,11 @@ class JsSimplifications(PinnedUnitTransformer):
     def _fold_builtin_call(self, node: JsCallExpression, builtin: RegisteredBuiltin, *receiver: Value) -> Node | None:
         """
         The literal the call *node* of *builtin* answers, on the *receiver* where it has one, or
-        `None` where an argument denotes nothing, where an element of a receiver *builtin* converts
-        (`refinery.lib.scripts.js.deobfuscation.interpreter.RegisteredBuiltin.converts_elements`)
-        may convert through a method the program replaced, or where the built-in refuses.
+        `None` where an argument denotes nothing or the built-in refuses.
         """
         args = self._builtin_arguments(node, builtin)
         if args is None:
             return None
-        if builtin.converts_elements:
-            elements = (element for value in receiver if isinstance(value, list) for element in value)
-            if not all(map(self._uninterceptable, elements)):
-                return None
         try:
             result = builtin.function(*receiver, args)
         except Exception:
