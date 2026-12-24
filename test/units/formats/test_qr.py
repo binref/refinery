@@ -7,6 +7,7 @@ import unittest
 
 import refinery.lib.qr as qrlib
 
+from ... import TestBase, lines_executed
 from .. import TestUnitBase
 
 _NUMERIC_V1_M = (
@@ -75,6 +76,36 @@ def _enlarged_with_inverted_pixels(b64: str, scale: int, *pixels: tuple[int, int
     for x, y in pixels:
         box = (x, y, x + 1, y + 1)
         image.paste(ImageOps.invert(image.crop(box)), box)
+    return image
+
+
+def _enlarged_with_stripes_across_the_light_ring_of_a_finder(b64: str, scale: int, stripes: int):
+    from PIL import Image
+    base = _png(b64).convert('L')
+    image = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+    quiet_zone = 1
+    left = (quiet_zone + 1) * scale
+    right = (quiet_zone + 6) * scale
+    for bar in (quiet_zone + 1, quiet_zone + 5):
+        for stripe in range(stripes):
+            row = bar * scale + 2 * stripe + 1
+            image.paste(0, (left, row, right, row + 1))
+    return image
+
+
+def _enlarged_with_stripes_above_a_finder_and_a_long_light_run_below_it(b64: str, scale: int, stripes: int):
+    from PIL import Image
+    base = _png(b64).convert('L')
+    image = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+    quiet_zone = 1
+    left = (quiet_zone + 1) * scale
+    right = (quiet_zone + 6) * scale
+    for stripe in range(stripes):
+        row = (quiet_zone + 1) * scale + 2 * stripe + 1
+        image.paste(0, (left, row, right, row + 1))
+    ring = (quiet_zone + 6) * scale
+    image.paste(255, (left, ring, right, ring + scale))
+    image.paste(0, (left, ring + scale + scale // 2, right, ring + 2 * scale))
     return image
 
 
@@ -907,3 +938,33 @@ class TestQRLibrary(unittest.TestCase):
             bits.append((2025 >> bp) & 1)
         modules = _build_synthetic_qr(1, ECLevel.L, 0, bits)
         self.assertEqual(decode_qr_grid(modules, 1), b'')
+
+
+class TestQRLibraryWork(TestBase):
+
+    def test_a_code_whose_finder_ring_is_crossed_by_pixel_wide_stripes_decodes(self):
+        image = _enlarged_with_stripes_across_the_light_ring_of_a_finder(_NUMERIC_V1_M, 12, 6)
+        self.assertEqual(qrlib.load(image), [b'01234567890123'])
+
+    def test_the_work_of_locating_a_code_grows_linearly_with_the_pixel_wide_stripes_across_a_finder_ring(self):
+        from refinery.lib.qr.locate import locate_qr_codes
+        drawn = _modules_drawn_in(_NUMERIC_V1_M)
+
+        def work(stripes: int) -> int:
+            image = _enlarged_with_stripes_across_the_light_ring_of_a_finder(_NUMERIC_V1_M, 15, stripes)
+            grids: list = []
+            count = lines_executed(lambda: grids.extend(locate_qr_codes(image)))
+            self.assertEqual([grid.modules for grid in grids], [drawn])
+            return count
+        self.assertWorkGrowsLinearly(work, 1)
+
+    def test_the_work_of_locating_grows_linearly_with_stripes_above_a_finder_with_a_long_light_run_below_it(self):
+        from refinery.lib.qr.locate import locate_qr_codes
+
+        def work(stripes: int) -> int:
+            image = _enlarged_with_stripes_above_a_finder_and_a_long_light_run_below_it(_NUMERIC_V1_M, 27, stripes)
+            grids: list = []
+            count = lines_executed(lambda: grids.extend(locate_qr_codes(image)))
+            self.assertEqual(grids, [])
+            return count
+        self.assertWorkGrowsLinearly(work, 2)
