@@ -1,10 +1,13 @@
+import os
+
 from argparse import ArgumentTypeError
+from unittest.mock import patch
 
 from refinery.lib import argformats
 from refinery.lib.tools import entropy
 from refinery.lib.types import InfiniteIterable
 
-from .. import TestBase
+from .. import TestBase, backlog
 
 
 class TestArgumentFormats(TestBase):
@@ -306,6 +309,15 @@ class TestArgumentFormats(TestBase):
     def test_a_unit_and_its_reverse_stay_distinct_handlers_within_one_process(self):
         results = [argformats.multibin(e) for e in ['!b64:foo', 'b64:Zm9v', '!b64:foo']]
         self.assertEqual(results, [b'Zm9v', b'foo', b'Zm9v'])
+
+    @backlog
+    def test_a_unit_handler_whose_argument_reads_the_environment_uses_the_value_it_has_when_parsed(self):
+        expression = 'xor[env:REFINERY_TEST_UNIT_HANDLER_KEY]:AAAA'
+        with patch.dict(os.environ, {'REFINERY_TEST_UNIT_HANDLER_KEY': 'A'}):
+            first = argformats.multibin(expression)
+        with patch.dict(os.environ, {'REFINERY_TEST_UNIT_HANDLER_KEY': 'B'}):
+            second = argformats.multibin(expression)
+        self.assertEqual([first, second], [B'\0\0\0\0', B'\3\3\3\3'])
 
     def test_option_factory_distinguishes_values_and_case_sensitivity(self):
         strict = argformats.OptionFactory({'CBC': 2, 'ECB': 1})
