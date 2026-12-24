@@ -48,7 +48,7 @@ from refinery.lib.inno.wizard import PageID, TextBox
 from refinery.lib.types import buf
 from refinery.lib.un7z import SzArchive
 
-from .. import TestBase, wontfix
+from ... import TestBase, wontfix
 
 _ORACLE_LINE = re.compile(r'ORACLE (\S+) = (.*)')
 _MESSAGE_REFERENCE = re.compile(r'!(\d+)')

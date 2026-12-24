@@ -13,7 +13,7 @@ from refinery.lib.dotnet.signatures import (
 )
 from refinery.lib.structures import struct_to_json
 
-from .. import TestBase
+from ... import TestBase
 
 
 BITMAP_RECORDS_BEFORE_DATA_ARRAY = bytes.fromhex(

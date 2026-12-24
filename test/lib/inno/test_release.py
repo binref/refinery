@@ -2,7 +2,7 @@ from refinery.lib.inno.archive import InnoArchive
 from refinery.lib.inno.emulator import IFPSEmulatorConfig, InnoSetupEmulator
 from refinery.lib.inno.release import SetupRelease
 
-from .. import TestBase
+from ... import TestBase
 
 _RELEASES = {
     '0c9ffd51196d71bba19a708bb64224be87c8fceb0b22b71262080c1055b5a642': (5, 2, 1),

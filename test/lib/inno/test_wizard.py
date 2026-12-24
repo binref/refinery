@@ -10,7 +10,7 @@ from refinery.lib.inno.wizard import (
     list_contains,
 )
 
-from .. import TestBase
+from ... import TestBase
 
 
 class TestTheCheckListsOfTheWizard(TestBase):

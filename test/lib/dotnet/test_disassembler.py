@@ -5,7 +5,7 @@ from typing import List, Tuple
 from refinery.lib.dotnet.disassembler import Disassembler, Instruction, OpRepository
 from refinery.lib.dotnet.disassembler.factory import OutputFactory
 from refinery.lib.dotnet.disassembler.model import DisassemblerException, UnknownInstruction
-from .. import TestBase
+from ... import TestBase
 
 
 class TestRepository(unittest.TestCase):

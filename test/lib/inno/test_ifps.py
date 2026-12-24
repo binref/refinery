@@ -10,7 +10,7 @@ from unittest import mock
 from refinery.lib.inno.emulation import EmulatorException
 from refinery.lib.inno.pascal import IFPSException
 
-from .. import TestBase, fastest_processor_time, processor_time_ratio, wontfix
+from ... import TestBase, fastest_processor_time, processor_time_ratio, wontfix
 
 _SCRIPT_WITH_NESTED_TRY = '453b14ee0451b92f390ddacc93d6c4d24fcb8268baf94efa823387a1dba4eedc'
 _SCRIPT_WITH_TRY_FINALLY = 'ccc40b5355ab03d75fb66742558031a452986cfb0110804fd8614f52226ca1bf'

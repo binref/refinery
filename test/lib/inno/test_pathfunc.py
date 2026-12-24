@@ -9,7 +9,7 @@ from refinery.lib.inno.pathfunc import (
     valid_group_name,
 )
 
-from .. import TestBase
+from ... import TestBase
 
 _WINDOWS = 'C:\\Windows'
 """

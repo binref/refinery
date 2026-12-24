@@ -1,4 +1,4 @@
-from .. import TestUnitBase
+from ... import TestUnitBase
 
 from refinery.lib.loader import resolve
 

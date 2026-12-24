@@ -1,6 +1,6 @@
 from refinery.lib.inno.archive import InnoArchive, SetupMessageName, TextDirective
 
-from .. import TestBase
+from ... import TestBase
 
 _INSTALLERS = [
     '0c05247e69030e6c1678d5c1a4cb05e6cc323b79e428d3fe014cb12adf8f502c',
