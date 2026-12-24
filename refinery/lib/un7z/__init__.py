@@ -119,13 +119,15 @@ class SzFile:
             def unlocated():
                 raise SzCorruptArchive(
                     F'The header stores no sizes for the substreams of folder {fi}, so the data of'
-                    F' {self.name} cannot be located.')
+                    F' {self.name} cannot be located.'
+                )
             return unlocated
         if (size := self.size) is None:
             def unsized():
                 raise SzCorruptArchive(
                     F'The stored sizes of the other substreams of folder {fi} exceed the folder, so'
-                    F' no data is left for {self.name}.')
+                    F' no data is left for {self.name}.'
+                )
             return unsized
         archive = self._archive
         pw = password or archive._password
@@ -140,7 +142,9 @@ class SzFile:
             if crc is not None and (computed := zlib.crc32(data) & 0xFFFFFFFF) != crc:
                 raise SzChecksumMismatch(
                     F'CRC mismatch for stream {self._stream_index} in folder {fi}:'
-                    F' expected {crc:#010x}, computed {computed:#010x}.', data)
+                    F' expected {crc:#010x}, computed {computed:#010x}.',
+                    data,
+                )
             return data
 
         return extract
@@ -181,7 +185,8 @@ class SzArchive:
         if crc != sh.next_header_crc:
             raise SzCorruptArchive(
                 F'Next header CRC mismatch: expected {sh.next_header_crc:#010x},'
-                F' computed {crc:#010x}.')
+                F' computed {crc:#010x}.'
+            )
         reader = StructReader(header_view)
         prop_id = reader.u8()
         if prop_id == PropertyID.HEADER:

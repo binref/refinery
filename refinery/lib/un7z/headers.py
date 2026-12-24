@@ -430,7 +430,8 @@ def parse_signature_header(data: bytes | bytearray | memoryview) -> SignatureHea
     if computed_crc != start_crc:
         raise SzCorruptArchive(
             F'Start header CRC mismatch: expected {start_crc:#010x},'
-            F' computed {computed_crc:#010x}.')
+            F' computed {computed_crc:#010x}.'
+        )
     next_header_offset = reader.u64()
     next_header_size = reader.u64()
     next_header_crc = reader.u32()
