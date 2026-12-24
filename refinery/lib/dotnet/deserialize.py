@@ -14,11 +14,11 @@ import enum
 
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
-from itertools import repeat
+from itertools import compress, count, repeat
 from math import prod
-from typing import Any, TypeVar, overload
+from typing import Any, NamedTuple, TypeVar, overload
 
 from refinery.lib.dotnet.header import DotNetStruct, DotNetStructReader
 from refinery.lib.structures import EOF
@@ -56,6 +56,7 @@ class Context:
     unresolved_references: defaultdict[int, list[Assignment]]
     log_warn: Callable[[str], Any]
     null_run_budget: int = NullRunBudget
+    unfinished: set[int] = field(default_factory=set)
 
     def expand_null_run(self, nulls: int) -> int:
         expanded = min(nulls, self.null_run_budget)
@@ -177,7 +178,11 @@ class Record(DotNetStruct):
         self._subscribers: list[Assignment] = []
         self._refcount = 0
 
-        self._parse(reader, *args, **kwargs)
+        try:
+            self._parse(reader, *args, **kwargs)
+        finally:
+            if (object_id := self.ObjectId) is not None:
+                context.unfinished.discard(object_id)
 
         for assign in self._subscribers:
             self._refcount += 1
@@ -228,6 +233,7 @@ class Record(DotNetStruct):
         ctx = self._context
         self._object_id = value
         ctx.object_catalogue[value] = self
+        ctx.unfinished.add(value)
         try:
             unresolved = ctx.unresolved_references.pop(value)
         except KeyError:
@@ -236,7 +242,7 @@ class Record(DotNetStruct):
             self._subscribers.extend(unresolved)
 
     def _deref(self, value, store: Callable[[Any, Any], None], key: str | int):
-        if not isinstance(value, MemberReference):
+        if not isinstance(value, MemberReference) or value.IdRef in self._context.unfinished:
             return value
         if target := self._context.object_catalogue.get(value.IdRef, None):
             return target.unpack()
@@ -585,6 +591,61 @@ class Overflow(DotNetStruct):
         self.Data = eof.rest
 
 
+class CyclicReference(NamedTuple):
+    """
+    Stands in for a reference to an object that encloses the reference, so that the parsed data
+    contains no cycles.
+    """
+    IdRef: int
+
+
+def _is_container(kind: type) -> bool:
+    return issubclass(kind, (list, dict, DotNetStruct))
+
+
+def _contained(node: list | dict | DotNetStruct) -> Iterator[tuple[list | dict, Any, Any]]:
+    if isinstance(node, list):
+        if kinds := {kind for kind in set(map(type, node)) if _is_container(kind)}:
+            for index in compress(count(), map(kinds.__contains__, map(type, node))):
+                yield node, index, node[index]
+        return
+    if isinstance(node, dict):
+        fields = node.items()
+        slots = node
+    else:
+        slots = vars(node)
+        fields = ((key, value) for key, value in slots.items() if not key.startswith('_'))
+    for key, value in fields:
+        if _is_container(type(value)):
+            yield slots, key, value
+
+
+def _cut_cycles(roots: list, owners: dict[int, int]):
+    path: set[int] = set()
+    done: set[int] = set()
+    for root in roots:
+        if not _is_container(type(root)) or id(root) in done:
+            continue
+        path.add(id(root))
+        stack = [(root, _contained(root))]
+        while stack:
+            node, children = stack[-1]
+            for container, key, child in children:
+                if id(child) in done:
+                    continue
+                if id(child) in path:
+                    target = owners[id(child)] if isinstance(child, list) else child.ObjectId
+                    container[key] = CyclicReference(target)
+                    continue
+                path.add(id(child))
+                stack.append((child, _contained(child)))
+                break
+            else:
+                stack.pop()
+                path.discard(id(node))
+                done.add(id(node))
+
+
 class BinaryFormatterParser(list):
     def __init__(
         self,
@@ -628,6 +689,12 @@ class BinaryFormatterParser(list):
             if not keep_meta:
                 record = record.unpack()
             self.append(record)
+
+        owners = {
+            id(record.Value): object_id for object_id, record in context.object_catalogue.items()
+            if isinstance(getattr(record, 'Value', None), list)
+        }
+        _cut_cycles(self, owners)
 
 
 RecordsByTypeCode: dict[int, type[Record]] = {

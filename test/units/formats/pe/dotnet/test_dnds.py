@@ -121,6 +121,13 @@ EXCEPTION_NEVER_THROWN = bytes.fromhex(
     '2E457863657074696F6E060300000004626F6F6D0A0A0A0A0A000000000A001513800A0A0B'
 )
 
+ARRAY_LIST_HOLDING_ITSELF = bytes.fromhex(
+    '0001000000FFFFFFFF010000000000000004010000001C53797374656D2E436F6C6C65637469'
+    '6F6E732E41727261794C69737403000000065F6974656D73055F73697A65085F76657273696F'
+    '6E05000008080902000000020000000200000010020000000400000006030000000566697273'
+    '7409010000000D020B'
+)
+
 ARRAY_LIST_CLASS_INFO = {
     'ClassName': 'System.Collections.ArrayList',
     'Members': ['_items', '_size', '_version'],
@@ -440,6 +447,136 @@ class TestDotNetDeserializer(TestUnitBase):
                         'Source': None,
                         'WatsonBuckets': None,
                     },
+                },
+            },
+        ])
+
+    def test_list_that_holds_itself_shows_the_inner_occurrence_as_a_reference(self):
+        output = json.loads(ARRAY_LIST_HOLDING_ITSELF | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': ARRAY_LIST_CLASS_INFO,
+                    'MemberTypeInfo': ARRAY_LIST_MEMBER_TYPE_INFO,
+                    'Members': {
+                        '_items': ['first', {'IdRef': 1}, None, None],
+                        '_size': 2,
+                        '_version': 2,
+                    },
+                },
+            },
+        ])
+
+    def test_list_that_holds_itself_keeping_references_shows_the_inner_occurrence_as_a_reference_twice(self):
+        output = json.loads(ARRAY_LIST_HOLDING_ITSELF | self.load(dereference=False) | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': ARRAY_LIST_CLASS_INFO,
+                    'MemberTypeInfo': ARRAY_LIST_MEMBER_TYPE_INFO,
+                    'Members': {
+                        '_items': ['first', {'IdRef': 1}, None, None],
+                        '_size': 2,
+                        '_version': 2,
+                    },
+                },
+            },
+            {
+                'Type': 'ArraySingleObject',
+                'Data': {
+                    'Length': 4,
+                    'Value': ['first', {'IdRef': 1}, None, None],
+                },
+            },
+        ])
+
+    def test_lists_that_hold_each_other_show_the_inner_occurrence_as_a_reference(self):
+        stream = LISTS_SHARING_AN_INT_ARRAY.replace(
+            bytes.fromhex('10 05000000 04000000 09 03000000'),
+            bytes.fromhex('10 05000000 04000000 09 01000000'),
+        )
+        output = json.loads(stream | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': ARRAY_LIST_CLASS_INFO,
+                    'MemberTypeInfo': ARRAY_LIST_MEMBER_TYPE_INFO,
+                    'Members': {
+                        '_items': [
+                            [1, 2, 3],
+                            {
+                                'MetadataId': 1,
+                                'Members': {
+                                    '_items': [{'IdRef': 1}, None, None, None],
+                                    '_size': 1,
+                                    '_version': 1,
+                                },
+                            },
+                            None,
+                            None,
+                        ],
+                        '_size': 2,
+                        '_version': 2,
+                    },
+                },
+            },
+        ])
+
+    def test_object_arrays_that_hold_each_other_show_the_inner_occurrence_as_a_reference(self):
+        stream = LISTS_SHARING_AN_INT_ARRAY.replace(
+            bytes.fromhex('09 03000000 09 04000000 0D 02'),
+            bytes.fromhex('09 03000000 09 05000000 0D 02'),
+        ).replace(
+            bytes.fromhex('10 05000000 04000000 09 03000000'),
+            bytes.fromhex('10 05000000 04000000 09 02000000'),
+        )
+        output = json.loads(stream | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': ARRAY_LIST_CLASS_INFO,
+                    'MemberTypeInfo': ARRAY_LIST_MEMBER_TYPE_INFO,
+                    'Members': {
+                        '_items': [[1, 2, 3], [{'IdRef': 2}, None, None, None], None, None],
+                        '_size': 2,
+                        '_version': 2,
+                    },
+                },
+            },
+            {
+                'Type': 'ClassWithId',
+                'Data': {
+                    'MetadataId': 1,
+                    'Members': {
+                        '_items': [{'IdRef': 2}, None, None, None],
+                        '_size': 1,
+                        '_version': 1,
+                    },
+                },
+            },
+        ])
+
+    def test_object_array_that_holds_itself_shows_the_inner_occurrence_as_a_reference(self):
+        stream = OBJECT_ARRAY_OF_SIX.replace(
+            bytes.fromhex('06 02000000 05 6669727374'),
+            bytes.fromhex('09 01000000'),
+        )
+        output = json.loads(stream | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'ArraySingleObject',
+                'Data': {
+                    'Length': 6,
+                    'Value': [{'IdRef': 1}, None, None, None, None, None],
                 },
             },
         ])
