@@ -301,6 +301,8 @@ def _polkadot_valid(data: buf) -> bool:
 
 def _cardano_valid(data: buf) -> bool:
     body = bytes(data)
+    if body[:9].lower() == B'addr_test':
+        return bech32_valid(body, B'addr_test')
     if body[:4].lower() == B'addr':
         return bech32_valid(body, B'addr')
     raw = _base58_decode(body)
