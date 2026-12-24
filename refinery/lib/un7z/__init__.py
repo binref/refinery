@@ -189,6 +189,8 @@ class SzArchive:
                 F' computed {crc:#010x}.'
             )
         if sh.next_header_size == 0:
+            if sh.next_header_offset != 0:
+                raise SzCorruptArchive(F'An empty next header is stored at offset {sh.next_header_offset:#x}.')
             return ArchiveHeader()
         reader = StructReader(header_view)
         prop_id = reader.u8()
@@ -215,14 +217,10 @@ class SzArchive:
                 F'The checksum of the decoded header is {computed:#010x}, but the archive stores'
                 F' {stored:#010x}; the file list may be damaged.'
             )
-        inner_reader = StructReader(memoryview(header_data))
-        inner_prop = inner_reader.u8()
-        if inner_prop == PropertyID.HEADER:
-            return parse_header(inner_reader)
-        elif inner_prop == PropertyID.ENCODED_HEADER:
-            return self._decode_encoded_header(inner_reader)
-        else:
-            raise SzCorruptArchive(F'Unexpected property in decoded header: {inner_prop:#x}')
+        decoded = memoryview(header_data)
+        if decoded[:1] != bytes([PropertyID.HEADER]):
+            raise SzCorruptArchive('The encoded header does not decode to a plain header.')
+        return parse_header(StructReader(decoded[1:]))
 
     def _build_file_list(self) -> list[SzFile]:
         header = self._header

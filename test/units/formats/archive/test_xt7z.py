@@ -11,7 +11,6 @@ import pytest
 from unittest import mock
 
 from ... import TestUnitBase
-from .... import todo
 
 
 from refinery.lib.un7z import (
@@ -821,6 +820,19 @@ class TestUn7zDirect(TestUnitBase):
         ar = SzArchive(data)
         self.assertEqual(len(ar.files), 2)
 
+    def test_a_file_with_data_whose_attributes_carry_the_directory_flag_is_listed_and_extracted_as_a_file(self):
+        first_file_attributes = 132
+        data = self._make_modified({first_file_attributes: 0x30})
+        ar = SzArchive(data)
+        self.assertEqual(
+            [(f.name, f.is_dir, f.attributes) for f in ar.files],
+            [('testfile.txt', False, 0x30), ('testfile2.txt', False, 0x20)],
+        )
+        self.assertEqual(
+            {chunk['path']: bytes(chunk) for chunk in data | self.load() | [...]},
+            {'testfile.txt': self.TESTFILE_CONTENT.encode(), 'testfile2.txt': B'Second file for testing purposes.'},
+        )
+
     def test_ctime_property(self):
         # header[108] MTIME(0x14) -> CTIME(0x12) => headers.py:442
         data = self._make_modified({108: 0x12})
@@ -1015,6 +1027,13 @@ class TestUn7zDirect(TestUnitBase):
     def test_an_empty_archive_made_by_7zip_lists_no_files(self):
         self.assertEqual(SzArchive(_EMPTY_ARCHIVE).files, [])
 
+    def test_an_empty_next_header_at_a_nonzero_offset_is_a_corrupt_archive(self):
+        data = bytearray(_EMPTY_ARCHIVE)
+        struct.pack_into('<Q', data, 12, 1)
+        with self.assertRaises(Exception) as raised:
+            SzArchive(self._fix_crcs(data))
+        self.assertIsInstance(raised.exception, SzCorruptArchive)
+
     def test_a_folder_without_an_output_stream_is_a_corrupt_archive(self):
         old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
         first_folder = slice(13, 16)
@@ -1042,7 +1061,19 @@ class TestUn7zDirect(TestUnitBase):
             SzArchive(data)
         self.assertIsInstance(raised.exception, SzCorruptArchive)
 
-    @todo
+    def test_an_encoded_header_that_decodes_to_nothing_is_a_corrupt_archive(self):
+        archive = base64.b64decode(self.COPY_ARCHIVE)
+        encoded_header_offset = 216
+        old = archive[encoded_header_offset:]
+        unpack_size_142 = bytes.fromhex('0C808E')
+        unpack_size_0 = bytes.fromhex('0C00')
+        new = old.replace(unpack_size_142, unpack_size_0)
+        data = bytearray(archive[:encoded_header_offset]) + new
+        struct.pack_into('<Q', data, 20, len(new))
+        with self.assertRaises(Exception) as raised:
+            SzArchive(self._fix_crcs(data))
+        self.assertIsInstance(raised.exception, SzCorruptArchive)
+
     def test_an_encoded_header_whose_packed_stream_is_itself_is_a_corrupt_archive(self):
         archive = base64.b64decode(self.COPY_ARCHIVE)
         encoded_header_offset = 216

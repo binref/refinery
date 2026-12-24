@@ -654,7 +654,7 @@ class _FileProperties:
     """
     names: list[str] = dataclasses.field(default_factory=list)
     empty_streams: _BitVector = dataclasses.field(default_factory=_BitVector)
-    empty_files: _BitVector | None = None
+    empty_files: _BitVector = dataclasses.field(default_factory=_BitVector)
     anti_items: _BitVector = dataclasses.field(default_factory=_BitVector)
     ctimes: list[datetime | None] = dataclasses.field(default_factory=list)
     atimes: list[datetime | None] = dataclasses.field(default_factory=list)
@@ -686,7 +686,8 @@ class _FileProperties:
         One entry for every file that the header names, dates, or gives attributes, followed by one
         for every later file that takes a stream of data, as long as one of the `num_streams` streams
         of the folders is left that no earlier file takes. The later files without data have nothing
-        to show and are left out.
+        to show and are left out. A file without data is a directory unless the header marks it as
+        an empty file; a file with data never is, whatever its attributes say.
         """
         entries: list[FileEntry] = []
         empty_index = 0
@@ -701,14 +702,9 @@ class _FileProperties:
             )
             if _item(self.empty_streams, index, False):
                 entry.has_stream = False
-                if self.empty_files is not None:
-                    entry.is_dir = not _item(self.empty_files, empty_index, False)
+                entry.is_dir = not _item(self.empty_files, empty_index, False)
                 entry.is_anti = _item(self.anti_items, empty_index, False)
                 empty_index += 1
-            if entry.attributes & 0x10:
-                entry.is_dir = True
-            if not entry.has_stream and entry.name.endswith('/'):
-                entry.is_dir = True
             entries.append(entry)
         untaken = num_streams - sum(entry.has_stream for entry in entries)
         vector = self.empty_streams
