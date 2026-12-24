@@ -4,7 +4,7 @@ import sys
 
 from typing import Iterable, List
 
-from refinery.lib.argformats import multibin
+from refinery.lib.argformats import multibin, regexp
 from refinery.lib.frame import Chunk, FrameUnpacker, generate_frame_header
 from refinery.lib.loader import load_pipeline as L, load_detached as U
 from refinery.lib.meta import (
@@ -202,6 +202,18 @@ class TestMeta(TestBase):
         ]:
             displayed = repr(ByteStringWrapper(value.encode()))
             self.assertEqual(multibin(displayed), value.encode(), displayed)
+
+    def test_repr_of_a_text_variable_reads_back_as_the_same_value_when_given_as_a_regular_expression(self):
+        for value in [
+            'f:pe',
+            'y:4D5A',
+            'Y:4D5A',
+            'yara:4D5A',
+            'b64:Zm9v',
+            'nosuchunit:abc',
+        ]:
+            displayed = repr(ByteStringWrapper(value.encode()))
+            self.assertEqual(regexp(displayed), value.encode(), displayed)
 
     def test_a_string_that_the_first_codec_cannot_decode_leaves_nothing_to_the_collector(self):
         from refinery.lib.meta import ByteStringWrapper

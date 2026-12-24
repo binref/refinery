@@ -315,8 +315,12 @@ class ByteStringWrapper(bytearray, CustomStringRepresentation):
         return self.string
 
     def requires_prefix(self, string: str) -> bool:
-        from refinery.lib.argformats import DelayedArgument
-        return DelayedArgument.starts_with_handler(string)
+        """
+        A displayed value needs a prefix when any argument parser would read it as a handler. The
+        parser for regular expressions knows every handler that the others know, and its own.
+        """
+        from refinery.lib.argformats import DelayedRegexpArgument
+        return DelayedRegexpArgument.starts_with_handler(string)
 
     @property
     def string(self):
