@@ -569,6 +569,40 @@ class TestDotNetDeserializer(TestUnitBase):
             },
         ])
 
+    def test_reference_back_to_a_refused_array_stays_a_reference_and_its_record_still_parses(self):
+        stream = LISTS_SHARING_AN_INT_ARRAY.replace(
+            bytes.fromhex('0F 03000000 03000000 08 01000000 02000000 03000000'),
+            bytes.fromhex('0F 03000000 01000020 08'),
+        )
+        output = json.loads(stream | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': ARRAY_LIST_CLASS_INFO,
+                    'MemberTypeInfo': ARRAY_LIST_MEMBER_TYPE_INFO,
+                    'Members': {
+                        '_items': [
+                            {'IdRef': 3},
+                            {
+                                'MetadataId': 1,
+                                'Members': {
+                                    '_items': [{'IdRef': 3}, None, None, None],
+                                    '_size': 1,
+                                    '_version': 1,
+                                },
+                            },
+                            None,
+                            None,
+                        ],
+                        '_size': 2,
+                        '_version': 2,
+                    },
+                },
+            },
+        ])
+
     def test_array_with_a_negative_lower_bound_shows_it_as_negative(self):
         output = json.loads(INT_ARRAY_FROM_MINUS_ONE | self.load() | str)
         self.assertEqual(output, [

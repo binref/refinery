@@ -148,10 +148,10 @@ class DotNetRsrcReader(DotNetStructReader):
             self._dn_raise(F'Invalid type {tc.name} for a primitive value.')
         return tc
 
-    def read_dn_array_length(self):
-        if (length := self.i32()) < 0:
-            self._dn_raise(F'Invalid negative array length {length}.')
-        return length
+    def read_dn_count(self, name: str):
+        if (count := self.i32()) < 0:
+            self._dn_raise(F'Invalid negative {name} {count}.')
+        return count
 
     def read_dn_primitive_type(self, tc: PrimitiveTypeCode | None = None):
         if tc is None:
@@ -175,7 +175,6 @@ class Record(DotNetStruct):
 
     def __init__(self, reader: DotNetRsrcReader, context: Context, *args, **kwargs):
         self._context = context
-        self._subscribers: list[Assignment] = []
         self._refcount = 0
 
         try:
@@ -184,11 +183,12 @@ class Record(DotNetStruct):
             if (object_id := self.ObjectId) is not None:
                 context.unfinished.discard(object_id)
 
-        for assign in self._subscribers:
-            self._refcount += 1
-            assign(self.unpack())
+        if object_id is not None:
+            context.object_catalogue[object_id] = self
+            for assign in context.unresolved_references.pop(object_id, ()):
+                self._refcount += 1
+                assign(self.unpack())
 
-        del self._subscribers
         del self._context
 
     @overload
@@ -230,16 +230,8 @@ class Record(DotNetStruct):
 
     @ObjectId.setter
     def ObjectId(self, value: int):
-        ctx = self._context
         self._object_id = value
-        ctx.object_catalogue[value] = self
-        ctx.unfinished.add(value)
-        try:
-            unresolved = ctx.unresolved_references.pop(value)
-        except KeyError:
-            pass
-        else:
-            self._subscribers.extend(unresolved)
+        self._context.unfinished.add(value)
 
     def _deref(self, value, store: Callable[[Any, Any], None], key: str | int):
         if not isinstance(value, MemberReference) or value.IdRef in self._context.unfinished:
@@ -258,9 +250,9 @@ class Record(DotNetStruct):
         pass
 
     def lookup(self, id=None):
-        id = id or self.ObjectId
-        if id is not None:
-            return self._context.object_catalogue[id]
+        if id is None or id == self.ObjectId:
+            return self
+        return self._context.object_catalogue[id]
 
 
 class Null(Record):
@@ -484,8 +476,8 @@ class BinaryArray(ArrayRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
         self.BinaryArrayTypeEnum = kind = BinaryArrayType(reader.u8())
-        self.Rank = reader.u32()
-        self.Lengths = [reader.read_dn_array_length() for _ in range(self.Rank)]
+        self.Rank = reader.read_dn_count('array rank')
+        self.Lengths = [reader.read_dn_count('array length') for _ in range(self.Rank)]
         self.LowerBounds = []
 
         if kind.name.endswith('Offset'):
@@ -526,7 +518,7 @@ class MemberPrimitiveTyped(Record):
 class ArraySingleObject(ArrayRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
-        self.Length = reader.read_dn_array_length()
+        self.Length = reader.read_dn_count('array length')
         self._parse_elements(reader, [self.Length])
 
 
@@ -537,7 +529,7 @@ class ArraySingleString(ArraySingleObject):
 class ArraySinglePrimitive(ArrayRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
-        self.Length = reader.read_dn_array_length()
+        self.Length = reader.read_dn_count('array length')
         self.PrimitiveType = tc = reader.read_dn_primitive_value_type()
         self._parse_elements(reader, [self.Length], tc)
 

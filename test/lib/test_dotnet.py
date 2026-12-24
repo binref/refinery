@@ -476,6 +476,14 @@ class TestDotNetParser(TestBase):
         with self.assertRaises(ParserException):
             BinaryFormatterParser(stream)
 
+    def test_binary_array_of_negative_rank_is_refused(self):
+        stream = INT_ARRAY_OF_TWO_BY_THREE.replace(
+            bytes.fromhex('07 01000000 02 02000000'),
+            bytes.fromhex('07 01000000 02 FFFFFFFF'),
+        )
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream)
+
     def test_rectangular_array_whose_lengths_multiply_beyond_what_net_can_allocate_is_refused(self):
         stream = INT_ARRAY_OF_TWO_BY_THREE.replace(
             bytes.fromhex('02000000 03000000 00 08'),
