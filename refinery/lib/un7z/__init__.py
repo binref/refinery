@@ -188,6 +188,8 @@ class SzArchive:
                 F'Next header CRC mismatch: expected {sh.next_header_crc:#010x},'
                 F' computed {crc:#010x}.'
             )
+        if sh.next_header_size == 0:
+            return ArchiveHeader()
         reader = StructReader(header_view)
         prop_id = reader.u8()
         if prop_id == PropertyID.HEADER:

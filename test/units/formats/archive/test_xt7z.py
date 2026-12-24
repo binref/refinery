@@ -53,6 +53,7 @@ _SIMPLE_ARCHIVE = base64.b64decode(
     '/atXtuwiN5mGrqyFZTC/V2VEohWua1Yk1K+jXy+32hBwnK2clyr3rN5LAbv5g2wXBiABCYCFAAcLAQABIwMBAQVdABAAAAyAlgoB'
     'ouB4BAAA'
 )
+_EMPTY_ARCHIVE = base64.b64decode('N3q8ryccAASNm9UPAAAAAAAAAAAAAAAAAAAAAAAAAAA=')
 _SIMPLE_ARCHIVE_AES_PROPERTIES = bytes.fromhex('530ff859ee94e504551ff3b54819ac695c2a')
 _SIMPLE_ARCHIVE_AES_STREAM = bytes.fromhex('c146592b709c30a2a8228c2cae121d12a8b7e36a6bf6176bcd246146c870dfa4')
 
@@ -558,6 +559,11 @@ class Test7zipFileExtractor(TestUnitBase):
         self.assertIn('testfile.txt', log[0])
         self.assertTrue(log[0].endswith('(use -L to extract it anyway)'))
 
+    def test_an_empty_archive_made_by_7zip_extracts_nothing_and_logs_nothing(self):
+        with self.load_logged() as (unit, log):
+            chunks = _EMPTY_ARCHIVE | unit | []
+        self.assertEqual((chunks, log), ([], []))
+
     def test_a_damaged_encoded_header_that_still_parses_lists_its_files_with_a_warning(self):
         data = bytearray(base64.b64decode(TestUn7zDirect.COPY_ARCHIVE))
         data[187] ^= 0x80
@@ -1005,6 +1011,9 @@ class TestUn7zDirect(TestUnitBase):
             tracemalloc.stop()
         self.assertEqual([f.name for f in ar.files], ['testfile.txt', 'testfile2.txt'])
         self.assertLess(peak, len(data))
+
+    def test_an_empty_archive_made_by_7zip_lists_no_files(self):
+        self.assertEqual(SzArchive(_EMPTY_ARCHIVE).files, [])
 
     def test_a_folder_without_an_output_stream_is_a_corrupt_archive(self):
         old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
