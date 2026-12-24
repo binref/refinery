@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from refinery.lib.id import buffer_offset, is_likely_pe
+from refinery.lib.tools import copy_exception
 from refinery.lib.un7z import (
     SIGNATURE,
     SzArchive,
@@ -30,12 +31,15 @@ class xt7z(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
             try:
                 yield from self._unpack_from(data, start)
             except SzCorruptArchive as corrupt:
-                corruption = corrupt
+                corruption = copy_exception(corrupt)
             else:
                 break
         else:
-            if corruption is not None:
-                raise corruption
+            if corruption is None:
+                return
+            if self.args.pwd:
+                raise ValueError('corrupt archive; the password is likely invalid.') from corruption
+            raise copy_exception(corruption)
 
     def _unpack_from(self, data: bytearray, zp: int = 0):
         mv = memoryview(data)
@@ -70,10 +74,7 @@ class xt7z(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
 
         if pwd:
             pwd = pwd.decode(self.codec)
-            try:
-                archive = try_open(pwd)
-            except SzCorruptArchive:
-                raise ValueError('corrupt archive; the password is likely invalid.')
+            archive = try_open(pwd)
             extractors = prepare(archive, pwd)
         else:
             def passwords():

@@ -45,6 +45,12 @@ def _filter_empty_input(codec_id: bytes, properties: bytes) -> bytes:
     return bytes(decompress_folder(folder, [memoryview(b'')]))
 
 
+_SIMPLE_ARCHIVE = base64.b64decode(
+    'N3q8ryccAAT9xtacpQAAAAAAAAAiAAAAAAAAAEerl+XBRlkrcJwwoqgijCyuEh0SqLfjamv2F2vNJGFGyHDfpAAAgTMHrg/QDrA8'
+    'nzkQnJ+m1TPasi6xAvSHzZaZrISLD+EsvFULZ44Kf7Ewy47PApbKruXCaOSUsjzeqpG8VBcx66h2cV/lnGDfUjtVsyGBHmmmTaSI'
+    '/atXtuwiN5mGrqyFZTC/V2VEohWua1Yk1K+jXy+32hBwnK2clyr3rN5LAbv5g2wXBiABCYCFAAcLAQABIwMBAQVdABAAAAyAlgoB'
+    'ouB4BAAA'
+)
 _SIMPLE_ARCHIVE_AES_PROPERTIES = bytes.fromhex('530ff859ee94e504551ff3b54819ac695c2a')
 _SIMPLE_ARCHIVE_AES_STREAM = bytes.fromhex('c146592b709c30a2a8228c2cae121d12a8b7e36a6bf6176bcd246146c870dfa4')
 
@@ -518,6 +524,20 @@ class Test7zipFileExtractor(TestUnitBase):
             files = {chunk['path']: bytes(chunk) for chunk in data | unit | [...]}
         self.assertEqual(files, {'a.txt': B'plain text file\n'})
         self.assertEqual(log, ['extraction failure for b.txt: Unsupported codec: 04f71101'])
+
+    def test_a_false_signature_before_an_encrypted_archive_does_not_stop_its_extraction_with_a_password(self):
+        stub_with_a_false_signature = SIGNATURE + bytes(26)
+        data = stub_with_a_false_signature + _SIMPLE_ARCHIVE
+        files = {chunk['path']: bytes(chunk) for chunk in data | self.load(pwd='boom') | [...]}
+        self.assertEqual(files, {'bar.txt': B'refinery', 'foo.txt': B'binary'})
+
+    def test_with_a_password_an_input_in_which_no_signature_opens_fails_with_the_password_hint(self):
+        stub_with_a_false_signature = SIGNATURE + bytes(26)
+        corrupt = bytearray(_SIMPLE_ARCHIVE)
+        corrupt[28] ^= 0xFF
+        with self.assertRaises(ValueError) as failure:
+            _ = stub_with_a_false_signature + corrupt | self.load(pwd='boom') | []
+        self.assertEqual(str(failure.exception), 'corrupt archive; the password is likely invalid.')
 
     def test_a_folder_that_the_password_probe_decompresses_is_not_decompressed_again(self):
         data = self.download_sample('ce970ff0f1d20ad7471f224dafd7a7beef82713ea67a0278d94e8a38a92132fe', key='OKFR20ALOEN23UPS')
