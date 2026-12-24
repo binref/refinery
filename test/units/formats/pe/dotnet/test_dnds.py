@@ -99,6 +99,28 @@ LISTS_SHARING_AN_INT_ARRAY = bytes.fromhex(
     '010000000100000010050000000400000009030000000D030B'
 )
 
+PAIR_WITH_A_NULL_VALUE = bytes.fromhex(
+    '0001000000FFFFFFFF01000000000000000401000000E40153797374656D2E436F6C6C656374'
+    '696F6E732E47656E657269632E4B657956616C75655061697260325B5B53797374656D2E5374'
+    '72696E672C206D73636F726C69622C2056657273696F6E3D342E302E302E302C2043756C7475'
+    '72653D6E65757472616C2C205075626C69634B6579546F6B656E3D6237376135633536313933'
+    '34653038395D2C5B53797374656D2E537472696E672C206D73636F726C69622C205665727369'
+    '6F6E3D342E302E302E302C2043756C747572653D6E65757472616C2C205075626C69634B6579'
+    '546F6B656E3D623737613563353631393334653038395D5D02000000036B65790576616C7565'
+    '01010602000000036B65790A0B'
+)
+
+EXCEPTION_NEVER_THROWN = bytes.fromhex(
+    '0001000000FFFFFFFF010000000000000004010000001053797374656D2E457863657074696F'
+    '6E0C00000009436C6173734E616D65074D65737361676504446174610E496E6E657245786365'
+    '7074696F6E0748656C7055524C10537461636B5472616365537472696E671652656D6F746553'
+    '7461636B5472616365537472696E671052656D6F7465537461636B496E6465780F4578636570'
+    '74696F6E4D6574686F640748526573756C7406536F757263650D576174736F6E4275636B6574'
+    '730101030301010100010001071E53797374656D2E436F6C6C656374696F6E732E4944696374'
+    '696F6E6172791053797374656D2E457863657074696F6E08080206020000001053797374656D'
+    '2E457863657074696F6E060300000004626F6F6D0A0A0A0A0A000000000A001513800A0A0B'
+)
+
 ARRAY_LIST_CLASS_INFO = {
     'ClassName': 'System.Collections.ArrayList',
     'Members': ['_items', '_size', '_version'],
@@ -317,6 +339,106 @@ class TestDotNetDeserializer(TestUnitBase):
                         ],
                         '_size': 2,
                         '_version': 2,
+                    },
+                },
+            },
+        ])
+
+    def test_pair_shows_its_null_value_as_null(self):
+        output = json.loads(PAIR_WITH_A_NULL_VALUE | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': {
+                        'ClassName': (
+                            'System.Collections.Generic.KeyValuePair`2[[System.String, mscorlib, '
+                            'Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089],'
+                            '[System.String, mscorlib, Version=4.0.0.0, Culture=neutral, '
+                            'PublicKeyToken=b77a5c561934e089]]'
+                        ),
+                        'Members': ['key', 'value'],
+                    },
+                    'MemberTypeInfo': {
+                        'TypeCodes': ['String', 'String'],
+                        'TypeInfos': [None, None],
+                    },
+                    'Members': {
+                        'key': 'key',
+                        'value': None,
+                    },
+                },
+            },
+        ])
+
+    def test_exception_shows_its_null_fields_as_null(self):
+        output = json.loads(EXCEPTION_NEVER_THROWN | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': {
+                        'ClassName': 'System.Exception',
+                        'Members': [
+                            'ClassName',
+                            'Message',
+                            'Data',
+                            'InnerException',
+                            'HelpURL',
+                            'StackTraceString',
+                            'RemoteStackTraceString',
+                            'RemoteStackIndex',
+                            'ExceptionMethod',
+                            'HResult',
+                            'Source',
+                            'WatsonBuckets',
+                        ],
+                    },
+                    'MemberTypeInfo': {
+                        'TypeCodes': [
+                            'String',
+                            'String',
+                            'SystemClass',
+                            'SystemClass',
+                            'String',
+                            'String',
+                            'String',
+                            'Primitive',
+                            'String',
+                            'Primitive',
+                            'String',
+                            'PrimitiveArray',
+                        ],
+                        'TypeInfos': [
+                            None,
+                            None,
+                            'System.Collections.IDictionary',
+                            'System.Exception',
+                            None,
+                            None,
+                            None,
+                            'Int32',
+                            None,
+                            'Int32',
+                            None,
+                            'Byte',
+                        ],
+                    },
+                    'Members': {
+                        'ClassName': 'System.Exception',
+                        'Message': 'boom',
+                        'Data': None,
+                        'InnerException': None,
+                        'HelpURL': None,
+                        'StackTraceString': None,
+                        'RemoteStackTraceString': None,
+                        'RemoteStackIndex': 0,
+                        'ExceptionMethod': None,
+                        'HResult': -2146233088,
+                        'Source': None,
+                        'WatsonBuckets': None,
                     },
                 },
             },

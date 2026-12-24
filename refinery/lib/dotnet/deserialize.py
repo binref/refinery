@@ -260,6 +260,9 @@ class Record(DotNetStruct):
 class Null(Record):
     NullCount = 1
 
+    def unpack(self):
+        return None
+
 
 class NullRun(Null):
     pass
