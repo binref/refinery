@@ -63,11 +63,33 @@ class Context:
     null_run_budget: int = NullRunBudget
     unfinished: set[int] = field(default_factory=set)
     object_arrays: list[ArrayRecord] = field(default_factory=list)
+    subscriptions: list[tuple[int, Assignment]] = field(default_factory=list)
 
     def expand_null_run(self, nulls: int) -> int:
         expanded = min(nulls, self.null_run_budget)
         self.null_run_budget -= expanded
         return expanded
+
+    def subscribe(self, object_id: int, assign: Assignment):
+        self.unresolved_references[object_id].append(assign)
+        self.subscriptions.append((object_id, assign))
+
+    def begin_record(self):
+        self.subscriptions.clear()
+
+    def abandon_record(self):
+        """
+        Withdraws the references to later objects that the record being read, or any record
+        within it, still waits for: its values are discarded, so they must not take in those
+        objects.
+        """
+        for object_id, assign in self.subscriptions:
+            waiting = self.unresolved_references.get(object_id)
+            if waiting and assign in waiting:
+                waiting.remove(assign)
+                if not waiting:
+                    del self.unresolved_references[object_id]
+        self.subscriptions.clear()
 
 
 class BinaryTypeCode(enum.IntEnum):
@@ -244,7 +266,7 @@ class Record(DotNetStruct):
             return value
         if target := self._context.object_catalogue.get(value.IdRef, None):
             return target.unpack()
-        self._context.unresolved_references[value.IdRef].append(partial(store, key))
+        self._context.subscribe(value.IdRef, partial(store, key))
         return value
 
     def __setattr__(self, name: str, value):
@@ -671,6 +693,7 @@ class BinaryFormatterParser(list):
         header_found = False
 
         while True:
+            context.begin_record()
             try:
                 RecordType = RecordsByTypeCode[reader.u8()]
                 if RecordType is MessageEnd:
@@ -681,10 +704,12 @@ class BinaryFormatterParser(list):
                     header_found = True
                 record = RecordType.Parse(reader, context)
             except EOF as eof:
+                context.abandon_record()
                 if eof.rest:
                     self.append(Overflow(reader, eof))
                 break
             except Exception:
+                context.abandon_record()
                 if ignore_errors:
                     continue
                 raise

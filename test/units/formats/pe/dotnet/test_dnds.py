@@ -603,6 +603,25 @@ class TestDotNetDeserializer(TestUnitBase):
             },
         ])
 
+    def test_string_that_a_refused_record_referred_to_still_shows(self):
+        stream = EXCEPTION_NEVER_THROWN.replace(
+            bytes.fromhex('06 02000000 10 53797374656D2E457863657074696F6E'),
+            bytes.fromhex('09 02000000'),
+        ).replace(
+            bytes.fromhex('0A 0A 0B'),
+            bytes.fromhex('0A 0F 04000000 01000000 11 06 02000000 10 53797374656D2E457863657074696F6E 0B'),
+        )
+        output = json.loads(stream | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'BinaryObjectString',
+                'Data': {
+                    'Value': 'System.Exception',
+                },
+            },
+        ])
+
     def test_array_with_a_negative_lower_bound_shows_it_as_negative(self):
         output = json.loads(INT_ARRAY_FROM_MINUS_ONE | self.load() | str)
         self.assertEqual(output, [
