@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 
+from operator import getitem, itemgetter
+from statistics import median
 from typing import TYPE_CHECKING, NamedTuple, Sequence
 
 from refinery.lib.qr.tables import ALIGNMENT_POSITIONS, version_size
@@ -75,7 +77,7 @@ def _scan_line_for_patterns(
         counts = [edges[run + 1] - edges[run] for run in range(start, start + 5)]
         if not _check_ratio(counts):
             continue
-        center = edges[start + 2] + (counts[2] + 1) // 2
+        center = edges[start + 2] + counts[2] / 2
         module_size = (edges[start + 5] - edges[start]) / 7.0
         if is_horizontal:
             candidates.append(FinderPattern(center, fixed_coord, module_size))
@@ -84,132 +86,251 @@ def _scan_line_for_patterns(
     return candidates
 
 
+class _Boundaries:
+    """
+    The positions where the runs of a line begin when going backward from a position, or where they
+    end when going forward from it. Index zero is that position. The line is read one run at a time
+    as boundaries are asked for, and the last boundary is the end of the line.
+    """
+    def __init__(self, line: bytes, position: int, forward: bool):
+        self._line = line
+        self._forward = forward
+        self._found = [position]
+
+    def at(self, index: int) -> int | None:
+        line = self._line
+        found = self._found
+        while len(found) <= index:
+            position = found[-1]
+            if self._forward:
+                if position >= len(line):
+                    return None
+                end = line.find(line[position] ^ 1, position)
+                found.append(len(line) if end < 0 else end)
+            else:
+                if position <= 0:
+                    return None
+                found.append(line.rfind(line[position - 1] ^ 1, 0, position - 1) + 1)
+        return found[index]
+
+    def is_noise(self, index: int, noise: float) -> bool:
+        """
+        Whether the run between the boundaries at `index` and `index + 1` is at most `noise` pixels
+        long and has another run beyond it.
+        """
+        if self.at(index + 2) is None:
+            return False
+        return abs(self._found[index + 1] - self._found[index]) <= noise
+
+
+def _readings(line: bytes, start: int, noise: float) -> list[list[int]]:
+    """
+    Reads the five runs of a finder pattern profile around the dark run that holds the pixel at
+    `start` in `line`, in two ways: exactly, and with noise removed. Noise is a run of at most
+    `noise` pixels within the center run or within one of the two runs next to it; it counts as part
+    of the run around it. The two outer runs end at their first pixel of the other color, because
+    the pixels beyond them are not part of the pattern; they may be cut off by the end of the line.
+    Each reading is the list of the six positions where the five runs begin and end.
+    """
+    color = line[start]
+    first = line.rfind(color ^ 1, 0, start) + 1
+    end = line.find(color ^ 1, start)
+    if first == 0 or end < 0:
+        return []
+    readings: list[list[int]] = []
+    if color:
+        ring = line.rfind(1, 0, first) + 1
+        outer = line.find(1, end)
+        if ring > 0 and outer > 0:
+            last = line.find(0, outer)
+            last = len(line) if last < 0 else last
+            exact = [line.rfind(0, 0, ring) + 1, ring, first, end, outer, last]
+            readings.append(exact)
+            counts = [stop - begin for begin, stop in zip(exact, exact[1:])]
+            if min(counts[:2] + counts[3:]) > noise:
+                return readings
+        center = 0
+    else:
+        center = 1
+        if end - first > noise:
+            return readings
+    behind = _Boundaries(line, first, False)
+    beyond = _Boundaries(line, end, True)
+    if center and (behind.at(1) is None or beyond.at(1) is None):
+        return readings
+    lo = hi = center
+    while behind.is_noise(lo, noise):
+        lo += 2
+    while beyond.is_noise(hi, noise):
+        hi += 2
+    back = lo + 1
+    while behind.is_noise(back, noise):
+        back += 2
+    ahead = hi + 1
+    while beyond.is_noise(ahead, noise):
+        ahead += 2
+    denoised = [
+        behind.at(back + 1),
+        behind.at(back),
+        behind.at(lo),
+        beyond.at(hi),
+        beyond.at(ahead),
+        beyond.at(ahead + 1),
+    ]
+    if len(edges := [edge for edge in denoised if edge is not None]) == 6 and edges not in readings:
+        readings.append(edges)
+    return readings
+
+
+def _misfit(counts: list[int], module: float) -> float:
+    return sum(abs(count - share * module) for count, share in zip(counts, (1, 1, 3, 1, 1)))
+
+
+def _cross_check(line: bytes, start: int, expected_count: int) -> list[int] | None:
+    """
+    Reads the profile of a finder pattern along `line` through the pixel at `start`. A thin run and
+    noise look the same, so the profile is read exactly and with runs of at most a third of a
+    module removed. Of the readings that match a finder pattern which is `expected_count` pixels
+    wide, the one closest to its ideal proportions gives the six positions where its runs begin
+    and end.
+    """
+    module = expected_count / 7
+    best: list[int] | None = None
+    best_misfit = 0.0
+    for edges in _readings(line, start, expected_count / 21):
+        counts = [end - begin for begin, end in zip(edges, edges[1:])]
+        if not _check_ratio(counts) or abs(sum(counts) - expected_count) > expected_count * 0.5:
+            continue
+        misfit = _misfit(counts, module)
+        if best is None or misfit < best_misfit:
+            best = edges
+            best_misfit = misfit
+    return best
+
+
+def _reach(expected_count: int) -> int:
+    """
+    A profile that is wider than one and a half times the expected width fails the size check, so
+    reading further than this along a line from its start pixel cannot change the result.
+    """
+    return int(expected_count * 1.5) + 2
+
+
+def _horizontal_line(
+    matrix: BinaryImage, cx: int, cy: int, expected_count: int,
+) -> tuple[bytes, int]:
+    """
+    The pixels of row `cy` that a check through column `cx` can depend on, and the index of the
+    pixel at column `cx` among them.
+    """
+    reach = _reach(expected_count)
+    first = max(0, cx + 1 - reach)
+    return bytes(matrix[cy][first:cx + 1 + reach]), cx - first
+
+
+def _vertical_line(
+    matrix: BinaryImage, cx: int, cy: int, expected_count: int,
+) -> tuple[bytes, int]:
+    """
+    The pixels of column `cx` that a check through row `cy` can depend on, and the index of the
+    pixel at row `cy` among them.
+    """
+    reach = _reach(expected_count)
+    first = max(0, cy + 1 - reach)
+    return bytes(map(itemgetter(cx), matrix[first:cy + 1 + reach])), cy - first
+
+
 def _cross_check_vertical(
     matrix: BinaryImage, cx: int, cy: int, expected_count: int,
 ) -> float:
-    height = len(matrix)
-    counts = [0, 0, 0, 0, 0]
-    y = cy
-    while y >= 0 and matrix[y][cx]:
-        counts[2] += 1
-        y -= 1
-    if y < 0:
-        return -1
-    while y >= 0 and not matrix[y][cx]:
-        counts[1] += 1
-        y -= 1
-    if y < 0:
-        return -1
-    while y >= 0 and matrix[y][cx]:
-        counts[0] += 1
-        y -= 1
-    y = cy + 1
-    while y < height and matrix[y][cx]:
-        counts[2] += 1
-        y += 1
-    if y >= height:
-        return -1
-    while y < height and not matrix[y][cx]:
-        counts[3] += 1
-        y += 1
-    if y >= height:
-        return -1
-    while y < height and matrix[y][cx]:
-        counts[4] += 1
-        y += 1
-    if not _check_ratio(counts):
-        return -1
-    total = sum(counts)
-    if abs(total - expected_count) > expected_count * 0.5:
-        return -1
-    return y - total + counts[0] + counts[1] + counts[2] / 2.0
+    line, start = _vertical_line(matrix, cx, cy, expected_count)
+    edges = _cross_check(line, start, expected_count)
+    return -1 if edges is None else cy - start + (edges[2] + edges[3]) / 2
 
 
 def _cross_check_horizontal(
     matrix: BinaryImage, cx: int, cy: int, expected_count: int,
 ) -> float:
-    width = len(matrix[0])
-    counts = [0, 0, 0, 0, 0]
-    x = cx
-    while x >= 0 and matrix[cy][x]:
-        counts[2] += 1
-        x -= 1
-    if x < 0:
-        return -1
-    while x >= 0 and not matrix[cy][x]:
-        counts[1] += 1
-        x -= 1
-    if x < 0:
-        return -1
-    while x >= 0 and matrix[cy][x]:
-        counts[0] += 1
-        x -= 1
-    x = cx + 1
-    while x < width and matrix[cy][x]:
-        counts[2] += 1
-        x += 1
-    if x >= width:
-        return -1
-    while x < width and not matrix[cy][x]:
-        counts[3] += 1
-        x += 1
-    if x >= width:
-        return -1
-    while x < width and matrix[cy][x]:
-        counts[4] += 1
-        x += 1
-    if not _check_ratio(counts):
-        return -1
-    total = sum(counts)
-    if abs(total - expected_count) > expected_count * 0.5:
-        return -1
-    return x - total + counts[0] + counts[1] + counts[2] / 2.0
+    line, start = _horizontal_line(matrix, cx, cy, expected_count)
+    edges = _cross_check(line, start, expected_count)
+    return -1 if edges is None else cx - start + (edges[2] + edges[3]) / 2
 
 
 def _cross_check_diagonal(
     matrix: BinaryImage, cx: int, cy: int, expected_count: int,
 ) -> bool:
-    height = len(matrix)
-    width = len(matrix[0])
-    counts = [0, 0, 0, 0, 0]
-    y, x = cy, cx
-    while y >= 0 and x >= 0 and matrix[y][x]:
-        counts[2] += 1
-        y -= 1
-        x -= 1
-    if y < 0 or x < 0:
-        return False
-    while y >= 0 and x >= 0 and not matrix[y][x]:
-        counts[1] += 1
-        y -= 1
-        x -= 1
-    if y < 0 or x < 0:
-        return False
-    while y >= 0 and x >= 0 and matrix[y][x]:
-        counts[0] += 1
-        y -= 1
-        x -= 1
-    y, x = cy + 1, cx + 1
-    while y < height and x < width and matrix[y][x]:
-        counts[2] += 1
-        y += 1
-        x += 1
-    if y >= height or x >= width:
-        return False
-    while y < height and x < width and not matrix[y][x]:
-        counts[3] += 1
-        y += 1
-        x += 1
-    if y >= height or x >= width:
-        return False
-    while y < height and x < width and matrix[y][x]:
-        counts[4] += 1
-        y += 1
-        x += 1
-    if not _check_ratio(counts):
-        return False
-    total = sum(counts)
-    return abs(total - expected_count) <= expected_count * 0.5
+    reach = _reach(expected_count)
+    lowest = max(-cx, -cy, 1 - reach)
+    highest = min(len(matrix[0]) - cx, len(matrix) - cy, 1 + reach)
+    rows = matrix[cy + lowest:cy + highest]
+    line = bytes(map(getitem, rows, range(cx + lowest, cx + highest)))
+    return _cross_check(line, -lowest, expected_count) is not None
+
+
+def _crossing(values: bytes, at: int, level: float) -> float:
+    """
+    The position near the edge at `at` where the grey `values` along a line cross `level`,
+    interpolated between the centers of the two pixels on either side of the crossing. Without such
+    a pair next to the edge, the edge stays where it is.
+    """
+    for index in (at, at - 1, at + 1):
+        if 1 <= index < len(values):
+            before = values[index - 1] - level
+            after = values[index] - level
+            if before * after <= 0 and before != after:
+                return index - 0.5 + before / (before - after)
+    return float(at)
+
+
+def _center_between_edges(values: bytes, edges: list[int]) -> float:
+    """
+    The middle of the center square of a finder pattern along a line, where each of its two edges
+    lies halfway between the grey level of the square and the grey level of the light run next to
+    it. `values` are the grey values along the line, from the first pixel of the outer run before
+    the square to the last pixel of the outer run after it, and `edges` are the six positions where
+    the runs begin and end, counted from the first of these pixels.
+    """
+    _, ring, first, end, outer, _ = edges
+    dark = median(values[first:end])
+    before = (median(values[ring:first]) + dark) / 2
+    after = (median(values[end:outer]) + dark) / 2
+    return (_crossing(values, first, before) + _crossing(values, end, after)) / 2
+
+
+def _lines_through_center(center: float, module: float, size: int) -> range:
+    """
+    The rows or columns whose middle lies within half a module of `center`.
+    """
+    first = math.floor(center - module / 2 - 0.5) + 1
+    last = math.ceil(center + module / 2 - 0.5) - 1
+    return range(max(0, first), min(size, last + 1))
+
+
+def _refine(matrix: BinaryImage, gray: Image, finder: FinderPattern) -> FinderPattern:
+    """
+    Binary runs place the center of a finder pattern only to the whole pixel. On each row and each
+    column through its center module, this locates the edges of the center square in the grey
+    values, and moves the center to the median of the middles between those edges.
+    """
+    module = finder.estimated_module_size
+    expected = int(module * 7 + 0.5)
+    cx = int(finder.x)
+    cy = int(finder.y)
+    xs: list[float] = []
+    ys: list[float] = []
+    for y in _lines_through_center(finder.y, module, len(matrix)):
+        line, start = _horizontal_line(matrix, cx, y, expected)
+        if (edges := _cross_check(line, start, expected)) is not None:
+            left = cx - start + edges[0]
+            values = gray.crop((left, y, left + edges[5] - edges[0], y + 1)).tobytes()
+            xs.append(left + _center_between_edges(values, [edge - edges[0] for edge in edges]))
+    for x in _lines_through_center(finder.x, module, len(matrix[0])):
+        line, start = _vertical_line(matrix, x, cy, expected)
+        if (edges := _cross_check(line, start, expected)) is not None:
+            top = cy - start + edges[0]
+            values = gray.crop((x, top, x + 1, top + edges[5] - edges[0])).tobytes()
+            ys.append(top + _center_between_edges(values, [edge - edges[0] for edge in edges]))
+    return FinderPattern(median(xs) if xs else finder.x, median(ys) if ys else finder.y, module)
 
 
 def _find_finder_patterns(matrix: BinaryImage) -> list[FinderPattern]:
@@ -217,23 +338,20 @@ def _find_finder_patterns(matrix: BinaryImage) -> list[FinderPattern]:
     width = len(matrix[0]) if height else 0
     candidates: list[FinderPattern] = []
     for y in range(height):
-        raw = _scan_line_for_patterns(matrix[y], float(y), True)
+        raw = _scan_line_for_patterns(matrix[y], y + 0.5, True)
         for fp in raw:
-            cx = int(fp.x + 0.5)
-            cy = int(fp.y + 0.5)
+            cx = int(fp.x)
+            cy = int(fp.y)
             if cx < 0 or cx >= width or cy < 0 or cy >= height:
                 continue
             expected = int(fp.estimated_module_size * 7 + 0.5)
             vy = _cross_check_vertical(matrix, cx, cy, expected)
             if vy < 0:
                 continue
-            hx = _cross_check_horizontal(
-                matrix, cx, int(vy + 0.5), expected)
+            hx = _cross_check_horizontal(matrix, cx, int(vy), expected)
             if hx < 0:
                 continue
-            if not _cross_check_diagonal(
-                matrix, int(hx + 0.5), int(vy + 0.5), expected
-            ):
+            if not _cross_check_diagonal(matrix, int(hx), int(vy), expected):
                 continue
             candidates.append(FinderPattern(
                 hx, vy, fp.estimated_module_size))
@@ -418,6 +536,75 @@ def _check_alignment_at(
     return True
 
 
+def _finder_transform(
+    top_left: FinderPattern,
+    top_right: FinderPattern,
+    bottom_left: FinderPattern,
+    size: int,
+) -> list[float]:
+    """
+    The transform from module coordinates to pixels that maps the centers of the three finder
+    patterns of a code with `size` modules per side to their places in the image, completing them
+    to a parallelogram.
+    """
+    src = [
+        (top_left.x, top_left.y),
+        (top_right.x, top_right.y),
+        (bottom_left.x, bottom_left.y),
+        (top_right.x + bottom_left.x - top_left.x, top_right.y + bottom_left.y - top_left.y),
+    ]
+    dst = [
+        (3.5, 3.5),
+        (size - 3.5, 3.5),
+        (3.5, size - 3.5),
+        (size - 3.5, size - 3.5),
+    ]
+    return _perspective_transform(dst, src)
+
+
+def _sample_module(matrix: BinaryImage, coeffs: list[float], row: int, col: int) -> bool:
+    px, py = _transform_point(coeffs, col + 0.5, row + 0.5)
+    ix = int(px)
+    iy = int(py)
+    return 0 <= iy < len(matrix) and 0 <= ix < len(matrix[0]) and bool(matrix[iy][ix])
+
+
+def _timing_errors(matrix: BinaryImage, coeffs: list[float], size: int) -> float:
+    """
+    The share of the modules of the two timing patterns that do not alternate between dark and
+    light when the code is sampled with `coeffs` as a code with `size` modules per side.
+    """
+    span = range(8, size - 8)
+    errors = 0
+    for index in span:
+        dark = index % 2 == 0
+        errors += _sample_module(matrix, coeffs, 6, index) != dark
+        errors += _sample_module(matrix, coeffs, index, 6) != dark
+    return errors / (2 * len(span))
+
+
+def _choose_version(
+    matrix: BinaryImage,
+    top_left: FinderPattern,
+    top_right: FinderPattern,
+    bottom_left: FinderPattern,
+) -> int:
+    """
+    The version estimated from the distances between the finder patterns depends on their module
+    size, which binary runs measure a few percent off on blurred images. The timing patterns
+    decide between that estimate and the versions next to it.
+    """
+    estimate = _estimate_version(top_left, top_right, bottom_left)
+
+    def timing_errors(version: int) -> float:
+        size = version_size(version)
+        coeffs = _finder_transform(top_left, top_right, bottom_left, size)
+        return _timing_errors(matrix, coeffs, size)
+
+    neighbors = [version for version in (estimate - 1, estimate + 1) if 1 <= version <= 40]
+    return min([estimate, *neighbors], key=timing_errors)
+
+
 def _sample_grid(
     matrix: BinaryImage,
     top_left: FinderPattern,
@@ -441,11 +628,7 @@ def _sample_grid(
         + top_right.estimated_module_size
         + bottom_left.estimated_module_size
     ) / 3.0
-    br_x = top_right.x + bottom_left.x - top_left.x
-    br_y = top_right.y + bottom_left.y - top_left.y
-    initial_src = src + [(br_x, br_y)]
-    initial_dst = dst + [(size - 3.5, size - 3.5)]
-    coeffs = _perspective_transform(initial_dst, initial_src)
+    coeffs = _finder_transform(top_left, top_right, bottom_left, size)
     if version >= 2:
         positions = ALIGNMENT_POSITIONS[version]
         if len(positions) >= 2:
@@ -458,33 +641,24 @@ def _sample_grid(
                 new_src = src + [(br_x, br_y)]
                 new_dst = dst + [(ax_expected, ay_expected)]
                 coeffs = _perspective_transform(new_dst, new_src)
-    height = len(matrix)
-    width = len(matrix[0]) if height else 0
-    grid: list[list[bool]] = []
-    for row in range(size):
-        grid_row: list[bool] = []
-        for col in range(size):
-            px, py = _transform_point(coeffs, col + 0.5, row + 0.5)
-            ix = int(px)
-            iy = int(py)
-            if 0 <= ix < width and 0 <= iy < height:
-                grid_row.append(bool(matrix[iy][ix]))
-            else:
-                grid_row.append(False)
-        grid.append(grid_row)
+    grid = [
+        [_sample_module(matrix, coeffs, row, col) for col in range(size)] for row in range(size)
+    ]
     return QRGrid(grid, version, size)
 
 
 def locate_qr_codes(image: Image) -> list[QRGrid]:
-    matrix = _binarize(image)
+    gray = image.convert('L')
+    matrix = _binarize(gray)
     finders = _find_finder_patterns(matrix)
     if len(finders) < 3:
         return []
+    finders = [_refine(matrix, gray, finder) for finder in finders]
     results: list[QRGrid] = []
     triplets = _select_triplets(finders)
     for triplet in triplets:
         top_left, top_right, bottom_left = _order_finders(triplet)
-        version = _estimate_version(top_left, top_right, bottom_left)
+        version = _choose_version(matrix, top_left, top_right, bottom_left)
         try:
             grid = _sample_grid(
                 matrix, top_left, top_right, bottom_left, version)

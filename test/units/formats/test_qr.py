@@ -736,6 +736,35 @@ class TestQRLibrary(unittest.TestCase):
                     big = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
                     self.assertEqual(qrlib.load(big), [payload])
 
+    def test_a_code_with_one_light_pixel_at_the_centre_of_a_finder_drawn_with_3_pixel_modules_still_decodes(self):
+        from PIL import Image
+        base = _png(_NUMERIC_V1_M).convert('L')
+        for column, row in ((4, 4), (18, 4), (4, 18)):
+            with self.subTest(column=column, row=row):
+                big = base.resize((base.width * 3, base.height * 3), Image.Resampling.NEAREST)
+                big.putpixel((column * 3 + 1, row * 3 + 1), 255)
+                self.assertEqual(qrlib.load(big), [b'01234567890123'])
+
+    def test_a_code_with_a_hole_of_up_to_a_third_of_a_module_at_the_centre_of_a_finder_still_decodes(self):
+        from PIL import Image
+        base = _png(_NUMERIC_V1_M).convert('L')
+        for scale, side in ((4, 1), (6, 2), (9, 3), (10, 3)):
+            for column, row in ((4, 4), (18, 4), (4, 18)):
+                with self.subTest(scale=scale, side=side, column=column, row=row):
+                    big = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+                    left = column * scale + (scale - side) // 2
+                    top = row * scale + (scale - side) // 2
+                    big.paste(255, (left, top, left + side, top + side))
+                    self.assertEqual(qrlib.load(big), [b'01234567890123'])
+
+    def test_codes_enlarged_two_and_a_half_times_with_bilinear_interpolation_decode_to_their_payloads(self):
+        from PIL import Image
+        for code, payload in ((_ALPHANUM_V1_L, b'HELLO WORLD'), (_DAMAGED_NUMERIC_V1_M, b'01234567890123')):
+            with self.subTest(payload=payload):
+                base = _png(code).convert('L')
+                big = base.resize((base.width * 5 // 2, base.height * 5 // 2), Image.Resampling.BILINEAR)
+                self.assertEqual(qrlib.load(big), [payload])
+
     def test_enlarged_image_decodes_to_the_same_payload_in_few_traced_bytes_per_pixel(self):
         from PIL import Image
         base = _png(_BYTE_V7_M).convert('L')
