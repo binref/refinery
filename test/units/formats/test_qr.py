@@ -55,6 +55,19 @@ def _png(b64: str):
     return Image.open(io.BytesIO(base64.b64decode(b64)))
 
 
+def _invert_modules(b64: str, left: int, top: int, right: int, bottom: int):
+    from PIL import ImageOps
+    image = _png(b64).convert('L')
+    quiet_zone = 1
+    box = (left + quiet_zone, top + quiet_zone, right + quiet_zone, bottom + quiet_zone)
+    image.paste(ImageOps.invert(image.crop(box)), box)
+    return image
+
+
+def _damage_codewords_of_a_version_1_code(b64: str, count: int):
+    return _invert_modules(b64, 21 - 2 * count, 9, 21, 13)
+
+
 def _rs_encode(data: list[int], nsym: int) -> list[int]:
     from refinery.lib.qr.correct import gf_mul, gf_pow
     gen = [1]
@@ -778,6 +791,26 @@ class TestQRLibrary(unittest.TestCase):
             tracemalloc.stop()
         self.assertEqual(payloads, [b'A' * 120])
         self.assertLess(peak / (big.width * big.height), 8)
+
+    def test_a_code_with_more_damaged_codewords_than_its_error_correction_codewords_can_repair_is_refused(self):
+        for level, code, count in (('L', _ALPHANUM_V1_L, 4), ('M', _NUMERIC_V1_M, 6)):
+            with self.subTest(level=level, count=count):
+                self.assertEqual(qrlib.load(_damage_codewords_of_a_version_1_code(code, count)), [])
+
+    def test_version_1_codes_are_refused_with_one_damaged_codeword_more_than_the_specification_lets_them_correct(self):
+        for level, code, count in (('L', _ALPHANUM_V1_L, 3), ('M', _NUMERIC_V1_M, 5)):
+            with self.subTest(level=level, count=count):
+                self.assertEqual(qrlib.load(_damage_codewords_of_a_version_1_code(code, count)), [])
+
+    def test_version_1_codes_are_corrected_up_to_the_number_of_damaged_codewords_the_specification_allows(self):
+        codes = [
+            (_ALPHANUM_V1_L, 2, b'HELLO WORLD'),
+            (_NUMERIC_V1_M, 4, b'01234567890123'),
+            (_BYTE_V1_Q, 6, b'binary\x00\xff'),
+        ]
+        for code, count, payload in codes:
+            with self.subTest(payload=payload, count=count):
+                self.assertEqual(qrlib.load(_damage_codewords_of_a_version_1_code(code, count)), [payload])
 
     def test_alphanumeric_out_of_range_is_safe(self):
         from refinery.lib.qr.tables import ECLevel

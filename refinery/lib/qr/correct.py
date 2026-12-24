@@ -103,19 +103,26 @@ def rs_find_errors(error_locator: list[int], n: int) -> list[int]:
 def rs_correct(
     data: bytes | bytearray | memoryview,
     nsym: int,
+    capacity: int | None = None,
 ) -> bytearray:
     """
     Perform Reed-Solomon error correction on the given data block.
     The last `nsym` bytes of `data` are the EC codewords.
     Returns the corrected data (without EC codewords) as a bytearray.
+    A block that needs more than `capacity` corrected bytes is refused; by default, this is half
+    of `nsym`, which is as many as the EC codewords can correct.
     """
     output = bytearray(data)
     if nsym <= 0:
         return output
+    if capacity is None:
+        capacity = nsym // 2
     syndromes = rs_calc_syndromes(output, nsym)
     if max(syndromes) == 0:
         return bytearray(output[:len(output) - nsym])
     error_locator = rs_find_error_locator(syndromes, nsym)
+    if len(error_locator) - 1 > capacity:
+        raise ValueError(F'more than {capacity} errors to correct')
     reversed_locator = error_locator[::-1]
     positions = rs_find_errors(reversed_locator, len(output))
     error_evaluator = gf_poly_mul(syndromes, reversed_locator)[:nsym]

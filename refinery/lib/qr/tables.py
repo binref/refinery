@@ -19,6 +19,16 @@ class ECBlockInfo(NamedTuple):
     group1_data_cw: int
     group2_blocks: int
     group2_data_cw: int
+    misdecode_protection: int = 0
+
+    @property
+    def correctable_errors(self) -> int:
+        """
+        The number of wrong codewords per block that error correction may repair. The specification
+        reserves `misdecode_protection` of the error correction codewords of the smallest codes for
+        detecting a correction that went wrong, so these do not count toward this capacity.
+        """
+        return (self.ec_per_block - self.misdecode_protection) // 2
 
 
 def version_size(version: int) -> int:
@@ -69,15 +79,15 @@ ALIGNMENT_POSITIONS: dict[int, list[int]] = {
 }
 
 EC_PARAMETERS: dict[tuple[int, ECLevel], ECBlockInfo] = {
-    ( 1, ECLevel.L): ECBlockInfo(  26,  7,  1,  19,  0,   0), # noqa
-    ( 1, ECLevel.M): ECBlockInfo(  26, 10,  1,  16,  0,   0), # noqa
-    ( 1, ECLevel.Q): ECBlockInfo(  26, 13,  1,  13,  0,   0), # noqa
-    ( 1, ECLevel.H): ECBlockInfo(  26, 17,  1,   9,  0,   0), # noqa
-    ( 2, ECLevel.L): ECBlockInfo(  44, 10,  1,  34,  0,   0), # noqa
+    ( 1, ECLevel.L): ECBlockInfo(  26,  7,  1,  19,  0,   0, 3), # noqa
+    ( 1, ECLevel.M): ECBlockInfo(  26, 10,  1,  16,  0,   0, 2), # noqa
+    ( 1, ECLevel.Q): ECBlockInfo(  26, 13,  1,  13,  0,   0, 1), # noqa
+    ( 1, ECLevel.H): ECBlockInfo(  26, 17,  1,   9,  0,   0, 1), # noqa
+    ( 2, ECLevel.L): ECBlockInfo(  44, 10,  1,  34,  0,   0, 2), # noqa
     ( 2, ECLevel.M): ECBlockInfo(  44, 16,  1,  28,  0,   0), # noqa
     ( 2, ECLevel.Q): ECBlockInfo(  44, 22,  1,  22,  0,   0), # noqa
     ( 2, ECLevel.H): ECBlockInfo(  44, 28,  1,  16,  0,   0), # noqa
-    ( 3, ECLevel.L): ECBlockInfo(  70, 15,  1,  55,  0,   0), # noqa
+    ( 3, ECLevel.L): ECBlockInfo(  70, 15,  1,  55,  0,   0, 1), # noqa
     ( 3, ECLevel.M): ECBlockInfo(  70, 26,  1,  44,  0,   0), # noqa
     ( 3, ECLevel.Q): ECBlockInfo(  70, 18,  2,  17,  0,   0), # noqa
     ( 3, ECLevel.H): ECBlockInfo(  70, 22,  2,  13,  0,   0), # noqa

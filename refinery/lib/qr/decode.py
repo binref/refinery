@@ -228,16 +228,8 @@ def _error_correct_blocks(
 ) -> bytearray:
     params = EC_PARAMETERS[(version, ec_level)]
     corrected = bytearray()
-    for i, block in enumerate(blocks):
-        try:
-            corrected_block = rs_correct(block, params.ec_per_block)
-        except ValueError:
-            data_cw = (
-                params.group1_data_cw if i < params.group1_blocks
-                else params.group2_data_cw
-            )
-            corrected_block = bytearray(block[:data_cw])
-        corrected.extend(corrected_block)
+    for block in blocks:
+        corrected.extend(rs_correct(block, params.ec_per_block, params.correctable_errors))
     return corrected
 
 
