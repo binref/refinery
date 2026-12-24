@@ -58,6 +58,16 @@ class xt7z(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
             except SzChecksumMismatch as mismatch:
                 raise RefineryPartialResult(str(mismatch), mismatch.data) from mismatch
 
+        def first_decodable_encrypted_file(extractors: list):
+            for k, (info, read) in enumerate(extractors):
+                if not info.encrypted:
+                    continue
+                try:
+                    return k, read()
+                except SzUnsupportedMethod:
+                    continue
+            return None
+
         if pwd:
             pwd = pwd.decode(self.codec)
             try:
@@ -81,7 +91,7 @@ class xt7z(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
                     extractors = prepare(trial, pwd)
                     if pwd is None:
                         unlocked = trial, extractors
-                    probed = next(((k, read()) for k, (info, read) in enumerate(extractors) if info.encrypted), None)
+                    probed = first_decodable_encrypted_file(extractors)
                     problem = False
                 except SzUnsupportedMethod as E:
                     raise ValueError(str(E))

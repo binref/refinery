@@ -1,6 +1,7 @@
 import base64
 import codecs
 import hashlib
+import lzma
 import struct
 import zlib
 
@@ -29,6 +30,7 @@ from refinery.lib.un7z.coders import (
     CODEC_COPY,
     CODEC_DELTA,
     CODEC_IA64,
+    CODEC_LZMA2,
     CODEC_PPC,
     CODEC_RISCV,
     CODEC_SPARC,
@@ -51,6 +53,42 @@ def _aes_decrypt(properties: bytes, password: str = 'boom') -> bytes:
     coder = Coder(codec_id=CODEC_AES256SHA256, num_in_streams=1, num_out_streams=1, properties=properties)
     folder = Folder(coders=[coder], bind_pairs=[], packed_indices=[0], unpack_sizes=[len(_SIMPLE_ARCHIVE_AES_STREAM)])
     return bytes(decompress_folder(folder, [memoryview(_SIMPLE_ARCHIVE_AES_STREAM)], password))
+
+
+def _with_plain_header(archive: bytes, files_end: int, header: bytes | bytearray) -> bytearray:
+    data = bytearray(archive[:files_end]) + header
+    struct.pack_into('<QQI', data, 12, files_end - SIGNATURE_HEADER_SIZE, len(header), zlib.crc32(header))
+    struct.pack_into('<I', data, 8, zlib.crc32(data[12:32]))
+    return data
+
+
+_PLAIN_AND_ENCRYPTED_ARCHIVE = base64.b64decode(
+    'N3q8ryccAARWqzZTqwAAAAAAAAAhAAAAAAAAANO/gPoBAA9wbGFpbiB0ZXh0IGZpbGUKAFcRh66hrtSzOyJfww7B2B5D7oVoN3bK'
+    'g+oQzf9c9L8NAACBMweuMZmWtaOA8hqWYzvagmlFYokPXL1GKkuPUlxfxxQxGQAonYQSd4+jiGPsq/uBhmpmil4dVHEhK8s+CPfu'
+    'btAb93DFeGTTIOLysk61LtriiCj2PPbTuKOUsQf7IkD4vPAXDLOYkox/gJJi+xnEdposNeoXBjQBCXcABwsBAAEjAwEBBV0AEAAA'
+    'DICOCgH2z3lvAAA='
+)
+_PLAIN_AND_ENCRYPTED_FILES_END = 84
+_PLAIN_AND_ENCRYPTED_HEADER = lzma.decompress(
+    bytes.fromhex('5D00100000') + (142).to_bytes(8, 'little') + _PLAIN_AND_ENCRYPTED_ARCHIVE[84:203],
+    format=lzma.FORMAT_ALONE,
+)
+
+
+def _plain_and_encrypted_archive_with_aes_cycle_power(power: int) -> bytearray:
+    header = bytearray(_PLAIN_AND_ENCRYPTED_HEADER)
+    first_aes_property = header.index(CODEC_AES256SHA256) + len(CODEC_AES256SHA256) + 1
+    header[first_aes_property] = header[first_aes_property] & 0xC0 | power
+    return _with_plain_header(_PLAIN_AND_ENCRYPTED_ARCHIVE, _PLAIN_AND_ENCRYPTED_FILES_END, header)
+
+
+def _plain_and_encrypted_archive_with_zstandard_behind_aes() -> bytearray:
+    header = bytearray(_PLAIN_AND_ENCRYPTED_HEADER)
+    lzma2_coder_with_properties = bytes([0x20 | len(CODEC_LZMA2)]) + CODEC_LZMA2
+    zstandard_coder_with_properties = bytes([0x24]) + bytes.fromhex('04F71101')
+    lzma2 = header.index(lzma2_coder_with_properties, header.index(CODEC_AES256SHA256))
+    header[lzma2:lzma2 + len(lzma2_coder_with_properties)] = zstandard_coder_with_properties
+    return _with_plain_header(_PLAIN_AND_ENCRYPTED_ARCHIVE, _PLAIN_AND_ENCRYPTED_FILES_END, header)
 
 
 class Test7zipFileExtractor(TestUnitBase):
@@ -466,6 +504,20 @@ class Test7zipFileExtractor(TestUnitBase):
         self.assertEqual(files, {'a.txt': B'plain text file\n'})
         self.assertEqual(len(log), 1)
         self.assertIn('b.txt', log[0])
+
+    def test_an_encrypted_folder_with_more_key_rounds_than_7zip_supports_fails_alone(self):
+        data = _plain_and_encrypted_archive_with_aes_cycle_power(25)
+        with self.load_logged() as (unit, log):
+            files = {chunk['path']: bytes(chunk) for chunk in data | unit | [...]}
+        self.assertEqual(files, {'a.txt': B'plain text file\n'})
+        self.assertEqual(log, ['extraction failure for b.txt: AES-256-SHA-256 key derivation with 2^25 rounds is not supported.'])
+
+    def test_an_encrypted_folder_with_an_unsupported_codec_fails_alone(self):
+        data = _plain_and_encrypted_archive_with_zstandard_behind_aes()
+        with self.load_logged() as (unit, log):
+            files = {chunk['path']: bytes(chunk) for chunk in data | unit | [...]}
+        self.assertEqual(files, {'a.txt': B'plain text file\n'})
+        self.assertEqual(log, ['extraction failure for b.txt: Unsupported codec: 04f71101'])
 
     def test_a_folder_that_the_password_probe_decompresses_is_not_decompressed_again(self):
         data = self.download_sample('ce970ff0f1d20ad7471f224dafd7a7beef82713ea67a0278d94e8a38a92132fe', key='OKFR20ALOEN23UPS')
