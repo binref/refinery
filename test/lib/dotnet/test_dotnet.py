@@ -484,6 +484,33 @@ class TestDotNetParser(TestBase):
         with self.assertRaises(ParserException):
             BinaryFormatterParser(stream)
 
+    def test_binary_array_of_rank_zero_is_refused(self):
+        stream = INT_ARRAY_OF_TWO_BY_THREE.replace(
+            bytes.fromhex('02 02000000 02000000 03000000 00 08 01000000 02000000 03000000 04000000 05000000 06000000'),
+            bytes.fromhex('02 00000000 00 08 01000000'),
+        )
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream)
+
+    def test_rectangular_array_of_rank_32_holds_its_value_nested_32_deep(self):
+        stream = INT_ARRAY_OF_TWO_BY_THREE.replace(
+            bytes.fromhex('02 02000000 02000000 03000000 00 08 01000000 02000000 03000000 04000000 05000000 06000000'),
+            bytes.fromhex('02 20000000') + bytes.fromhex('01000000') * 32 + bytes.fromhex('00 08 07000000'),
+        )
+        expected = 7
+        for _ in range(32):
+            expected = [expected]
+        _, array = BinaryFormatterParser(stream)
+        self.assertEqual(array, expected)
+
+    def test_rectangular_array_of_rank_33_is_refused(self):
+        stream = INT_ARRAY_OF_TWO_BY_THREE.replace(
+            bytes.fromhex('02 02000000 02000000 03000000 00 08 01000000 02000000 03000000 04000000 05000000 06000000'),
+            bytes.fromhex('02 21000000') + bytes.fromhex('01000000') * 33 + bytes.fromhex('00 08 07000000'),
+        )
+        with self.assertRaises(ParserException):
+            BinaryFormatterParser(stream)
+
     def test_rectangular_array_whose_lengths_multiply_beyond_what_net_can_allocate_is_refused(self):
         stream = INT_ARRAY_OF_TWO_BY_THREE.replace(
             bytes.fromhex('02000000 03000000 00 08'),

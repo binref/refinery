@@ -39,6 +39,11 @@ ReferenceSize = 8
 The memory size of an array element that is not a primitive value, i.e. that of a reference.
 """
 
+MaximumRank = 32
+"""
+The largest number of dimensions that the .NET Framework allows for a rectangular array.
+"""
+
 NullRunBudget = 2 ** 24
 """
 The number of nulls that the null run records in one stream may expand to in total. A null run
@@ -476,18 +481,23 @@ class BinaryArray(ArrayRecord):
     def _parse(self, reader: DotNetRsrcReader):
         self.ObjectId = reader.u32()
         self.BinaryArrayTypeEnum = kind = BinaryArrayType(reader.u8())
-        self.Rank = reader.read_dn_count('array rank')
-        self.Lengths = [reader.read_dn_count('array length') for _ in range(self.Rank)]
+        self.Rank = rank = reader.read_dn_count('array rank')
+        rectangular = kind.name.startswith('Rectangular')
+        if rank == 0:
+            reader._dn_raise('Invalid array rank 0.')
+        if rectangular and rank > MaximumRank:
+            reader._dn_raise(F'Invalid rank {rank} of a rectangular array; .NET allows at most {MaximumRank}.')
+        self.Lengths = [reader.read_dn_count('array length') for _ in range(rank)]
         self.LowerBounds = []
 
         if kind.name.endswith('Offset'):
-            for _ in range(self.Rank):
+            for _ in range(rank):
                 self.LowerBounds.append(reader.i32())
 
         self.TypeEnum = tc = BinaryTypeCode(reader.u8())
         self.AdditionalTypeInfo = info = self._binary_type(reader, tc)
 
-        if kind.name.startswith('Rectangular'):
+        if rectangular:
             lengths = self.Lengths
         else:
             lengths = self.Lengths[:1]
