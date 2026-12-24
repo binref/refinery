@@ -657,7 +657,7 @@ def _read_name(reader: StructReader) -> str:
     name = bytearray()
     while (character := reader.read_exactly(2)) != B'\0\0':
         name.extend(character)
-    return name.decode('utf-16-le')
+    return name.decode('utf-16-le', 'replace')
 
 
 def _read_names(reader: StructReader, count: int) -> Iterator[str]:

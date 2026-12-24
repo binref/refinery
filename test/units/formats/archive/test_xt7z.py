@@ -1001,6 +1001,17 @@ class TestUn7zDirect(TestUnitBase):
         with self.assertRaises(SzCorruptArchive):
             second.decompress()
 
+    def test_a_file_name_with_a_lone_surrogate_is_extracted_with_a_replacement_character_in_its_path(self):
+        data = bytearray(base64.b64decode(self.PLAIN_HEADER))
+        name = data.index('testfile.txt'.encode('utf-16le'), self.HEADER_OFFSET)
+        data[name:name + 2] = (0xD800).to_bytes(2, 'little')
+        files = {str(chunk['path']): bytes(chunk) for chunk in self._fix_crcs(data) | self.load() | [...]}
+        replacement_character = chr(0xFFFD)
+        self.assertEqual(files, {
+            F'{replacement_character}estfile.txt': self.TESTFILE_CONTENT.encode(),
+            'testfile2.txt': B'Second file for testing purposes.',
+        })
+
     def test_xt7z_raises_when_the_only_archive_in_the_input_is_corrupt(self):
         data = bytearray(base64.b64decode(self.PLAIN_HEADER))
         data[28] ^= 0xFF
