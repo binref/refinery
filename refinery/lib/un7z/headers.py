@@ -548,6 +548,8 @@ def _parse_folder(reader: StructReader) -> Folder:
         ))
         total_in += num_in
         total_out += num_out
+    if total_out == 0:
+        raise SzCorruptArchive('A folder has no output stream.')
     bind_pairs: list[BindPair] = []
     for _ in range(total_out - 1):
         bind_pairs.append(BindPair(

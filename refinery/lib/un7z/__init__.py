@@ -202,7 +202,12 @@ class SzArchive:
             raise SzCorruptArchive('Encoded header has no pack info or folders.')
         packed_streams = enc_header.packed_streams(self._view)[0]
         folder = enc_header.folders[0]
-        header_data = decompress_folder(folder, packed_streams, self._password)
+        try:
+            header_data = decompress_folder(folder, packed_streams, self._password)
+        except SzException:
+            raise
+        except Exception as error:
+            raise SzCorruptArchive(F'The encoded header cannot be decoded: {error}') from error
         if (stored := folder.crc) is not None and (computed := zlib.crc32(header_data)) != stored:
             self.warnings.append(
                 F'The checksum of the decoded header is {computed:#010x}, but the archive stores'

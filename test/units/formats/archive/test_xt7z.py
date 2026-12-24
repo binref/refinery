@@ -11,6 +11,7 @@ import pytest
 from unittest import mock
 
 from ... import TestUnitBase
+from .... import todo
 
 
 from refinery.lib.un7z import (
@@ -1004,6 +1005,51 @@ class TestUn7zDirect(TestUnitBase):
             tracemalloc.stop()
         self.assertEqual([f.name for f in ar.files], ['testfile.txt', 'testfile2.txt'])
         self.assertLess(peak, len(data))
+
+    def test_a_folder_without_an_output_stream_is_a_corrupt_archive(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        first_folder = slice(13, 16)
+        first_folder_unpack_size = slice(20, 21)
+        without_coders = bytes([0])
+        with_a_copy_coder_of_no_output_stream_and_its_two_packed_streams = bytes.fromhex('01110001000001')
+        for name, folder in (
+            ('no coders', without_coders),
+            ('no output stream', with_a_copy_coder_of_no_output_stream_and_its_two_packed_streams),
+        ):
+            new_header = (
+                old_header[:first_folder.start] + folder
+                + old_header[first_folder.stop:first_folder_unpack_size.start] + old_header[first_folder_unpack_size.stop:]
+            )
+            with self.subTest(name):
+                with self.assertRaises(Exception) as raised:
+                    SzArchive(self._rebuild_header(new_header))
+                self.assertIsInstance(raised.exception, SzCorruptArchive)
+
+    def test_an_encoded_header_that_its_decoder_rejects_is_a_corrupt_archive(self):
+        data = bytearray(base64.b64decode(self.COPY_ARCHIVE))
+        first_byte_of_the_packed_header = SIGNATURE_HEADER_SIZE + 85
+        data[first_byte_of_the_packed_header] ^= 0xFF
+        with self.assertRaises(Exception) as raised:
+            SzArchive(data)
+        self.assertIsInstance(raised.exception, SzCorruptArchive)
+
+    @todo
+    def test_an_encoded_header_whose_packed_stream_is_itself_is_a_corrupt_archive(self):
+        archive = base64.b64decode(self.COPY_ARCHIVE)
+        encoded_header_offset = 216
+        old = archive[encoded_header_offset:]
+        pack_position_184 = bytes.fromhex('80B8')
+        size_25 = bytes([25])
+        copy_coder = bytes.fromhex('0100')
+        new = (
+            old[:2] + pack_position_184 + old[3:5] + size_25 + old[6:12]
+            + copy_coder + old[22:23] + size_25 + old[25:]
+        )
+        data = bytearray(archive[:encoded_header_offset]) + new
+        struct.pack_into('<Q', data, 20, len(new))
+        with self.assertRaises(Exception) as raised:
+            SzArchive(self._fix_crcs(data))
+        self.assertIsInstance(raised.exception, SzCorruptArchive)
 
     def test_a_pack_stream_count_above_the_sizes_the_header_stores_is_corrupt(self):
         old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
