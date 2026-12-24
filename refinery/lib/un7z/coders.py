@@ -11,7 +11,7 @@ import hashlib
 import lzma
 import zlib
 
-from functools import partial
+from functools import lru_cache, partial
 from typing import TYPE_CHECKING
 
 from refinery.lib.decompression import parse_lzma_properties
@@ -430,7 +430,12 @@ _AES_CYCLES_POWER_MAX = 24
 _AES_CYCLES_POWER_NO_HASHING = 0x3F
 
 
+@lru_cache(maxsize=64)
 def _derive_aes256sha256_key(cycles_power: int, salt: bytes, password: bytes) -> bytes:
+    """
+    The AES key for the given password, salt, and number of rounds. 7-Zip stores no salt by
+    default, so archives that share a password share the key, and each key is derived only once.
+    """
     key_material = salt + password
     if cycles_power == _AES_CYCLES_POWER_NO_HASHING:
         return key_material[:32].ljust(32, b'\0')
