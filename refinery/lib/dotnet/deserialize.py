@@ -50,6 +50,20 @@ The number of nulls that the null run records in one stream may expand to in tot
 record of a few bytes can stand for billions of nulls; arrays are cut once the budget is spent.
 """
 
+OutputBudget = 2 ** 24
+"""
+The number of values that the parsed data may hold when every reference shows the object that it
+refers to. A few bytes can refer to one object many times over; past this budget, an object shows
+as a reference after its first appearance.
+"""
+
+NestingLimit = 100
+"""
+The number of containers that one entry of the parsed data may nest. An object nested deeper shows
+as a reference and becomes an entry of its own, so that converting the data to JSON cannot exceed
+the recursion limit.
+"""
+
 
 def _ignore_warning(_: str):
     pass
@@ -62,7 +76,7 @@ class Context:
     log_warn: Callable[[str], Any]
     null_run_budget: int = NullRunBudget
     unfinished: set[int] = field(default_factory=set)
-    object_arrays: list[ArrayRecord] = field(default_factory=list)
+    completed: list[Record] = field(default_factory=list)
     subscriptions: list[tuple[int, Assignment]] = field(default_factory=list)
     libraries: list[BinaryLibrary] = field(default_factory=list)
     class_layouts: dict[int, ClassWithTypes] = field(default_factory=dict)
@@ -216,6 +230,7 @@ class Record(DotNetStruct):
 
         if object_id is not None:
             context.object_catalogue[object_id] = self
+            context.completed.append(self)
             for assign in context.unresolved_references.pop(object_id, ()):
                 self._refcount += 1
                 assign(self.unpack())
@@ -454,7 +469,6 @@ class ArrayRecord(Record):
             elements, references = self._read_element_records(reader, count)
             self.Value = values = _nested(elements, lengths)
             self._resolve_references(values, references, lengths)
-            self._context.object_arrays.append(self)
         elif primitive == PrimitiveTypeCode.Byte:
             self.Value = _nested(reader.read(count), lengths)
         else:
@@ -617,10 +631,10 @@ class Overflow(DotNetStruct):
         self.Data = eof.rest
 
 
-class CyclicReference(NamedTuple):
+class Reference(NamedTuple):
     """
-    Stands in for a reference to an object that encloses the reference, so that the parsed data
-    contains no cycles.
+    Stands in for an object that is shown elsewhere: one that encloses the reference, one that was
+    shown before, or one that is nested too deep and becomes an entry of its own.
     """
     IdRef: int
 
@@ -629,9 +643,38 @@ def _is_container(kind: type) -> bool:
     return issubclass(kind, (list, dict, DotNetStruct))
 
 
-def _contained(node: list | dict | DotNetStruct) -> Iterator[tuple[list | dict, Any, Any]]:
+def _is_text(kind: type) -> bool:
+    return issubclass(kind, (str, bytes, bytearray, memoryview))
+
+
+def _is_container_or_text(kind: type) -> bool:
+    return _is_container(kind) or _is_text(kind)
+
+
+def _is_referable(value) -> bool:
+    """
+    Decides whether a value is a distinct object of the record that it belongs to. Strings of one
+    character or none can be one object for several records.
+    """
+    kind = type(value)
+    return _is_container(kind) or _is_text(kind) and len(value) > 1
+
+
+def _member_count(node: list | dict | DotNetStruct) -> int:
+    if isinstance(node, (list, dict)):
+        return len(node)
+    return sum(1 for key in vars(node) if not key.startswith('_'))
+
+
+def _members(
+    node: list | dict | DotNetStruct,
+    select: Callable[[type], bool],
+) -> Iterator[tuple[list | dict, Any, Any]]:
+    """
+    Yields the place and the value of every member of the node whose type is selected.
+    """
     if isinstance(node, list):
-        if kinds := {kind for kind in set(map(type, node)) if _is_container(kind)}:
+        if kinds := {kind for kind in set(map(type, node)) if select(kind)}:
             for index in compress(count(), map(kinds.__contains__, map(type, node))):
                 yield node, index, node[index]
         return
@@ -642,34 +685,126 @@ def _contained(node: list | dict | DotNetStruct) -> Iterator[tuple[list | dict, 
         slots = vars(node)
         fields = ((key, value) for key, value in slots.items() if not key.startswith('_'))
     for key, value in fields:
-        if _is_container(type(value)):
+        if select(type(value)):
             yield slots, key, value
 
 
-def _cut_cycles(roots: list, owners: dict[int, int]):
+def _cut_cycles(roots: list, owners: dict[int, Record]) -> list:
+    """
+    Replaces every reference to an enclosing object by a `refinery.lib.dotnet.deserialize.Reference`.
+    The return value lists every container that the roots hold, each after all containers in it.
+    """
     path: set[int] = set()
     done: set[int] = set()
+    order = []
     for root in roots:
         if not _is_container(type(root)) or id(root) in done:
             continue
         path.add(id(root))
-        stack = [(root, _contained(root))]
+        stack = [(root, _members(root, _is_container))]
         while stack:
             node, children = stack[-1]
             for container, key, child in children:
                 if id(child) in done:
                     continue
                 if id(child) in path:
-                    target = owners[id(child)] if isinstance(child, list) else child.ObjectId
-                    container[key] = CyclicReference(target)
+                    container[key] = Reference(owners[id(child)]._object_id)
                     continue
                 path.add(id(child))
-                stack.append((child, _contained(child)))
+                stack.append((child, _members(child, _is_container)))
                 break
             else:
                 stack.pop()
                 path.discard(id(node))
                 done.add(id(node))
+                order.append(node)
+    return order
+
+
+def _expanded_size(entries: list, order: list) -> int:
+    """
+    Counts the values that the entries hold when every reference shows its object in full, where a
+    string counts as many values as it has characters. The count stops past the output budget. The
+    order lists every container in the entries, each after all containers in it.
+    """
+    limit = OutputBudget + 1
+    sizes: dict[int, int] = {}
+    for node in order:
+        size = 1 + _member_count(node)
+        for _, _, value in _members(node, _is_container_or_text):
+            size += (sizes[id(value)] if _is_container(type(value)) else len(value)) - 1
+        sizes[id(node)] = min(size, limit)
+    total = 0
+    for entry in entries:
+        kind = type(entry)
+        if _is_container(kind):
+            total += sizes[id(entry)]
+        elif _is_text(kind):
+            total += len(entry)
+        else:
+            total += 1
+        if total >= limit:
+            return limit
+    return total
+
+
+def _bound_output(
+    entries: list,
+    order: list,
+    owners: dict[int, Record],
+    keep_meta: bool,
+    log_warn: Callable[[str], Any],
+):
+    """
+    Bounds the size and the nesting depth of the entries. Past the output budget, an object shows
+    as a reference after its first appearance. An object nested deeper than the nesting limit shows
+    as a reference, and its record becomes an entry of its own.
+    """
+    share = _expanded_size(entries, order) > OutputBudget
+    select = _is_container_or_text if share else _is_container
+    listed = {id(entry) for entry in entries}
+    shown: set[int] = set()
+    walked: set[int] = set()
+    repeats = 0
+    nested = 0
+    for entry in entries:
+        if not _is_container(type(entry)) or share and id(entry) in walked:
+            continue
+        walked.add(id(entry))
+        shown.add(id(entry))
+        stack = [(entry, _members(entry, select), 0)]
+        while stack:
+            node, children, depth = stack[-1]
+            for container, key, child in children:
+                if (owner := owners.get(id(child))) is not None:
+                    if owner is not node:
+                        if share and id(child) in shown:
+                            container[key] = Reference(owner._object_id)
+                            repeats += 1
+                            continue
+                        if depth >= NestingLimit and _is_container(type(child)):
+                            container[key] = Reference(owner._object_id)
+                            nested += 1
+                            separate = owner if keep_meta else child
+                            if id(separate) not in listed:
+                                listed.add(id(separate))
+                                entries.append(separate)
+                            continue
+                    shown.add(id(child))
+                if not _is_container(type(child)) or share and id(child) in walked:
+                    continue
+                walked.add(id(child))
+                stack.append((child, _members(child, select), depth + 1))
+                break
+            else:
+                stack.pop()
+    if repeats:
+        log_warn(
+            F'Showing every reference in full would take more than {OutputBudget} values; '
+            F'an object shows as a reference after its first appearance.'
+        )
+    if nested:
+        log_warn(F'Objects nested more than {NestingLimit} levels deep show as a reference and as an entry of their own.')
 
 
 class BinaryFormatterParser(list):
@@ -720,7 +855,11 @@ class BinaryFormatterParser(list):
                 record = record.unpack()
             self.append(record)
 
-        _cut_cycles(self, {id(array.Value): array._object_id for array in context.object_arrays})
+        owners = {
+            id(value): record for record in context.completed if _is_referable(value := record.unpack())
+        }
+        order = _cut_cycles(self, owners)
+        _bound_output(self, order, owners, keep_meta, log_warn)
 
 
 RecordsByTypeCode: dict[int, type[Record]] = {

@@ -1,7 +1,9 @@
 import json
 import base64
+import lzma
 import zlib
 
+from ..... import backlog
 from .... import TestUnitBase
 
 
@@ -175,6 +177,56 @@ LINK_HOLDING_A_LINK = bytes.fromhex(
     '7401040C53616D706C65732E4C696E6B02000000020000000603000000056F7574657201FCFF'
     'FFFF01000000060500000005696E6E65720A0B'
 )
+
+ARRAYS_EACH_HOLDING_THE_NEXT_TWICE = bytes.fromhex(
+    '0001000000FFFFFFFF0100000000000000100100000002000000090200000009020000001002'
+    '0000000200000009030000000903000000100300000002000000090400000009040000001004'
+    '0000000200000009050000000905000000100500000002000000090600000009060000001006'
+    '0000000200000009070000000907000000100700000002000000090800000009080000001008'
+    '0000000200000009090000000909000000100900000002000000090A000000090A000000100A'
+    '00000002000000090B000000090B000000100B00000002000000090C000000090C000000100C'
+    '00000002000000090D000000090D000000100D00000002000000090E000000090E000000100E'
+    '00000002000000090F000000090F000000100F00000002000000091000000009100000001010'
+    '0000000200000009110000000911000000101100000002000000091200000009120000001012'
+    '0000000200000009130000000913000000101300000002000000091400000009140000001014'
+    '0000000200000009150000000915000000101500000002000000091600000009160000001016'
+    '0000000200000009170000000917000000101700000002000000091800000009180000001018'
+    '0000000200000009190000000919000000101900000002000000091A000000091A000000101A'
+    '00000002000000091B000000091B000000101B00000002000000091C000000091C000000101C'
+    '00000002000000091D000000091D000000101D00000002000000091E000000091E000000101E'
+    '00000002000000091F000000091F000000101F000000010000000620000000046C6561660B'
+)
+
+TWO_THOUSAND_AND_ONE_NESTED_ARRAYS = lzma.decompress(base64.b64decode(
+    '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'
+))
 
 MSCORLIB = 'mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'
 
@@ -808,6 +860,101 @@ class TestDotNetDeserializer(TestUnitBase):
                         },
                     },
                 },
+            },
+        ])
+
+    def test_arrays_that_each_hold_the_next_twice_show_each_array_once_and_then_as_a_reference(self):
+        value = ['leaf']
+        for next_array in range(31, 1, -1):
+            value = [value, {'IdRef': next_array}]
+        with self.load_logged() as (unit, log):
+            output = json.loads(ARRAYS_EACH_HOLDING_THE_NEXT_TWICE | unit | str)
+        self.assertEqual((output, log), ([
+            STREAM_HEADER,
+            {
+                'Type': 'ArraySingleObject',
+                'Data': {
+                    'Length': 2,
+                    'Value': value,
+                },
+            },
+        ], [
+            'Showing every reference in full would take more than 16777216 values; '
+            'an object shows as a reference after its first appearance.',
+        ]))
+
+    def test_two_thousand_and_one_nested_arrays_show_as_entries_of_one_hundred_nested_arrays_and_a_last_one(self):
+        entries = []
+        for first in range(1, 2002, 100):
+            if first < 2001:
+                value = [{'IdRef': first + 100}]
+                for _ in range(99):
+                    value = [value]
+            else:
+                value = ['leaf']
+            entries.append({
+                'Type': 'ArraySingleObject',
+                'Data': {
+                    'Length': 1,
+                    'Value': value,
+                },
+            })
+        with self.load_logged() as (unit, log):
+            output = json.loads(TWO_THOUSAND_AND_ONE_NESTED_ARRAYS | unit | str)
+        self.assertEqual((output, log), ([STREAM_HEADER, *entries], [
+            'Objects nested more than 100 levels deep show as a reference and as an entry of their own.',
+        ]))
+
+    @backlog
+    def test_struct_holding_a_chain_of_150_structs_of_its_own_type_shows_them_in_entries_of_at_most_51(self):
+        links = b''.join(
+            b'\x01' + (-2 * k - 2).to_bytes(4, 'little', signed=True) + (1).to_bytes(4, 'little')
+            + b'\x06' + (2 * k + 3).to_bytes(4, 'little') + b'\x05inner'
+            for k in range(1, 151)
+        )
+        stream = LINK_HOLDING_A_LINK.replace(bytes.fromhex('01FCFFFFFF01000000060500000005696E6E6572'), links)
+
+        def chain(first: int, last: int):
+            following = {'IdRef': 2 ** 32 - 2 * last - 4} if last < 150 else None
+            for _ in range(first, last + 1):
+                following = {'MetadataId': 1, 'Members': {'Name': 'inner', 'Next': following}}
+            return following
+
+        output = json.loads(stream | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'BinaryLibrary',
+                'Data': {
+                    'LibraryId': 2,
+                    'LibraryName': 'Links, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null',
+                },
+            },
+            {
+                'Type': 'ClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': {
+                        'ClassName': 'Samples.Link',
+                        'Members': ['Name', 'Next'],
+                    },
+                    'MemberTypeInfo': {
+                        'TypeCodes': ['String', 'Class'],
+                        'TypeInfos': [None, {'TypeName': 'Samples.Link', 'LibraryId': 2}],
+                    },
+                    'LibraryId': 2,
+                    'Members': {
+                        'Name': 'outer',
+                        'Next': chain(1, 50),
+                    },
+                },
+            },
+            {
+                'Type': 'ClassWithId',
+                'Data': chain(51, 101),
+            },
+            {
+                'Type': 'ClassWithId',
+                'Data': chain(102, 150),
             },
         ])
 
