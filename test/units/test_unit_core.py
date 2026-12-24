@@ -93,6 +93,12 @@ class TestAutoinvoke(unittest.TestCase):
         result = autoinvoke(func, kw)
         self.assertEqual(result, {'extra': 'consumed'})
 
+    def test_var_keyword_without_named_parameters_takes_every_key(self):
+        def func(**kwargs):
+            return kwargs
+        result = autoinvoke(func, {'x': 1, 'y': 2})
+        self.assertEqual(result, {'x': 1, 'y': 2})
+
     def test_positional_only_args(self):
         # Use exec to define a function with positional-only params for Python 3.8+
         ns = {}
@@ -661,6 +667,26 @@ class TestArgFsPath(unittest.TestCase):
         self.assertEqual(a.group, 'io')
 
 
+class TestArgBinary(unittest.TestCase):
+
+    def test_binary(self):
+        arg = Arg.Binary('-k', '--key', help='encryption key')
+        self.assertIsInstance(arg, Arg)
+        self.assertEqual(arg.kwargs.get('metavar'), 'B')
+
+    def test_binary_no_dash(self):
+        arg = Arg.Binary('data', help='input data')
+        self.assertIsInstance(arg, Arg)
+
+
+class TestArgString(unittest.TestCase):
+
+    def test_string(self):
+        arg = Arg.String('-s', '--sep', help='separator')
+        self.assertIsInstance(arg, Arg)
+        self.assertEqual(arg.kwargs.get('metavar'), 'STR')
+
+
 class TestArgUpdateHelp(unittest.TestCase):
 
     def test_format_default_integer(self):
@@ -710,6 +736,11 @@ class TestArgUpdateHelp(unittest.TestCase):
         self.assertIn('0', a.kwargs['help'])
         self.assertIn('10', a.kwargs['help'])
         self.assertIn('2', a.kwargs['help'])
+
+    def test_format_default_slice_with_step_in_colon_notation(self):
+        arg = Arg('--range', help='Range (default: {default})', default=slice(1, 10, 2))
+        arg.update_help()
+        self.assertIn('1:10:2', arg.kwargs['help'])
 
     def test_format_choices(self):
         a = Arg('mode', help='Choices: {choices}', choices=['a', 'b', 'c'])
