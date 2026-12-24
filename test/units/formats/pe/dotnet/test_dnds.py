@@ -128,6 +128,11 @@ ARRAY_LIST_HOLDING_ITSELF = bytes.fromhex(
     '7409010000000D020B'
 )
 
+INT_ARRAY_FROM_MINUS_ONE = bytes.fromhex(
+    '0001000000FFFFFFFF01000000000000000701000000030100000003000000FFFFFFFF000807'
+    '00000008000000090000000B'
+)
+
 ARRAY_LIST_CLASS_INFO = {
     'ClassName': 'System.Collections.ArrayList',
     'Members': ['_items', '_size', '_version'],
@@ -560,6 +565,24 @@ class TestDotNetDeserializer(TestUnitBase):
                         '_size': 1,
                         '_version': 1,
                     },
+                },
+            },
+        ])
+
+    def test_array_with_a_negative_lower_bound_shows_it_as_negative(self):
+        output = json.loads(INT_ARRAY_FROM_MINUS_ONE | self.load() | str)
+        self.assertEqual(output, [
+            STREAM_HEADER,
+            {
+                'Type': 'BinaryArray',
+                'Data': {
+                    'BinaryArrayTypeEnum': 'SingleOffset',
+                    'Rank': 1,
+                    'Lengths': [3],
+                    'LowerBounds': [-1],
+                    'TypeEnum': 'Primitive',
+                    'AdditionalTypeInfo': 'Int32',
+                    'Value': [7, 8, 9],
                 },
             },
         ])

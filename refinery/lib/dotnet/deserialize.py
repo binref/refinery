@@ -490,7 +490,7 @@ class BinaryArray(ArrayRecord):
 
         if kind.name.endswith('Offset'):
             for _ in range(self.Rank):
-                self.LowerBounds.append(reader.u32())
+                self.LowerBounds.append(reader.i32())
 
         self.TypeEnum = tc = BinaryTypeCode(reader.u8())
         self.AdditionalTypeInfo = info = self._binary_type(reader, tc)
