@@ -6,10 +6,12 @@ from __future__ import annotations
 import dataclasses
 import enum
 import itertools
+import re
 import zlib
 
+from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Callable, Iterable, Iterator, TypeVar
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator, TypeVar, overload
 
 from refinery.lib.dt import filetime
 from refinery.lib.structures import EOF, StructReader
@@ -389,6 +391,53 @@ def read_bit_vector(reader: StructReader, count: int) -> Iterator[bool]:
         mask >>= 1
 
 
+class _BitVector(Sequence[bool]):
+    """
+    A vector of bits that the header stores, read on demand from the bytes that hold it. It holds
+    at most `count` bits, and fewer when its data ends; without a count, it holds all of them.
+    """
+    _BYTE_WITH_A_CLEAR_BIT = re.compile(B'[^\xFF]')
+
+    def __init__(self, data: buf = B'', count: int | None = None):
+        view = memoryview(data)
+        if count is None:
+            count = 8 * len(view)
+        view = view[:(count + 7) // 8]
+        self._view = view
+        self._count = min(count, 8 * len(view))
+
+    def __len__(self) -> int:
+        return self._count
+
+    @overload
+    def __getitem__(self, index: int) -> bool:
+        ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[bool]:
+        ...
+
+    def __getitem__(self, index: int | slice) -> bool | Sequence[bool]:
+        if isinstance(index, slice):
+            return [self[k] for k in range(*index.indices(self._count))]
+        if not 0 <= index < self._count:
+            raise IndexError(index)
+        return bool(self._view[index >> 3] & (0x80 >> (index & 7)))
+
+    def clear_bits(self, start: int = 0) -> Iterator[int]:
+        """
+        The indices of the clear bits from the given index on, in order. Bytes without a clear bit
+        are skipped without being read one by one.
+        """
+        view = self._view
+        for match in self._BYTE_WITH_A_CLEAR_BIT.finditer(view, start >> 3):
+            offset = 8 * match.start()
+            byte = view[match.start()]
+            for index in range(max(offset, start), min(offset + 8, self._count)):
+                if not byte & (0x80 >> (index - offset)):
+                    yield index
+
+
 def read_defined_vector(reader: StructReader, count: int) -> Iterable[bool]:
     """
     Read which of `count` entries are defined. When all of them are, the header stores no bits for
@@ -590,48 +639,57 @@ def _parse_substreams_info(
     )
 
 
-def _item(vector: list[_T], index: int, default: _T) -> _T:
+def _item(vector: Sequence[_T], index: int, default: _T) -> _T:
     return vector[index] if index < len(vector) else default
 
 
 @dataclasses.dataclass
 class _FileProperties:
     """
-    The properties that the header stores for its files, in the order of the files. The lists
-    `empty_files` and `anti_items` follow the files without data. Each list holds the entries that
+    The properties that the header stores for its files, in the order of the files. The vectors
+    `empty_files` and `anti_items` follow the files without data. Each one holds the entries that
     the header stores, which can be fewer than there are files.
     """
     names: list[str] = dataclasses.field(default_factory=list)
-    empty_streams: list[bool] = dataclasses.field(default_factory=list)
-    empty_files: list[bool] | None = None
-    anti_items: list[bool] = dataclasses.field(default_factory=list)
+    empty_streams: _BitVector = dataclasses.field(default_factory=_BitVector)
+    empty_files: _BitVector | None = None
+    anti_items: _BitVector = dataclasses.field(default_factory=_BitVector)
     ctimes: list[datetime | None] = dataclasses.field(default_factory=list)
     atimes: list[datetime | None] = dataclasses.field(default_factory=list)
     mtimes: list[datetime | None] = dataclasses.field(default_factory=list)
     attributes: list[int | None] = dataclasses.field(default_factory=list)
 
-    @property
-    def num_empty_streams(self) -> int:
-        return sum(self.empty_streams)
+    def vector_over_files_without_data(self, data: buf) -> _BitVector:
+        """
+        A vector that follows the files without data, as read from the given data. It holds no bits
+        when the header has not yet stored which files are without data.
+        """
+        return _BitVector(data, None if self.empty_streams else 0)
 
     @property
     def num_described_files(self) -> int:
         """
-        The number of files for which the header stores at least one property.
+        The number of files for which the header stores a name, a time, or attributes.
         """
         return max(
             len(self.names),
-            len(self.empty_streams),
             len(self.ctimes),
             len(self.atimes),
             len(self.mtimes),
             len(self.attributes),
         )
 
-    def entries(self, num_files: int) -> list[FileEntry]:
+    def entries(self, num_files: int, num_streams: int) -> list[FileEntry]:
+        """
+        One entry for every file that the header names, dates, or gives attributes, followed by one
+        for every later file that takes a stream of data, as long as one of the `num_streams` streams
+        of the folders is left that no earlier file takes. The later files without data have nothing
+        to show and are left out.
+        """
         entries: list[FileEntry] = []
         empty_index = 0
-        for index in range(num_files):
+        described = min(num_files, self.num_described_files)
+        for index in range(described):
             entry = FileEntry(
                 name=_item(self.names, index, ''),
                 ctime=_item(self.ctimes, index, None),
@@ -650,6 +708,13 @@ class _FileProperties:
             if not entry.has_stream and entry.name.endswith('/'):
                 entry.is_dir = True
             entries.append(entry)
+        untaken = num_streams - sum(entry.has_stream for entry in entries)
+        vector = self.empty_streams
+        later_files_with_a_stream = itertools.chain(
+            vector.clear_bits(described),
+            range(max(described, len(vector)), num_files),
+        )
+        entries.extend(FileEntry() for _ in itertools.islice(later_files_with_a_stream, max(untaken, 0)))
         return entries
 
 
@@ -680,7 +745,8 @@ def _parse_files_info(reader: StructReader, num_files: int, num_streams: int) ->
     Parse the properties of at most `num_files` files, of which all but those marked as empty take
     their data from the `num_streams` streams that the folders hold. Every property is read within
     its declared size and as far as its data lasts. The result has one entry for every file that
-    the header describes or that a stream of data backs.
+    the header names, dates, or gives attributes, and one for every later file that a stream of
+    data backs.
     """
     properties = _FileProperties()
     while True:
@@ -691,15 +757,16 @@ def _parse_files_info(reader: StructReader, num_files: int, num_streams: int) ->
             size = read_7z_uint64(reader)
         except EOF:
             break
-        body = StructReader(reader.read(size))
+        data = reader.read(size)
+        body = StructReader(data)
         if prop_id == PropertyID.NAME:
             properties.names = _read_available(_read_names(body, num_files))
         elif prop_id == PropertyID.EMPTY_STREAM:
-            properties.empty_streams = _read_available(read_bit_vector(body, num_files))
+            properties.empty_streams = _BitVector(data, num_files)
         elif prop_id == PropertyID.EMPTY_FILE:
-            properties.empty_files = _read_available(read_bit_vector(body, properties.num_empty_streams))
+            properties.empty_files = properties.vector_over_files_without_data(data)
         elif prop_id == PropertyID.ANTI:
-            properties.anti_items = _read_available(read_bit_vector(body, properties.num_empty_streams))
+            properties.anti_items = properties.vector_over_files_without_data(data)
         elif prop_id in (PropertyID.CTIME, PropertyID.ATIME, PropertyID.MTIME):
             times = _read_available(_read_file_values(body, num_files, lambda: filetime(body.u64())))
             if prop_id == PropertyID.CTIME:
@@ -710,8 +777,7 @@ def _parse_files_info(reader: StructReader, num_files: int, num_streams: int) ->
                 properties.mtimes = times
         elif prop_id == PropertyID.WIN_ATTRIBUTES:
             properties.attributes = _read_available(_read_file_values(body, num_files, body.u32))
-    num_backed = max(properties.num_described_files, num_streams + properties.num_empty_streams)
-    return properties.entries(min(num_files, num_backed))
+    return properties.entries(num_files, num_streams)
 
 
 def parse_header(reader: StructReader) -> ArchiveHeader:

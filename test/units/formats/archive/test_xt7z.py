@@ -3,6 +3,7 @@ import codecs
 import hashlib
 import lzma
 import struct
+import tracemalloc
 import zlib
 
 import pytest
@@ -936,6 +937,60 @@ class TestUn7zDirect(TestUnitBase):
         data = self._rebuild_header(new_header)
         ar = SzArchive(data)
         self.assertEqual([f.name for f in ar.files], ['testfile.txt', 'testfile2.txt'])
+
+    def test_a_long_empty_stream_vector_of_zero_bytes_lists_only_the_files_that_streams_back(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_to_the_31_minus_one = bytes.fromhex('F0FFFFFF7F')
+        empty_stream_property_of_4096_zero_bytes = bytes.fromhex('0E9000') + bytes(0x1000)
+        new_header = old_header[:37] + two_to_the_31_minus_one + empty_stream_property_of_4096_zero_bytes + old_header[38:]
+        ar = SzArchive(self._rebuild_header(new_header))
+        self.assertEqual(
+            [(f.name, codecs.decode(f.decompress())) for f in ar.files],
+            [('testfile.txt', self.TESTFILE_CONTENT), ('testfile2.txt', 'Second file for testing purposes.')],
+        )
+
+    def test_a_long_empty_stream_vector_of_zero_bytes_is_read_in_less_memory_than_the_archive_takes(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_to_the_31_minus_one = bytes.fromhex('F0FFFFFF7F')
+        empty_stream_property_of_a_mebibyte_of_zero_bytes = bytes.fromhex('0ED00000') + bytes(0x100000)
+        new_header = old_header[:37] + two_to_the_31_minus_one + empty_stream_property_of_a_mebibyte_of_zero_bytes + old_header[38:]
+        data = self._rebuild_header(new_header)
+        tracemalloc.start()
+        try:
+            ar = SzArchive(data)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual([f.name for f in ar.files], ['testfile.txt', 'testfile2.txt'])
+        self.assertLess(peak, len(data))
+
+    def test_a_long_empty_stream_vector_of_set_bits_after_the_files_lists_only_the_files(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_to_the_31_minus_one = bytes.fromhex('F0FFFFFF7F')
+        two_clear_bits_then_set_bits = bytes([0b00111111]) + B'\xFF' * 0xFFF
+        empty_stream_property_of_4096_bytes = bytes.fromhex('0E9000') + two_clear_bits_then_set_bits
+        new_header = old_header[:37] + two_to_the_31_minus_one + empty_stream_property_of_4096_bytes + old_header[38:]
+        ar = SzArchive(self._rebuild_header(new_header))
+        self.assertEqual(
+            [(f.name, codecs.decode(f.decompress())) for f in ar.files],
+            [('testfile.txt', self.TESTFILE_CONTENT), ('testfile2.txt', 'Second file for testing purposes.')],
+        )
+
+    def test_a_long_empty_stream_vector_of_set_bits_after_the_files_is_read_in_less_memory_than_the_archive_takes(self):
+        old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
+        two_to_the_31_minus_one = bytes.fromhex('F0FFFFFF7F')
+        two_clear_bits_then_set_bits = bytes([0b00111111]) + B'\xFF' * 0xFFFFF
+        empty_stream_property_of_a_mebibyte = bytes.fromhex('0ED00000') + two_clear_bits_then_set_bits
+        new_header = old_header[:37] + two_to_the_31_minus_one + empty_stream_property_of_a_mebibyte + old_header[38:]
+        data = self._rebuild_header(new_header)
+        tracemalloc.start()
+        try:
+            ar = SzArchive(data)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual([f.name for f in ar.files], ['testfile.txt', 'testfile2.txt'])
+        self.assertLess(peak, len(data))
 
     def test_a_pack_stream_count_above_the_sizes_the_header_stores_is_corrupt(self):
         old_header = bytes(base64.b64decode(self.PLAIN_HEADER)[self.HEADER_OFFSET:])
