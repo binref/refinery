@@ -10,6 +10,7 @@ from refinery.lib.un7z import (
     SzCannotUnpack,
     SzChecksumMismatch,
     SzCorruptArchive,
+    SzInvalidPassword,
     SzUnsupportedMethod,
 )
 from refinery.units import RefineryPartialResult
@@ -23,23 +24,24 @@ class xt7z(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
     """
 
     def unpack(self, data: bytearray):
-        corruption: SzCorruptArchive | None = None
+        failure: SzCorruptArchive | SzInvalidPassword | None = None
         for match in re.finditer(re.escape(SIGNATURE), data):
             start = match.start()
             if start != 0:
                 self.log_info(F'found a header at offset 0x{start:X}, trying to extract from there.')
             try:
                 yield from self._unpack_from(data, start)
-            except SzCorruptArchive as corrupt:
-                corruption = copy_exception(corrupt)
+            except (SzCorruptArchive, SzInvalidPassword) as error:
+                if not isinstance(failure, SzInvalidPassword):
+                    failure = copy_exception(error)
             else:
                 break
         else:
-            if corruption is None:
+            if failure is None:
                 return
-            if self.args.pwd:
-                raise ValueError('corrupt archive; the password is likely invalid.') from corruption
-            raise copy_exception(corruption)
+            if isinstance(failure, SzInvalidPassword):
+                raise ValueError('cannot open the encrypted archive; the password is likely invalid.') from failure
+            raise copy_exception(failure)
 
     def _unpack_from(self, data: bytearray, zp: int = 0):
         mv = memoryview(data)

@@ -20,6 +20,7 @@ from refinery.lib.un7z.headers import (
     SIGNATURE_HEADER_SIZE,
     ArchiveHeader,
     FileEntry,
+    Folder,
     PropertyID,
     SignatureHeader,
     SzCannotUnpack,
@@ -50,6 +51,20 @@ __all__ = [
     'SzUnsupportedMethod',
     'SzCannotUnpack',
 ]
+
+
+def _encrypted(folder: Folder) -> bool:
+    return any(coder.codec_id == CODEC_AES256SHA256 for coder in folder.coders)
+
+
+def _decoding_failure(folder: Folder, password: str | bytes | None, message: str) -> SzCannotUnpack:
+    """
+    The exception for data of the folder that does not decode. As in 7-Zip, the likely cause is a
+    wrong password when the folder is encrypted and a password was given, and damage otherwise.
+    """
+    if password is not None and _encrypted(folder):
+        return SzInvalidPassword(message)
+    return SzCorruptArchive(message)
 
 
 class SzFile:
@@ -206,12 +221,13 @@ class SzArchive:
             raise SzCorruptArchive('Encoded header has no pack info or folders.')
         packed_streams = enc_header.packed_streams(self._view)[0]
         folder = enc_header.folders[0]
+        password = self._password
         try:
-            header_data = decompress_folder(folder, packed_streams, self._password)
+            header_data = decompress_folder(folder, packed_streams, password)
         except SzException:
             raise
         except Exception as error:
-            raise SzCorruptArchive(F'The encoded header cannot be decoded: {error}') from error
+            raise _decoding_failure(folder, password, F'The encoded header cannot be decoded: {error}') from error
         if (stored := folder.crc) is not None and (computed := zlib.crc32(header_data)) != stored:
             self.warnings.append(
                 F'The checksum of the decoded header is {computed:#010x}, but the archive stores'
@@ -219,8 +235,11 @@ class SzArchive:
             )
         decoded = memoryview(header_data)
         if decoded[:1] != bytes([PropertyID.HEADER]):
-            raise SzCorruptArchive('The encoded header does not decode to a plain header.')
-        return parse_header(StructReader(decoded[1:]))
+            raise _decoding_failure(folder, password, 'The encoded header does not decode to a plain header.')
+        try:
+            return parse_header(StructReader(decoded[1:]))
+        except SzCorruptArchive as error:
+            raise _decoding_failure(folder, password, str(error)) from error
 
     def _build_file_list(self) -> list[SzFile]:
         header = self._header
@@ -253,7 +272,7 @@ class SzArchive:
         return table[folder_index]
 
     def _folder_encrypted(self, folder_index: int) -> bool:
-        return any(coder.codec_id == CODEC_AES256SHA256 for coder in self._header.folders[folder_index].coders)
+        return _encrypted(self._header.folders[folder_index])
 
     def _decompress_folder(
         self,
@@ -261,17 +280,12 @@ class SzArchive:
         password: str | bytes | None = None,
     ) -> buf:
         folder = self._header.folders[folder_index]
-        if password is None and self._folder_encrypted(folder_index):
+        if password is None and _encrypted(folder):
             raise SzPasswordRequired('Password required for encrypted archive.')
         packed_streams = self._packed_streams(folder_index)
         try:
-            raw = decompress_folder(folder, packed_streams, password)
-        except SzPasswordRequired:
-            raise
+            return decompress_folder(folder, packed_streams, password)
         except SzException:
             raise
-        except Exception as e:
-            if password is not None:
-                raise SzInvalidPassword(str(e)) from e
-            raise SzCorruptArchive(str(e)) from e
-        return raw
+        except Exception as error:
+            raise _decoding_failure(folder, password, str(error)) from error

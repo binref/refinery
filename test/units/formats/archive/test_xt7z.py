@@ -16,7 +16,9 @@ from ... import TestUnitBase
 from refinery.lib.un7z import (
     SIGNATURE_HEADER_SIZE,
     SzArchive,
+    SzCannotUnpack,
     SzCorruptArchive,
+    SzInvalidPassword,
     SzPasswordRequired,
     SzUnsupportedMethod,
 )
@@ -533,13 +535,19 @@ class Test7zipFileExtractor(TestUnitBase):
         files = {chunk['path']: bytes(chunk) for chunk in data | self.load(pwd='boom') | [...]}
         self.assertEqual(files, {'bar.txt': B'refinery', 'foo.txt': B'binary'})
 
-    def test_with_a_password_an_input_in_which_no_signature_opens_fails_with_the_password_hint(self):
+    def test_with_a_password_an_input_in_which_no_signature_opens_fails_with_the_damage_it_found(self):
         stub_with_a_false_signature = SIGNATURE + bytes(26)
         corrupt = bytearray(_SIMPLE_ARCHIVE)
         corrupt[28] ^= 0xFF
-        with self.assertRaises(ValueError) as failure:
+        with self.assertRaises(SzCorruptArchive) as failure:
             _ = stub_with_a_false_signature + corrupt | self.load(pwd='boom') | []
-        self.assertEqual(str(failure.exception), 'corrupt archive; the password is likely invalid.')
+        self.assertEqual(str(failure.exception), 'Start header CRC mismatch: expected 0x9cd6c6fd, computed 0x42d3c00c.')
+
+    def test_a_wrong_password_for_an_encrypted_header_fails_with_the_password_hint(self):
+        data = self.download_sample('ce970ff0f1d20ad7471f224dafd7a7beef82713ea67a0278d94e8a38a92132fe', key='OKFR20ALOEN23UPS')
+        with self.assertRaises(ValueError) as failure:
+            _ = data | self.load(pwd='wrong') | []
+        self.assertEqual(str(failure.exception), 'cannot open the encrypted archive; the password is likely invalid.')
 
     def test_a_folder_that_the_password_probe_decompresses_is_not_decompressed_again(self):
         data = self.download_sample('ce970ff0f1d20ad7471f224dafd7a7beef82713ea67a0278d94e8a38a92132fe', key='OKFR20ALOEN23UPS')
@@ -659,6 +667,23 @@ class TestUn7zDirect(TestUnitBase):
         ar = SzArchive(data)
         with self.assertRaises(SzPasswordRequired):
             ar.files[0].decompress()
+
+    def test_a_wrong_password_for_an_encrypted_header_is_an_invalid_password(self):
+        data = self.download_sample('ce970ff0f1d20ad7471f224dafd7a7beef82713ea67a0278d94e8a38a92132fe', key='OKFR20ALOEN23UPS')
+        with self.assertRaises(SzCannotUnpack) as failure:
+            SzArchive(data, 'wrong')
+        self.assertEqual(
+            (type(failure.exception), str(failure.exception)),
+            (SzInvalidPassword, 'The encoded header does not decode to a plain header.'),
+        )
+
+    def test_damaged_data_of_a_folder_that_is_not_encrypted_is_corruption_even_with_a_password(self):
+        data = bytearray(_PLAIN_AND_ENCRYPTED_ARCHIVE)
+        data[SIGNATURE_HEADER_SIZE] = 0x03
+        plain = next(file for file in SzArchive(data, 'boom').files if file.name == 'a.txt')
+        with self.assertRaises(SzCannotUnpack) as failure:
+            plain.decompress()
+        self.assertEqual((type(failure.exception), str(failure.exception)), (SzCorruptArchive, 'Corrupt input data'))
 
     def test_aes_cycle_power_above_24_is_unsupported(self):
         for power in (25, 62):
