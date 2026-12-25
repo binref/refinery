@@ -7,7 +7,7 @@ import unittest
 
 import refinery.lib.qr as qrlib
 
-from ... import TestBase, lines_executed, todo
+from ... import TestBase, backlog, lines_executed
 from .. import TestUnitBase
 
 _NUMERIC_V1_M = (
@@ -117,6 +117,58 @@ def _enlarged_with_a_light_line_across_the_top_of_a_finder(b64: str, scale: int,
     row = quiet_zone * scale + offset
     image.paste(255, (quiet_zone * scale, row, (quiet_zone + 7) * scale, row + height))
     return image
+
+
+def _enlarged_with_a_light_line_down_a_finder(b64: str, scale: int, offset: int, width: int):
+    from PIL import Image
+    base = _png(b64).convert('L')
+    image = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+    quiet_zone = 1
+    column = quiet_zone * scale + offset
+    image.paste(255, (column, quiet_zone * scale, column + width, (quiet_zone + 7) * scale))
+    return image
+
+
+def _enlarged_with_light_stripes_along_both_edges_of_the_center_of_a_finder(b64: str, scale: int, stripes: int):
+    from PIL import Image
+    base = _png(b64).convert('L')
+    image = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+    quiet_zone = 1
+    first = (quiet_zone + 2) * scale
+    stop = (quiet_zone + 5) * scale
+    for stripe in range(stripes):
+        for row in (first + 2 * stripe + 1, stop - 2 - 2 * stripe):
+            image.paste(255, (first, row, stop, row + 1))
+    return image
+
+
+def _enlarged_with_stripes_in_both_light_rings_of_a_finder_and_a_long_light_run_below_it(b64: str, scale: int, stripes: int):
+    from PIL import Image
+    base = _png(b64).convert('L')
+    image = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+    quiet_zone = 1
+    left = (quiet_zone + 1) * scale
+    right = (quiet_zone + 6) * scale
+    for stripe in range(stripes):
+        for ring in (quiet_zone + 1, quiet_zone + 5):
+            row = ring * scale + 2 * stripe + 1
+            image.paste(0, (left, row, right, row + 1))
+    ring = (quiet_zone + 6) * scale
+    image.paste(255, (left, ring, right, ring + scale))
+    image.paste(0, (left, ring + scale + scale // 2, right, ring + 2 * scale))
+    return image
+
+
+def _enlarged_with_a_dark_line_across_the_code_and_its_bottom_right_corner_pulled(
+    b64: str, scale: int, row: int, height: int, pull: int
+):
+    from PIL import Image
+    base = _png(b64).convert('L')
+    image = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+    width, side = image.size
+    image.paste(0, (0, row, width, row + height))
+    corners = (0, 0, 0, side, width + pull, side + pull, width, 0)
+    return image.transform(image.size, Image.Transform.QUAD, corners, Image.Resampling.BILINEAR, fillcolor=255)
 
 
 def _modules_drawn_in(b64: str) -> list[list[bool]]:
@@ -956,10 +1008,23 @@ class TestQRLibraryWork(TestBase):
         image = _enlarged_with_stripes_across_the_light_ring_of_a_finder(_NUMERIC_V1_M, 12, 6)
         self.assertEqual(qrlib.load(image), [b'01234567890123'])
 
-    @todo
     def test_a_code_whose_finder_has_a_light_line_two_pixels_high_across_its_dark_outer_ring_decodes(self):
         image = _enlarged_with_a_light_line_across_the_top_of_a_finder(_NUMERIC_V1_M, 5, 2, 2)
         self.assertEqual(qrlib.load(image), [b'01234567890123'])
+
+    @backlog
+    def test_a_code_whose_finder_has_a_light_line_two_pixels_high_across_the_top_of_its_center_decodes(self):
+        image = _enlarged_with_a_light_line_across_the_top_of_a_finder(_NUMERIC_V1_M, 4, 9, 2)
+        self.assertEqual(qrlib.load(image), [b'01234567890123'])
+
+    @backlog
+    def test_a_code_whose_finder_has_a_light_line_two_pixels_wide_down_the_left_of_its_center_decodes(self):
+        image = _enlarged_with_a_light_line_down_a_finder(_NUMERIC_V1_M, 6, 15, 2)
+        self.assertEqual(qrlib.load(image), [b'01234567890123'])
+
+    def test_a_perspective_code_whose_last_alignment_pattern_is_crossed_by_a_dark_line_two_pixels_high_decodes(self):
+        image = _enlarged_with_a_dark_line_across_the_code_and_its_bottom_right_corner_pulled(_BYTE_V7_M, 5, 201, 2, 6)
+        self.assertEqual(qrlib.load(image), [b'A' * 120])
 
     def test_the_work_of_locating_a_code_grows_linearly_with_the_pixel_wide_stripes_across_a_finder_ring(self):
         from refinery.lib.qr.locate import locate_qr_codes
@@ -983,3 +1048,26 @@ class TestQRLibraryWork(TestBase):
             self.assertEqual(grids, [])
             return count
         self.assertWorkGrowsLinearly(work, 2)
+
+    def test_the_work_of_locating_a_code_grows_linearly_with_light_stripes_along_both_edges_of_a_finder_center(self):
+        from refinery.lib.qr.locate import locate_qr_codes
+        drawn = _modules_drawn_in(_NUMERIC_V1_M)
+
+        def work(stripes: int) -> int:
+            image = _enlarged_with_light_stripes_along_both_edges_of_the_center_of_a_finder(_NUMERIC_V1_M, 27, stripes)
+            grids: list = []
+            count = lines_executed(lambda: grids.extend(locate_qr_codes(image)))
+            self.assertEqual([grid.modules for grid in grids], [drawn])
+            return count
+        self.assertWorkGrowsLinearly(work, 2)
+
+    def test_the_work_of_locating_grows_linearly_with_stripes_in_both_light_rings_of_a_finder_with_a_long_light_run_below(self):
+        from refinery.lib.qr.locate import locate_qr_codes
+
+        def work(stripes: int) -> int:
+            image = _enlarged_with_stripes_in_both_light_rings_of_a_finder_and_a_long_light_run_below_it(_NUMERIC_V1_M, 27, stripes)
+            grids: list = []
+            count = lines_executed(lambda: grids.extend(locate_qr_codes(image)))
+            self.assertEqual(grids, [])
+            return count
+        self.assertWorkGrowsLinearly(work, 1)

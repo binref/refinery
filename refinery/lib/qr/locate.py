@@ -3,10 +3,11 @@ from __future__ import annotations
 import math
 
 from bisect import bisect_left, bisect_right
+from collections import deque
 from functools import lru_cache
 from operator import getitem, itemgetter
 from statistics import median
-from typing import TYPE_CHECKING, Iterator, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Callable, Generic, Iterator, NamedTuple, Sequence, TypeVar
 
 from refinery.lib.qr.tables import ALIGNMENT_POSITIONS, version_size
 
@@ -193,12 +194,26 @@ class _Check:
     def misfit(self, count: int, share: int) -> int:
         return abs(self.units * count - share * self.expected)
 
+    def counts(self, edges: list[int]) -> list[int]:
+        """
+        The widths of the runs in the profile of the reading whose runs begin and end at the six
+        `edges`.
+        """
+        return [stop - begin for begin, stop in zip(edges, edges[1:])][self.skip:5 - self.skip]
+
     def admits(self, edges: list[int]) -> bool:
         """
         Whether the reading whose runs begin and end at the six `edges` is accepted.
         """
-        counts = [stop - begin for begin, stop in zip(edges, edges[1:])][self.skip:5 - self.skip]
+        counts = self.counts(edges)
         return sum(counts) in self.totals and _check_ratio(counts, self.profile)
+
+    def allows(self, edges: list[int]) -> bool:
+        """
+        Whether each run in the profile of the reading whose runs begin and end at the six `edges`
+        has one of the `widths` of its share, so that a search on these terms can find the reading.
+        """
+        return all(count in self.widths(share) for count, share in zip(self.counts(edges), self.profile))
 
     def widths(self, share: int) -> range:
         """
@@ -219,6 +234,113 @@ def _check(expected: int, profile: tuple[int, ...]) -> _Check:
     return _Check(expected, profile)
 
 
+class _ExpectedSizeCheck(_Check):
+    """
+    The terms of `_Check`, except that a run may only be as wide as a pattern of the expected size
+    allows: wider than three tenths of its share of the expected width, and narrower than
+    seventeen tenths of it. A reading on these terms is accepted on those of `_Check`.
+    """
+
+    def widths(self, share: int) -> range:
+        scale = 10 * self.units
+        return range(3 * share * self.expected // scale + 1, -(-17 * share * self.expected // scale))
+
+
+@lru_cache(maxsize=1024)
+def _expected_size_check(expected: int, profile: tuple[int, ...]) -> _ExpectedSizeCheck:
+    return _ExpectedSizeCheck(expected, profile)
+
+
+_Payload = TypeVar('_Payload')
+
+
+class _WindowMinimum(Generic[_Payload]):
+    """
+    The entry with the least key in a window of indices that only moves forward: entries enter at
+    its high end in the order of their indices and leave at its low end. Of entries with equal
+    keys, the one with the lowest index is the least. An entry that a later one with a key as small
+    or smaller follows can never be the least again, so it leaves when that one enters.
+    """
+
+    def __init__(self):
+        self._entries: deque[tuple[int, int, _Payload]] = deque()
+
+    def push(self, key: int, index: int, payload: _Payload):
+        entries = self._entries
+        while entries and entries[-1][0] > key:
+            entries.pop()
+        entries.append((key, index, payload))
+
+    def least(self, low: int) -> tuple[int, int, _Payload] | None:
+        """
+        The entry with the least key once those with an index below `low` have left.
+        """
+        entries = self._entries
+        while entries and entries[0][1] < low:
+            entries.popleft()
+        return entries[0] if entries else None
+
+
+class _FitSearch(Generic[_Payload]):
+    """
+    Finds the index `i` in a window of indices of one parity for which the sum of the cost of `i`
+    and `abs(scale * reach[i] - target)` is least, the lowest of those with equal sums. For each
+    index, `candidate` gives its cost and a payload, or nothing when the index cannot be chosen.
+    From one query to the next, neither end of the window nor the target may move backward. The
+    term inside the absolute value grows with the index, so the window splits where the term stops
+    being negative: below the split, the sum is the target plus the cost minus `scale * reach[i]`,
+    and from the split on, the cost plus `scale * reach[i]` minus the target. Each part keeps its
+    least key in a `_WindowMinimum`, which every index enters at most once.
+    """
+
+    def __init__(
+        self,
+        reach: list[int],
+        scale: int,
+        first: int,
+        candidate: Callable[[int], tuple[int, _Payload] | None],
+    ):
+        self.reach = reach
+        self.scale = scale
+        self.candidate = candidate
+        self.below: _WindowMinimum[_Payload] = _WindowMinimum()
+        self.above: _WindowMinimum[_Payload] = _WindowMinimum()
+        self.split = first
+        self.next_below = first
+        self.next_above = first
+
+    def query(self, low: int, high: int, target: int) -> tuple[int, int, _Payload] | None:
+        """
+        The least sum in the window from index `low` to index `high`, with its index and payload.
+        """
+        reach = self.reach
+        scale = self.scale
+        candidate = self.candidate
+        split = max(self.split, low)
+        while split <= high and scale * reach[split] < target:
+            split += 2
+        self.split = split
+        index = max(self.next_below, low)
+        while index < split:
+            if (found := candidate(index)) is not None:
+                self.below.push(found[0] - scale * reach[index], index, found[1])
+            index += 2
+        self.next_below = index
+        index = max(self.next_above, split)
+        while index <= high:
+            if (found := candidate(index)) is not None:
+                self.above.push(found[0] + scale * reach[index], index, found[1])
+            index += 2
+        self.next_above = index
+        below = self.below.least(low)
+        above = self.above.least(split)
+        if above is not None and (below is None or above[0] - target < below[0] + target):
+            return above[0] - target, above[1], above[2]
+        if below is not None:
+            return below[0] + target, below[1], below[2]
+        return None
+
+
 class _SideReading(NamedTuple):
     """
     A reading of the runs beyond one end of the center run: its `misfit` and the indices of the
@@ -229,19 +351,16 @@ class _SideReading(NamedTuple):
     outer: int
 
 
-class _Side:
+class _Runs:
     """
-    The runs on one side of the run at the center of a line, read outward for a `check`:
-    `boundaries` lists where they end, from the end of the center run to the end of the line, and
-    `reach` holds how far each boundary lies from the first. A run that is read from one boundary
-    ends at the next or takes in noise, a run of at most `noise` pixels that another run follows,
-    together with that run, and `limits` holds the farthest boundary that a run reaches this way
-    from each one. Beyond the center run, a pattern has a middle run and an outer run on each side.
-    For a profile of three runs, the outer run is not part of the profile; it only has to be there,
-    so it is read as the next run.
+    The runs on one side of the run at the center of a line: `boundaries` lists where they end,
+    from the end of the center run to the end of the line, and `reach` holds how far each boundary
+    lies from the first. A run that is read from one boundary ends at the next or takes in noise,
+    a run of at most `noise` pixels that another run follows, together with that run, and `limits`
+    holds the farthest boundary that a run reaches this way from each one.
     """
 
-    def __init__(self, line: bytes, position: int, forward: bool, noise: float, check: _Check):
+    def __init__(self, line: bytes, position: int, forward: bool, noise: float):
         boundaries = _boundaries(line, position, forward)
         reach = [abs(boundary - position) for boundary in boundaries]
         count = len(reach)
@@ -252,21 +371,19 @@ class _Side:
         self.reach = reach
         self.count = count
         self.limits = limits
-        self.check = check
         self._parities = reach[0::2], reach[1::2]
-        self._outer: dict[int, tuple[int, int] | None] = {}
 
-    def fixed(self, center: int) -> bool:
+    def fixed(self, center: int, scores_outer: bool) -> bool:
         """
         Whether the runs on this side have one reading only: an outer run follows the middle run,
         and neither the center run, which ends at the boundary with index `center`, nor the middle
-        run can take in noise, nor the outer run if it is part of the profile.
+        run can take in noise, nor the outer run if the profile `scores_outer`.
         """
         limits = self.limits
         last = center + 2
         if last >= self.count or limits[center] != center or limits[center + 1] != center + 1:
             return False
-        return not self.check.scores_outer or limits[last] == last
+        return not scores_outer or limits[last] == last
 
     def ends(self, first: int, origin: int, widths: range) -> range:
         """
@@ -300,8 +417,23 @@ class _Side:
             end -= 2
         return end
 
+
+class _Side:
+    """
+    The `runs` on one side of the run at the center of a line, read outward for a `check`. Beyond
+    the center run, a pattern has a middle run and an outer run on each side. For a profile of
+    three runs, the outer run is not part of the profile; it only has to be there, so it is read as
+    the next run.
+    """
+
+    def __init__(self, runs: _Runs, check: _Check):
+        self.runs = runs
+        self.check = check
+        self._outer: dict[int, tuple[int, int] | None] = {}
+
     def misfit(self, begin: int, end: int) -> int:
-        return self.check.misfit(self.reach[end] - self.reach[begin], self.check.side_share)
+        reach = self.runs.reach
+        return self.check.misfit(reach[end] - reach[begin], self.check.side_share)
 
     def fitting(self, ends: range, begin: int) -> int:
         """
@@ -309,15 +441,17 @@ class _Side:
         fits best, the first of two that fit equally well.
         """
         check = self.check
-        return self.nearest(ends, check.units * self.reach[begin] + check.side_share * check.expected, check.units)
+        distance = check.units * self.runs.reach[begin] + check.side_share * check.expected
+        return self.runs.nearest(ends, distance, check.units)
 
     def middles(self, inner: int) -> range:
         """
         The ends of the middle runs beyond the center run that ends at the boundary with index
         `inner`. Another run must follow a middle run, so none ends at the end of the line.
         """
-        middles = self.ends(inner + 1, self.reach[inner], self.check.side_widths)
-        return range(middles.start, min(middles.stop, self.count - 1), 2)
+        runs = self.runs
+        middles = runs.ends(inner + 1, runs.reach[inner], self.check.side_widths)
+        return range(middles.start, min(middles.stop, runs.count - 1), 2)
 
     def outer(self, middle: int) -> tuple[int, int] | None:
         """
@@ -329,34 +463,33 @@ class _Side:
         best = None
         if not self.check.scores_outer:
             best = 0, middle + 1
-        elif outers := self.ends(middle + 1, self.reach[middle], self.check.side_widths):
+        elif outers := self.runs.ends(middle + 1, self.runs.reach[middle], self.check.side_widths):
             end = self.fitting(outers, middle)
             best = self.misfit(middle, end), end
         self._outer[middle] = best
         return best
 
-    def best(self, inner: int) -> _SideReading | None:
+    def readings(self, inners: range) -> dict[int, _SideReading]:
         """
-        The reading of the two runs beyond the center run that ends at the boundary with index
-        `inner` that fits best, the first in order among those that fit equally well. The misfit
-        of a middle run grows outward from the one that fits best in either direction, so the
-        search in a direction ends at a middle run that alone fits worse than the best reading.
+        The reading of the two runs beyond each end in `inners` of the center run that fits best,
+        the first of those that fit equally well, where each middle run is read with the outer run
+        that fits best beyond it. The ends in `inners` go outward, and with them both the middle
+        runs that can follow them and the width at which a middle run fits best, as `_FitSearch`
+        requires.
         """
-        if not (middles := self.middles(inner)):
-            return None
-        nearest = self.fitting(middles, inner)
-        best: _SideReading | None = None
-        for direction in (range(nearest, middles.start - 1, -2), range(nearest + 2, middles.stop, 2)):
-            for middle in direction:
-                misfit = self.misfit(inner, middle)
-                if best is not None and misfit > best.misfit:
-                    break
-                if (outer := self.outer(middle)) is None:
-                    continue
-                reading = _SideReading(misfit + outer[0], middle, outer[1])
-                if best is None or reading < best:
-                    best = reading
-        return best
+        check = self.check
+        reach = self.runs.reach
+        readings: dict[int, _SideReading] = {}
+        if not inners:
+            return readings
+        search = _FitSearch(reach, check.units, inners.start + 1, self.outer)
+        for inner in inners:
+            if not (middles := self.middles(inner)):
+                continue
+            target = check.units * reach[inner] + check.side_share * check.expected
+            if (found := search.query(middles.start, middles[-1], target)) is not None:
+                readings[inner] = _SideReading(*found)
+        return readings
 
 
 _LineReading = tuple[int, int, int, int, int, int, int]
@@ -367,7 +500,7 @@ then beyond it. Readings compare in the order in which they are preferred.
 """
 
 
-def _edges(behind: _Side, beyond: _Side, reading: _LineReading) -> list[int]:
+def _edges(behind: _Runs, beyond: _Runs, reading: _LineReading) -> list[int]:
     """
     The six positions where the five runs of a `reading` begin and end along the line.
     """
@@ -381,33 +514,36 @@ def _best_fit(behind: _Side, beyond: _Side, run: int, center: int) -> _LineReadi
     """
     The reading that fits best of the runs `behind` and `beyond` the run at the center of a line,
     which is `run` pixels wide, accepted or not. The center run of the pattern ends at the
-    boundaries with index `center` on both sides or takes in noise beyond them. For each of its
-    ends behind the center, its ends beyond the center are read outward to both sides from the one
-    that fits best, until the misfit of the center run and of the runs behind it alone shows that
-    no further end can fit better.
+    boundaries with index `center` on both sides or takes in noise beyond them. Its ends behind
+    the center are taken from the outside in, so that both the ends beyond the center that give
+    it an admissible width and the end at which it fits best move outward, as `_FitSearch`
+    requires.
     """
     check = behind.check
     share = check.center_share
     widths = check.center_widths
     inner = range(widths[-1] - run + 1) if widths else range(0)
-    nears = {lo: near for lo in behind.ends(center, 0, inner) if (near := behind.best(lo))}
-    fars = {hi: far for hi in beyond.ends(center, 0, inner) if (far := beyond.best(hi))}
+    nears = behind.readings(behind.runs.ends(center, 0, inner))
+    fars = beyond.readings(beyond.runs.ends(center, 0, inner))
+    if not nears or not fars:
+        return None
+
+    def far_reading(hi: int) -> tuple[int, _SideReading] | None:
+        return None if (far := fars.get(hi)) is None else (far.misfit, far)
+
+    search = _FitSearch(beyond.runs.reach, check.units, center, far_reading)
     best: _LineReading | None = None
-    for lo, near in nears.items():
-        reach = behind.reach[lo] + run
-        if not (his := beyond.ends(center, 0, range(max(0, widths[0] - reach), widths[-1] - reach + 1))):
+    for lo in reversed(nears):
+        near = nears[lo]
+        reach = behind.runs.reach[lo] + run
+        if not (his := beyond.runs.ends(center, 0, range(max(0, widths[0] - reach), widths[-1] - reach + 1))):
             continue
-        nearest = beyond.nearest(his, share * check.expected - check.units * reach, check.units)
-        for direction in (range(nearest, his.start - 1, -2), range(nearest + 2, his.stop, 2)):
-            for hi in direction:
-                misfit = check.misfit(reach + beyond.reach[hi], share) + near.misfit
-                if best is not None and misfit > best[0]:
-                    break
-                if (far := fars.get(hi)) is None:
-                    continue
-                reading = (misfit + far.misfit, lo, near.middle, near.outer, hi, far.middle, far.outer)
-                if best is None or reading < best:
-                    best = reading
+        if (found := search.query(his.start, his[-1], share * check.expected - check.units * reach)) is None:
+            continue
+        misfit, hi, far = found
+        reading = (misfit + near.misfit, lo, near.middle, near.outer, hi, far.middle, far.outer)
+        if best is None or reading < best:
+            best = reading
     return best
 
 
@@ -422,8 +558,13 @@ def _cross_check(
     readings whose runs are no wider than an accepted reading allows, this is the one closest to
     the proportions of the `profile` at `expected_count` pixels, and of equally close ones, the
     first whose runs take in the least noise from the center outward, behind the center before
-    beyond it. The line crosses no pattern when that reading is not accepted. The two outer runs
-    may be cut off by the end of the line.
+    beyond it. When that reading is not accepted, the line is read once more in the same way, of
+    the readings whose runs are all as wide as a pattern of the expected size allows: noise can
+    split a run so that a sliver of it fits best, as a light line across the dark ring of a finder
+    does, and the sliver is too thin for such a pattern. The line crosses no pattern when that
+    reading is not accepted either. The second reading would be the first one again when all runs
+    of the first are that wide, and it is then skipped. The two outer runs may be cut off by the
+    end of the line.
     """
     color = line[start]
     first = line.rfind(color ^ 1, 0, start) + 1
@@ -434,14 +575,20 @@ def _cross_check(
     noise = expected_count / check.units / 3
     if not color and end - first > noise:
         return None
-    behind = _Side(line, first, False, noise, check)
-    beyond = _Side(line, end, True, noise, check)
+    behind = _Runs(line, first, False, noise)
+    beyond = _Runs(line, end, True, noise)
     center = 0 if color else 1
-    if behind.fixed(center) and beyond.fixed(center):
-        reading = (0, center, center + 1, center + 2, center, center + 1, center + 2)
-    elif (fit := _best_fit(behind, beyond, end - first, center)) is not None:
-        reading = fit
-    else:
+    if behind.fixed(center, check.scores_outer) and beyond.fixed(center, check.scores_outer):
+        edges = _edges(behind, beyond, (0, center, center + 1, center + 2, center, center + 1, center + 2))
+        return edges if check.admits(edges) else None
+    if (reading := _best_fit(_Side(behind, check), _Side(beyond, check), end - first, center)) is None:
+        return None
+    if check.admits(edges := _edges(behind, beyond, reading)):
+        return edges
+    narrow = _expected_size_check(expected_count, profile)
+    if narrow.allows(edges):
+        return None
+    if (reading := _best_fit(_Side(behind, narrow), _Side(beyond, narrow), end - first, center)) is None:
         return None
     edges = _edges(behind, beyond, reading)
     return edges if check.admits(edges) else None
