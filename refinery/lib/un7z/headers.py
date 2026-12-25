@@ -684,10 +684,10 @@ class _FileProperties:
     def entries(self, num_files: int, num_streams: int) -> list[FileEntry]:
         """
         One entry for every file that the header names, dates, or gives attributes, followed by one
-        for every later file that takes a stream of data, as long as one of the `num_streams` streams
-        of the folders is left that no earlier file takes. The later files without data have nothing
-        to show and are left out. A file without data is a directory unless the header marks it as
-        an empty file; a file with data never is, whatever its attributes say.
+        for every later file that takes a stream of data, as long as one of the `num_streams`
+        streams of the folders is left that no earlier file takes. The later files without data
+        have nothing to show and are left out. A file without data is a directory unless the header
+        marks it as an empty file; a file with data never is, whatever its attributes say.
         """
         entries: list[FileEntry] = []
         empty_index = 0

@@ -72,7 +72,7 @@ def _ignore_warning(_: str):
 @dataclass
 class Context:
     object_catalogue: dict[int, Record]
-    unresolved_references: defaultdict[int, list[Assignment]]
+    unresolved_references: defaultdict[int, dict[Assignment, None]]
     log_warn: Callable[[str], Any]
     null_run_budget: int = NullRunBudget
     unfinished: set[int] = field(default_factory=set)
@@ -87,7 +87,7 @@ class Context:
         return expanded
 
     def subscribe(self, object_id: int, assign: Assignment):
-        self.unresolved_references[object_id].append(assign)
+        self.unresolved_references[object_id][assign] = None
         self.subscriptions.append((object_id, assign))
 
     def begin_record(self):
@@ -101,11 +101,11 @@ class Context:
         objects.
         """
         for object_id, assign in self.subscriptions:
-            waiting = self.unresolved_references.get(object_id)
-            if waiting and assign in waiting:
-                waiting.remove(assign)
-                if not waiting:
-                    del self.unresolved_references[object_id]
+            if (waiting := self.unresolved_references.get(object_id)) is None:
+                continue
+            waiting.pop(assign, None)
+            if not waiting:
+                del self.unresolved_references[object_id]
         self.subscriptions.clear()
 
 
@@ -691,8 +691,8 @@ def _members(
 
 def _cut_cycles(roots: list, owners: dict[int, Record]) -> list:
     """
-    Replaces every reference to an enclosing object by a `refinery.lib.dotnet.deserialize.Reference`.
-    The return value lists every container that the roots hold, each after all containers in it.
+    Replaces every reference to an enclosing object by a `Reference`. The return value lists every
+    container that the roots hold, each after all containers in it.
     """
     path: set[int] = set()
     done: set[int] = set()
@@ -816,7 +816,7 @@ class BinaryFormatterParser(list):
         ignore_errors=False,
         log_warn: Callable[[str], Any] = _ignore_warning,
     ):
-        context = Context({}, defaultdict(list), log_warn)
+        context = Context({}, defaultdict(dict), log_warn)
 
         def refcount(obj: Record):
             try:
