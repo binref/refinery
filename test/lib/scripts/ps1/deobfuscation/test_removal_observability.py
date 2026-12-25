@@ -224,6 +224,17 @@ class TestPs1AnAliasAttributeBindsASecondNameForTheFunction(TestPs1):
         """, _ANCHOR)
 
 
+class TestPs1AStoreAFunctionReadsByNameIsKept(TestPs1):
+
+    @todo
+    def test_a_store_a_function_reads_through_the_session_state_api_is_kept(self):
+        self._assertKept("""
+            function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('k') }
+            $k = 'x'
+            f
+        """)
+
+
 class TestPs1AParameterDefaultIsConvertedUnderItsTypeConstraint(TestPs1):
 
     def test_a_call_whose_parameter_default_does_not_convert_is_kept(self):
