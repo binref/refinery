@@ -7,7 +7,7 @@ import unittest
 
 import refinery.lib.qr as qrlib
 
-from ... import TestBase, lines_executed
+from ... import TestBase, lines_executed, todo
 from .. import TestUnitBase
 
 _NUMERIC_V1_M = (
@@ -106,6 +106,16 @@ def _enlarged_with_stripes_above_a_finder_and_a_long_light_run_below_it(b64: str
     ring = (quiet_zone + 6) * scale
     image.paste(255, (left, ring, right, ring + scale))
     image.paste(0, (left, ring + scale + scale // 2, right, ring + 2 * scale))
+    return image
+
+
+def _enlarged_with_a_light_line_across_the_top_of_a_finder(b64: str, scale: int, offset: int, height: int):
+    from PIL import Image
+    base = _png(b64).convert('L')
+    image = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+    quiet_zone = 1
+    row = quiet_zone * scale + offset
+    image.paste(255, (quiet_zone * scale, row, (quiet_zone + 7) * scale, row + height))
     return image
 
 
@@ -944,6 +954,11 @@ class TestQRLibraryWork(TestBase):
 
     def test_a_code_whose_finder_ring_is_crossed_by_pixel_wide_stripes_decodes(self):
         image = _enlarged_with_stripes_across_the_light_ring_of_a_finder(_NUMERIC_V1_M, 12, 6)
+        self.assertEqual(qrlib.load(image), [b'01234567890123'])
+
+    @todo
+    def test_a_code_whose_finder_has_a_light_line_two_pixels_high_across_its_dark_outer_ring_decodes(self):
+        image = _enlarged_with_a_light_line_across_the_top_of_a_finder(_NUMERIC_V1_M, 5, 2, 2)
         self.assertEqual(qrlib.load(image), [b'01234567890123'])
 
     def test_the_work_of_locating_a_code_grows_linearly_with_the_pixel_wide_stripes_across_a_finder_ring(self):
