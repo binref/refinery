@@ -52,9 +52,9 @@ record of a few bytes can stand for billions of nulls; arrays are cut once the b
 
 OutputBudget = 2 ** 24
 """
-The number of values that the parsed data may hold when every reference shows the object that it
-refers to. A few bytes can refer to one object many times over; past this budget, an object shows
-as a reference after its first appearance.
+The number of values that references may add to the parsed data by showing an object again in
+full. A few bytes can refer to one object many times over; past this budget, an object shows as a
+reference after its first appearance.
 """
 
 NestingLimit = 100
@@ -721,13 +721,36 @@ def _cut_cycles(roots: list, owners: dict[int, Record]) -> list:
     return order
 
 
-def _expanded_size(entries: list, order: list) -> int:
+def _top_level_size(entry) -> int:
+    return len(entry) if _is_text(type(entry)) else 1
+
+
+def _shared_size(entries: list, order: list) -> int:
+    """
+    Counts the values that the entries hold when every object shows in full where it first appears
+    and as a reference wherever else, where a string counts as many values as it has characters.
+    The order lists every container in the entries, each after all containers in it.
+    """
+    listed = {id(entry) for entry in entries}
+    counted: set[int] = set()
+    size = sum(map(_top_level_size, entries))
+    for node in order:
+        size += _member_count(node)
+        for _, _, text in _members(node, _is_text):
+            if _is_referable(text):
+                if id(text) in listed or id(text) in counted:
+                    continue
+                counted.add(id(text))
+            size += len(text) - 1
+    return size
+
+
+def _expanded_size(entries: list, order: list, limit: int) -> int:
     """
     Counts the values that the entries hold when every reference shows its object in full, where a
-    string counts as many values as it has characters. The count stops past the output budget. The
+    string counts as many values as it has characters. The count stops at the given limit. The
     order lists every container in the entries, each after all containers in it.
     """
-    limit = OutputBudget + 1
     sizes: dict[int, int] = {}
     for node in order:
         size = 1 + _member_count(node)
@@ -736,13 +759,7 @@ def _expanded_size(entries: list, order: list) -> int:
         sizes[id(node)] = min(size, limit)
     total = 0
     for entry in entries:
-        kind = type(entry)
-        if _is_container(kind):
-            total += sizes[id(entry)]
-        elif _is_text(kind):
-            total += len(entry)
-        else:
-            total += 1
+        total += sizes[id(entry)] if _is_container(type(entry)) else _top_level_size(entry)
         if total >= limit:
             return limit
     return total
@@ -756,11 +773,13 @@ def _bound_output(
     log_warn: Callable[[str], Any],
 ):
     """
-    Bounds the size and the nesting depth of the entries. Past the output budget, an object shows
-    as a reference after its first appearance. An object nested deeper than the nesting limit shows
-    as a reference, and its record becomes an entry of its own.
+    Bounds the size and the nesting depth of the entries. When showing every reference in full
+    adds more values than the output budget, an object shows as a reference after its first
+    appearance. An object nested deeper than the nesting limit shows as a reference, and its record
+    becomes an entry of its own.
     """
-    share = _expanded_size(entries, order) > OutputBudget
+    shared = _shared_size(entries, order)
+    share = _expanded_size(entries, order, shared + OutputBudget + 1) - shared > OutputBudget
     select = _is_container_or_text if share else _is_container
     listed = {id(entry) for entry in entries}
     shown: set[int] = set()
@@ -784,6 +803,7 @@ def _bound_output(
                             continue
                         if depth >= NestingLimit and _is_container(type(child)):
                             container[key] = Reference(owner._object_id)
+                            shown.add(id(child))
                             nested += 1
                             separate = owner if keep_meta else child
                             if id(separate) not in listed:

@@ -433,6 +433,39 @@ class TestDotNetDeserializer(TestUnitBase):
             },
         ])
 
+    def test_list_that_also_holds_a_string_of_2_to_the_24_characters_shows_a_string_it_holds_twice_both_times(self):
+        long_string = 'b' * 2 ** 24
+        stream = LIST_WITH_A_REPEATED_STRING.replace(
+            bytes.fromhex('060400000004') + B'beta',
+            bytes.fromhex('060400000080808008') + long_string.encode('ascii'),
+        )
+        with self.load_logged() as (unit, log):
+            output = json.loads(stream | unit | str)
+        self.assertEqual((output, log), ([
+            STREAM_HEADER,
+            {
+                'Type': 'SystemClassWithMembersAndTypes',
+                'Data': {
+                    'ClassInfo': {
+                        'ClassName': (
+                            'System.Collections.Generic.List`1[[System.String, mscorlib, '
+                            'Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]]'
+                        ),
+                        'Members': ['_items', '_size', '_version'],
+                    },
+                    'MemberTypeInfo': {
+                        'TypeCodes': ['StringArray', 'Primitive', 'Primitive'],
+                        'TypeInfos': [None, 'Int32', 'Int32'],
+                    },
+                    'Members': {
+                        '_items': ['alpha', long_string, 'alpha', None],
+                        '_size': 3,
+                        '_version': 3,
+                    },
+                },
+            },
+        ], []))
+
     def test_lists_sharing_an_int_array_both_show_its_values(self):
         output = json.loads(LISTS_SHARING_AN_INT_ARRAY | self.load() | str)
         self.assertEqual(output, [
@@ -902,6 +935,43 @@ class TestDotNetDeserializer(TestUnitBase):
         with self.load_logged() as (unit, log):
             output = json.loads(TWO_THOUSAND_AND_ONE_NESTED_ARRAYS | unit | str)
         self.assertEqual((output, log), ([STREAM_HEADER, *entries], [
+            'Objects nested more than 100 levels deep show as a reference and as an entry of their own.',
+        ]))
+
+    def test_array_nested_past_the_limit_that_the_root_also_holds_shows_in_full_once_when_objects_repeat_past_the_budget(self):
+        long_string = 'b' * 2 ** 24
+        stream = TWO_THOUSAND_AND_ONE_NESTED_ARRAYS.replace(
+            bytes.fromhex('1001000000010000000902000000'),
+            bytes.fromhex('10010000000200000009020000000965000000'),
+        ).replace(
+            bytes.fromhex('10D10700000100000006D2070000046C656166'),
+            bytes.fromhex('10D10700000200000006D207000080808008') + long_string.encode('ascii') + bytes.fromhex('09D2070000'),
+        )
+        entries = []
+        for first in range(1, 2002, 100):
+            if first == 1:
+                value = [{'IdRef': 101}]
+                for _ in range(98):
+                    value = [value]
+                value = [value, {'IdRef': 101}]
+            elif first < 2001:
+                value = [{'IdRef': first + 100}]
+                for _ in range(99):
+                    value = [value]
+            else:
+                value = [long_string, {'IdRef': 2002}]
+            entries.append({
+                'Type': 'ArraySingleObject',
+                'Data': {
+                    'Length': 1 if 1 < first < 2001 else 2,
+                    'Value': value,
+                },
+            })
+        with self.load_logged() as (unit, log):
+            output = json.loads(stream | unit | str)
+        self.assertEqual((output, log), ([STREAM_HEADER, *entries], [
+            'Showing every reference in full would take more than 16777216 values; '
+            'an object shows as a reference after its first appearance.',
             'Objects nested more than 100 levels deep show as a reference and as an entry of their own.',
         ]))
 
