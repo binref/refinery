@@ -7,7 +7,7 @@ import unittest
 
 import refinery.lib.qr as qrlib
 
-from ... import TestBase, backlog, lines_executed
+from ... import TestBase, backlog, lines_executed, todo
 from .. import TestUnitBase
 
 _NUMERIC_V1_M = (
@@ -126,6 +126,14 @@ def _enlarged_with_a_light_line_down_a_finder(b64: str, scale: int, offset: int,
     quiet_zone = 1
     column = quiet_zone * scale + offset
     image.paste(255, (column, quiet_zone * scale, column + width, (quiet_zone + 7) * scale))
+    return image
+
+
+def _enlarged_with_a_filled_box(b64: str, scale: int, shade: int, left: int, top: int, width: int, height: int):
+    from PIL import Image
+    base = _png(b64).convert('L')
+    image = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
+    image.paste(shade, (left, top, left + width, top + height))
     return image
 
 
@@ -1021,6 +1029,17 @@ class TestQRLibraryWork(TestBase):
     def test_a_code_whose_finder_has_a_light_line_two_pixels_wide_down_the_left_of_its_center_decodes(self):
         image = _enlarged_with_a_light_line_down_a_finder(_NUMERIC_V1_M, 6, 15, 2)
         self.assertEqual(qrlib.load(image), [b'01234567890123'])
+
+    @todo
+    def test_a_code_whose_finder_has_a_light_line_two_pixels_wide_from_its_top_edge_into_its_center_decodes(self):
+        image = _enlarged_with_a_filled_box(_NUMERIC_V1_M, 7, 255, 35, 7, 2, 32)
+        self.assertEqual(qrlib.load(image), [b'01234567890123'])
+
+    @todo
+    def test_a_code_with_a_dark_line_down_the_light_ring_of_its_last_alignment_pattern_is_sampled_exactly_as_drawn(self):
+        from refinery.lib.qr.locate import locate_qr_codes
+        image = _enlarged_with_a_filled_box(_BYTE_V7_M, 5, 0, 201, 185, 2, 25)
+        self.assertEqual([grid.modules for grid in locate_qr_codes(image)], [_modules_drawn_in(_BYTE_V7_M)])
 
     def test_a_perspective_code_whose_last_alignment_pattern_is_crossed_by_a_dark_line_two_pixels_high_decodes(self):
         image = _enlarged_with_a_dark_line_across_the_code_and_its_bottom_right_corner_pulled(_BYTE_V7_M, 5, 201, 2, 6)
