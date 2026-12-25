@@ -33,7 +33,7 @@ class dnmr(PathExtractorUnit):
                 self.log_warn(F'entry {entry.Name} carried error message: {entry.Error}')
             data = entry.Data
             if not self.args.raw:
-                if b := asbuffer(v := entry.Value):
+                if (b := asbuffer(v := entry.Value)) is not None:
                     data = b
                 elif isinstance(v, str):
                     data = codecs.encode(v, self.codec)

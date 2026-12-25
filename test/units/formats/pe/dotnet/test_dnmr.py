@@ -63,6 +63,12 @@ class TestDotNetManagedResourceDeserializer(TestUnitBase):
             'sound': B'RIFF\x04\0\0\0WAVE',
         })
 
+    def test_an_empty_stream_entry_is_extracted_as_no_bytes(self):
+        empty_stream_entry = STREAM_ENTRY.replace(bytes.fromhex('0C000000') + B'RIFF\x04\0\0\0WAVE', bytes(4))
+        self.assertEqual(empty_stream_entry | self.load() | {'name': bytes}, {
+            'sound': B'',
+        })
+
     def test_an_entry_whose_value_holds_no_bytes_is_extracted_as_its_serialized_data_with_a_warning(self):
         with self.load_logged() as (unit, log):
             files = POINTS_ENTRY | unit | {'name': bytes}
