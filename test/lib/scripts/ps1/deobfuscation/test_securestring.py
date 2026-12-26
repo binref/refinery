@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
+from test import backlog, lines_executed
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1SecureStringDecryptor
@@ -69,3 +70,14 @@ class TestPs1ASecureStringIsDecryptedOnlyUnderItsOwnKey(TestPs1):
             }}
             Write-Host ('{_PW_UNDER_KEY_1_TO_16}' | ConvertTo-SecureString -Key (1..16))
         """), Ps1SecureStringDecryptor)
+
+
+class TestPs1DecryptingSecureStringsCostsWorkLinearInTheirNumber(TestPs1):
+
+    @backlog
+    def test_the_work_grows_linearly_in_the_number_of_secure_strings(self):
+        def work(count: int) -> int:
+            line = F"Write-Host ('{_PW_UNDER_KEY_1_TO_16}' | ConvertTo-SecureString -Key (1..16));"
+            ast = Ps1Parser(line * count).parse()
+            return lines_executed(lambda: Ps1SecureStringDecryptor().visit(ast))
+        self.assertWorkGrowsLinearly(work, 10)

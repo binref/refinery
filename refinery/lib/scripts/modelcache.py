@@ -254,6 +254,15 @@ class ModelCacheBase:
         return self._described
 
     @property
+    def read_version(self) -> int:
+        """
+        The version of the tree a model this cache serves may be asked about: the one a pin holds
+        the models of, and the one the tree stands at where nothing is held. A model that refuses
+        to answer once the tree has moved compares the version it was built at with this one.
+        """
+        return self._described if self._holds() else tree_version(self.root)
+
+    @property
     def pinning(self) -> bool:
         """
         Whether a block holds the models of this cache now (`pinned`), whether or not its pin

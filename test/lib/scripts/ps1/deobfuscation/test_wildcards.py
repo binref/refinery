@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import backlog, wontfix
+from test import backlog, lines_executed, skipped_without_pin, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.deobfuscation import Ps1WildcardResolution
+from refinery.lib.scripts.ps1.options import Ps1DeobfuscationOptions
+from refinery.lib.scripts.ps1.parser import Ps1Parser
+from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
 
 
 class TestPs1VariableDriveResolution(TestPs1):
@@ -1416,3 +1419,118 @@ class TestPs1AVariableCommandFoldsWhereItsReplacementWritesWhatItWrites(TestPs1)
         ):
             with self.subTest(source):
                 self._assertUnchanged(source, Ps1WildcardResolution)
+
+
+class TestPs1AVariableCommandStaysBelowARewriteThatShowsItMayBeRedefined(TestPs1):
+
+    def _fold(self, source: str, trust_eval: bool = True) -> str:
+        ast = Ps1Parser(source).parse()
+        transform = Ps1WildcardResolution()
+        transform.options = Ps1DeobfuscationOptions(trust_eval=trust_eval)
+        transform.visit(ast)
+        return Ps1Synthesizer().convert(ast)
+
+    def test_a_variable_command_stays_below_a_looked_up_command_that_rebinds_it(self):
+        for lookup, name in (
+            ("(Get-Command 'Set-Alia?')", "'Set-Alias'"),
+            ("(Get-Command 'Set-Alia?').Name", "'Set-Alias'"),
+            ("($ExecutionContext.InvokeCommand.GetCommand('Set-Alias', 'All'))", "('Set-Alias')"),
+        ):
+            with self.subTest(lookup):
+                self.assertEqual(
+                    self._fold(cleandoc(F"""
+                        Set-Variable a 1
+                        & {lookup} Set-Variable Write-Output
+                        Set-Variable b 2
+                    """)),
+                    cleandoc(F"""
+                        $a = 1
+                        & {name} Set-Variable Write-Output
+                        Set-Variable b 2
+                    """),
+                )
+
+    def test_a_variable_command_stays_below_a_looked_up_session_object_that_redefines_it(self):
+        for name in ('ExecutionContext', 'PSCmdlet'):
+            with self.subTest(name):
+                self.assertEqual(
+                    self._fold(cleandoc(F"""
+                        Set-Variable a 1
+                        (Get-Variable {name}).Value.InvokeProvider.Item.Set('function:Set-Variable', $f)
+                        Set-Variable b 2
+                    """)),
+                    cleandoc(F"""
+                        $a = 1
+                        ${name}.InvokeProvider.Item.Set('function:Set-Variable', $f)
+                        Set-Variable b 2
+                    """),
+                )
+
+    def test_a_variable_command_stays_below_a_lookup_through_which_the_script_may_run_itself_again(self):
+        self.assertEqual(
+            self._fold(
+                cleandoc("""
+                    Set-Variable a 1
+                    Write-Host (Get-Variable MyInv*n).Value
+                    Set-Variable b 2
+                    Invoke-Expression $c
+                """),
+                trust_eval=False,
+            ),
+            cleandoc("""
+                $a = 1
+                Write-Host $MyInvocation
+                Set-Variable b 2
+                Invoke-Expression $c
+            """),
+        )
+
+    def test_a_variable_lookup_below_an_alias_no_call_uses_any_more_is_resolved(self):
+        for trust_eval in (False, True):
+            with self.subTest(trust_eval=trust_eval):
+                self._assertDeobfuscatesTo(
+                    """
+                        Set-Variable a 1
+                        Set-Alias Set-Variable echo
+                        Write-Host (Get-Variable a).Value
+                    """,
+                    'Write-Host 1',
+                    trust_eval=trust_eval,
+                )
+
+
+class TestPs1ResolvingLookupsCostsWorkLinearInTheirNumber(TestPs1):
+
+    def _assertResolvingRepeatedLinesGrowsLinearly(self, line: str, above: str = ''):
+        def work(count: int) -> int:
+            lines = [above, *(line.replace('@', str(k)) for k in range(count))]
+            ast = Ps1Parser('\n'.join(lines)).parse()
+            return lines_executed(lambda: Ps1WildcardResolution().visit(ast))
+        self.assertWorkGrowsLinearly(work, 10)
+
+    @skipped_without_pin
+    def test_the_work_grows_linearly_in_the_number_of_variable_commands(self):
+        for line in (
+            'Set-Variable a@ @',
+            'Set-Item Variable:a@ @',
+            'Write-Host (Get-Variable a@).Value',
+            '$b@ = Get-Variable a@ -ValueOnly',
+            'Set-Variable b@ (Get-Variable a@).Value',
+        ):
+            with self.subTest(line):
+                self._assertResolvingRepeatedLinesGrowsLinearly(line)
+
+    @skipped_without_pin
+    def test_the_work_grows_linearly_beside_command_lookups_that_cannot_be_resolved(self):
+        self._assertResolvingRepeatedLinesGrowsLinearly(
+            "Set-Variable a@ @; $n = (Get-Command 'wr?te').Name",
+            above='Set-Item $q {1}',
+        )
+
+    @backlog
+    def test_the_work_grows_linearly_in_the_number_of_lookups_of_a_variable_name(self):
+        self._assertResolvingRepeatedLinesGrowsLinearly('Write-Host (Get-Variable a@).Name')
+
+    @backlog
+    def test_the_work_grows_linearly_in_the_number_of_lookups_of_an_engine_variable(self):
+        self._assertResolvingRepeatedLinesGrowsLinearly('Write-Host (Get-Variable PSHome).Value')

@@ -163,7 +163,7 @@ class Ps1ModelCache(ModelCacheBase):
         graph its reach model would not read.
         """
         return self._lazy('_world_reach', lambda: build_world_reach(
-            self.world_measurement, lambda: self.control_flow))
+            self.world_measurement, lambda: self.control_flow, lambda: self.read_version))
 
     @property
     def call_graph(self) -> Ps1CallGraph:

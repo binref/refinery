@@ -20,7 +20,7 @@ by the statement it stands in. A narrowed `Get-Command` keeps its object and los
 from __future__ import annotations
 
 from refinery.lib.scripts import Node, owning_field
-from refinery.lib.scripts.ps1.analysis.cache import model_cache
+from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache, model_cache
 from refinery.lib.scripts.ps1.analysis.environment import takes_a_read_the_environment_owns
 from refinery.lib.scripts.ps1.analysis.listing import (
     command_listing_holds_at,
@@ -46,7 +46,13 @@ from refinery.lib.scripts.ps1.ast import (
     switch_setting,
     unwrap_parens,
 )
-from refinery.lib.scripts.ps1.data import SESSION_VARIABLES, abbreviated_parameter, is_enumerable, is_type
+from refinery.lib.scripts.ps1.data import (
+    RUNTIME_VARIABLES,
+    SESSION_VARIABLES,
+    abbreviated_parameter,
+    is_enumerable,
+    is_type,
+)
 from refinery.lib.scripts.ps1.deobfuscation.substitution import substitute_field, substituted
 from refinery.lib.scripts.ps1.deobfuscation.typenames import VariableTypeAwareTransformer
 from refinery.lib.scripts.ps1.model import (
@@ -62,6 +68,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1Pipeline,
     Ps1PipelineElement,
     Ps1ScopeModifier,
+    Ps1Script,
     Ps1StringLiteral,
     Ps1Variable,
     Ps1VerbatimArgument,
@@ -130,6 +137,61 @@ _NAME_QUALIFIERS: dict[str, Ps1ScopeModifier] = {
     'private': Ps1ScopeModifier.PRIVATE,
     'script': Ps1ScopeModifier.SCRIPT,
 }
+
+#: The variables the engine owns. The analyses look for some of them by name.
+_ENGINE_VARIABLES = frozenset(name.lower() for name in (*SESSION_VARIABLES, *RUNTIME_VARIABLES))
+
+#: The models a question about the command table or the identity of a command reads.
+_COMMAND_MODELS = frozenset({'_world_reach'})
+
+#: The models a question about a listing of the variable table reads.
+_VARIABLE_MODELS = frozenset({'_variable_flow', '_variable_table_writes'})
+
+
+def _may_reveal(replacement: Node) -> bool:
+    """
+    Whether the analyses may read in *replacement* what they could not read in the lookup it stands
+    in for: a name written out, or a variable of the engine. A variable of the script, read or
+    assigned, tells them nothing that makes a command less trusted.
+    """
+    if isinstance(replacement, Ps1AssignmentExpression):
+        replacement = replacement.target or replacement
+    return not isinstance(replacement, Ps1Variable) or replacement.name.lower() in _ENGINE_VARIABLES
+
+
+class _HeldModels:
+    """
+    The models of a pinned cache that one walk of `Ps1WildcardResolution` reads across its own
+    rewrites. They are renewed once a rewrite that may reveal something (`_may_reveal`) stands in the
+    tree. A held answer is therefore never more permissive than that of a model built anew, though
+    it may be less so: a rewrite can take away the last call of a name an alias rebinds.
+    """
+
+    def __init__(self, cache: Ps1ModelCache):
+        self._cache = cache
+        self._held: frozenset[str] = frozenset()
+        self._revealing: list[Node] = []
+
+    def note(self, replacement: Node) -> None:
+        """
+        Take note of a rewrite. What a `visit_X` method returns is installed only after it returned,
+        so *replacement* need not stand in the tree yet.
+        """
+        if _may_reveal(replacement):
+            self._revealing.append(replacement)
+
+    def read(self, models: frozenset[str]) -> Ps1ModelCache:
+        """
+        The cache, holding *models* of a tree in which nothing was revealed since.
+        """
+        waiting = [node for node in self._revealing if node.parent is None]
+        if len(waiting) < len(self._revealing):
+            self._revealing = waiting
+            self._held = frozenset()
+        if not models <= self._held:
+            self._held |= models
+            self._cache.renew(*sorted(self._held))
+        return self._cache
 
 
 def _expresses_every_effect(cmd: Ps1CommandInvocation, command: str) -> bool:
@@ -252,47 +314,70 @@ def _output_is_collected(node: Node) -> bool:
 
 class Ps1WildcardResolution(VariableTypeAwareTransformer):
 
+    def __init__(self):
+        super().__init__()
+        self._held: _HeldModels | None = None
+
+    def visit_Ps1Script(self, node: Ps1Script):
+        with model_cache(self, node).pinned() as cache:
+            self._held = _HeldModels(cache)
+            try:
+                self.generic_visit(node)
+            finally:
+                self._held = None
+
+    def _models(self, site: Node, models: frozenset[str]) -> Ps1ModelCache:
+        return model_cache(self, site) if self._held is None else self._held.read(models)
+
+    def _rewritten(self, replacement: Node | None) -> Node | None:
+        """
+        Every rewrite of this pass goes through here: *replacement*, noted for the held models.
+        """
+        if replacement is not None and self._held is not None:
+            self._held.note(replacement)
+        return replacement
+
     def visit_Ps1MemberAccess(self, node: Ps1MemberAccess):
         self.generic_visit(node)
         replacement = (
             self._try_resolve_variable_value(node)
             or self._try_resolve_listed_name(node)
         )
-        return substituted(
+        return self._rewritten(substituted(
             node,
             replacement,
             flow=self._flow,
             options=self.options,
-        )
+        ))
 
     def visit_Ps1InvokeMember(self, node: Ps1InvokeMember):
         self.generic_visit(node)
-        return substituted(
+        return self._rewritten(substituted(
             node,
             self._try_resolve_lookup_used_as_a_name(node),
             flow=self._flow,
             options=self.options,
-        )
+        ))
 
     def visit_Ps1Pipeline(self, node: Ps1Pipeline):
         self.generic_visit(node)
-        return substituted(
+        return self._rewritten(substituted(
             node,
             self._try_resolve_narrowed_command_listing(node),
             flow=self._flow,
             options=self.options,
-        )
+        ))
 
     def visit_Ps1CommandInvocation(self, node: Ps1CommandInvocation):
         self.generic_visit(node)
         self._try_resolve_command_run_by_a_lookup(node)
         replacement = self._try_resolve_get_variable_value_only(node)
         if replacement is not None:
-            return substituted(node, replacement, flow=self._flow, options=self.options)
-        return substituted(node, self._try_resolve_set_variable(node))
+            return self._rewritten(substituted(node, replacement, flow=self._flow, options=self.options))
+        return self._rewritten(substituted(node, self._try_resolve_set_variable(node)))
 
     def _runs_what_it_names(self, invocation: Ps1CommandInvocation) -> bool:
-        return model_cache(self, invocation).world_reach.may_trust_invocation(invocation)
+        return self._models(invocation, _COMMAND_MODELS).world_reach.may_trust_invocation(invocation)
 
     def _command_listed_by(
         self,
@@ -320,7 +405,7 @@ class Ps1WildcardResolution(VariableTypeAwareTransformer):
         if name is None:
             return None
         patterns = [pattern for pattern in (selection.name, narrowing and narrowing.pattern) if pattern]
-        if not command_listing_holds_at(invocation, patterns, model_cache(self, invocation)):
+        if not command_listing_holds_at(invocation, patterns, self._models(invocation, _COMMAND_MODELS)):
             return None
         return name
 
@@ -372,7 +457,9 @@ class Ps1WildcardResolution(VariableTypeAwareTransformer):
         listed = self._command_listed_by(inner)
         if listed is None:
             return
-        if substitute_field(node, 'name', make_string_literal(listed)):
+        replacement = make_string_literal(listed)
+        if substitute_field(node, 'name', replacement):
+            self._rewritten(replacement)
             self.mark_changed()
 
     def _looks_up_commands(self, call: Ps1InvokeMember) -> bool:
@@ -403,7 +490,7 @@ class Ps1WildcardResolution(VariableTypeAwareTransformer):
         name = listed_command(selection)
         if name is None:
             return None
-        if not command_listing_holds_at(call, [selection.name], model_cache(self, call)):
+        if not command_listing_holds_at(call, [selection.name], self._models(call, _COMMAND_MODELS)):
             return None
         return name
 
@@ -477,7 +564,7 @@ class Ps1WildcardResolution(VariableTypeAwareTransformer):
             return None
         if not self._runs_what_it_names(where):
             return None
-        if not member_listing_holds_at(pipeline, model_cache(self, pipeline)):
+        if not member_listing_holds_at(pipeline, self._models(pipeline, _COMMAND_MODELS)):
             return None
         selection = member_selection(stages, self._type_of_variable)
         if selection is None:
@@ -510,7 +597,7 @@ class Ps1WildcardResolution(VariableTypeAwareTransformer):
         """
         if is_wildcard_pattern(written):
             listed = listed_variable(written)
-            if listed is None or not variable_listing_holds_at(written, site, model_cache(self, site)):
+            if listed is None or not variable_listing_holds_at(written, site, self._models(site, _VARIABLE_MODELS)):
                 return None
             return listed
         literal = literal_name(written)
@@ -632,7 +719,7 @@ class Ps1WildcardResolution(VariableTypeAwareTransformer):
         typed = resolve_expression_type(Ps1Variable(offset=site.offset, name=name))
         if typed is None or is_enumerable(typed) is not False:
             return False
-        return variable_listing_holds_at(name, site, model_cache(self, site))
+        return variable_listing_holds_at(name, site, self._models(site, _VARIABLE_MODELS))
 
     def _try_resolve_set_variable(
         self,

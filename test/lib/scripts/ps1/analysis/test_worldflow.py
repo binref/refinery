@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import TestBase, lines_executed, opportunity
+from test import TestBase, lines_executed, opportunity, skipped_without_pin
 
 from refinery.lib.scripts import set_body
 from refinery.lib.scripts.analysis.cfg import reachable_forward_from_any
@@ -49,6 +49,19 @@ class TestPs1WorldReachIsBoundToTheTreeItMeasured(TestBase):
         opener = Ps1Parser('Invoke-Expression $env:PAYLOAD').parse().body[0]
         set_body(script, [*script.body, opener])
         self.assertFalse(reach.closed_for_the_whole_run)
+        self.assertFalse(reach.closed_at(read))
+        self.assertFalse(reach.may_trust_command_name_at('write-host', read))
+
+    @skipped_without_pin
+    def test_a_grant_stands_across_an_edit_while_the_cache_holds_the_model_and_no_longer(self):
+        script = Ps1Parser('Write-Host 4').parse()
+        models = Ps1ModelCache(script)
+        read = script.body[0]
+        with models.pinned():
+            reach = models.world_reach
+            set_body(script, [*script.body, Ps1Parser('Write-Host done').parse().body[0]])
+            self.assertTrue(models.world_reach.closed_at(read))
+            self.assertTrue(models.world_reach.may_trust_command_name_at('write-host', read))
         self.assertFalse(reach.closed_at(read))
         self.assertFalse(reach.may_trust_command_name_at('write-host', read))
 

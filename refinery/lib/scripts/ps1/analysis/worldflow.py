@@ -70,6 +70,7 @@ whole-run verdict this model exists to replace — and are stated rather than le
 """
 from __future__ import annotations
 
+from functools import partial
 from types import MappingProxyType
 from typing import Callable, Collection, Mapping, NamedTuple
 
@@ -206,8 +207,11 @@ class Ps1WorldReach:
     `refinery.lib.scripts.ps1.analysis.cache.Ps1ModelCache` slot never sees a stale one, since the
     cache rebuilds it on the same version bump. A pass that instead captures the wrapper and holds
     it across its own edits reads `False` from the first edit on: it loses recall until the next
-    pass rebuilds against the changed tree, never soundness. A rootless synthetic wrapper
-    carries no stamp and so never goes stale — it has no tree to change under it.
+    pass rebuilds against the changed tree, never soundness. Only a pass that has the cache hold its
+    models (`refinery.lib.scripts.modelcache.ModelCacheBase.pinned`) reads the answers for the tree
+    the pin holds them of, and it owes the pin's own condition: that its edits make no answer too
+    permissive. A rootless synthetic wrapper carries no stamp and so never goes stale — it has no
+    tree to change under it.
     """
 
     def __init__(
@@ -223,6 +227,7 @@ class Ps1WorldReach:
         shadow_poisoned: Ps1CommandShadows | None = None,
         refuse: bool = False,
         build_version: int = 0,
+        read_version: Callable[[], int] | None = None,
     ):
         self._world = world
         self._root = root
@@ -234,16 +239,22 @@ class Ps1WorldReach:
         self._shadow_poisoned = shadow_poisoned
         self._refuse = refuse
         self._build_version = build_version
+        self._read_version = read_version
 
     @property
     def _stale(self) -> bool:
         """
         Whether the tree has changed since this reach model was built, so its every answer is about
-        a script that no longer stands. A wrapper carrying a `root` — one `build_world_reach` made —
-        notices; a rootless one built around a synthetic world cannot, and answers from the leaf
-        forever, which is what a caller that never named a tree wants.
+        a script that no longer stands, unless the cache that serves it holds it for that very tree
+        (`refinery.lib.scripts.modelcache.ModelCacheBase.read_version`). A wrapper carrying a `root`
+        — one `build_world_reach` made — notices; a rootless one built around a synthetic world
+        cannot, and answers from the leaf forever, which is what a caller that never named a tree
+        wants.
         """
-        return self._root is not None and tree_version(self._root) != self._build_version
+        if self._root is None:
+            return False
+        version = tree_version(self._root) if self._read_version is None else self._read_version()
+        return version != self._build_version
 
     @property
     def closed_for_the_whole_run(self) -> bool:
@@ -499,6 +510,7 @@ def _runs_in_place(owner: Node) -> Ps1CommandInvocation | None:
 def build_world_reach(
     measurement: Ps1WorldMeasurement,
     control_flow_of: Callable[[], ControlFlowModel],
+    read_version: Callable[[], int] | None = None,
 ) -> Ps1WorldReach:
     """
     The flow-sensitive world for `measurement.root`, over its whole-run verdict, its opener
@@ -537,23 +549,31 @@ def build_world_reach(
     measurement was taken at, so each notices the tree changing under a pass that holds it. A
     measurement already stale against the current tree is refused whole: its opener list may miss a
     leak an edit introduced, and stamping the stale version makes the wrapper read stale at once, so
-    no answer is trusted.
+    no answer is trusted. *read_version* is the version the cache serving the wrapper answers for,
+    the current one of the tree where none is given.
     """
     world = measurement.world
     root = measurement.root
     version = measurement.build_version
+    reach = partial(
+        Ps1WorldReach,
+        world,
+        root=root,
+        build_version=version,
+        read_version=read_version,
+    )
     table_sourced = bool(measurement.command_openers or measurement.table_writers)
     unordered = Ps1Flood(sourced=table_sourced)
     if tree_version(root) != version:
-        return Ps1WorldReach(world, root=root, table_flood=unordered, refuse=True, build_version=version)
+        return reach(table_flood=unordered, refuse=True)
     if world.closed_for_the_whole_run and not measurement.shadow_sites and not table_sourced:
-        return Ps1WorldReach(world, root=root, build_version=version)
+        return reach()
     if root.process_block is not None or _names_own_path(root):
-        return Ps1WorldReach(world, root=root, table_flood=unordered, refuse=True, build_version=version)
+        return reach(table_flood=unordered, refuse=True)
     control_flow = control_flow_of()
     root_graph = control_flow.graph_of(root)
     if root_graph is None:
-        return Ps1WorldReach(world, root=root, table_flood=unordered, refuse=True, build_version=version)
+        return reach(table_flood=unordered, refuse=True)
     type_refuse = False
     command_refuse = False
     table_refuse = False
@@ -608,9 +628,7 @@ def build_world_reach(
     command_poisoned, command_only_by = _flood_positions(root_graph, command_sources, command_standing)
     table_poisoned, table_only_by = _flood_positions(root_graph, table_sources, table_standing)
     named = frozenset(site.name for site in binding_sites)
-    return Ps1WorldReach(
-        world,
-        root=root,
+    return reach(
         control_flow=control_flow,
         type_flood=Ps1Flood(poisoned, only_by, type_refuse, bool(sources)),
         trust_flood=Ps1Flood(poisoned, only_by, command_refuse, bool(sources)),
@@ -618,7 +636,6 @@ def build_world_reach(
         table_flood=Ps1Flood(table_poisoned, table_only_by, table_refuse, table_sourced, named),
         shadow_poisoned=_flood_shadow_sites(
             (*measurement.shadow_sites, *binding_sites), control_flow, root_graph),
-        build_version=version,
     )
 
 
