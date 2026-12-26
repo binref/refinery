@@ -10,7 +10,11 @@ class qr(Unit):
 
     This unit uses a pure-Python QR decoder that supports standard QR codes (versions 1-40,
     all error correction levels and encoding modes). The only external dependency is Pillow
-    for image loading.
+    for image loading. Text in Kanji is returned as Shift-JIS, and Chinese text as GB2312.
+
+    A message can be split across a series of QR codes, which the specification calls structured
+    append. Each code of a series is a separate output with the meta variables `part`, which
+    counts from 1, `parts`, and `series`, a number that all codes of the same series share.
     """
     @classmethod
     def handles(cls, data) -> bool | None:
@@ -24,12 +28,24 @@ class qr(Unit):
         return Image
 
     def process(self, data):
-        from refinery.lib import qr
+        from refinery.lib.qr.reader import codes
         try:
             img = self._image.open(MemoryFile(data, output=bytes))
         except ImportError:
             raise
         except Exception:
             raise ValueError('the input data is not recognized as an image')
-        for payload in qr.load(img):
-            yield payload
+        for code in codes(img):
+            if code.unknown is not None:
+                self.log_warn(F'the payload is incomplete: it continues with text of unknown kind {code.unknown}')
+            if not code.payload:
+                continue
+            if (series := code.series) is None:
+                yield code.payload
+            else:
+                yield self.labelled(
+                    code.payload,
+                    part=series.part,
+                    parts=series.parts,
+                    series=series.identifier,
+                )

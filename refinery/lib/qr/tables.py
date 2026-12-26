@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import enum
 
-from typing import Callable, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
 
 class ECLevel(enum.IntEnum):
@@ -33,6 +33,48 @@ class ECBlockInfo(NamedTuple):
 
 def version_size(version: int) -> int:
     return 4 * version + 17
+
+
+def size_version(size: int) -> int:
+    return (size - 17) // 4
+
+
+FINDER_SIZE = 7
+"""
+The width of a finder pattern in modules.
+"""
+
+TIMING_LINE = 6
+"""
+The row and the column whose modules alternate between two finder patterns.
+"""
+
+
+def finder_corners(size: int) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
+    """
+    The row and the column of the first module of each finder pattern: the one in the corner that two
+    sides of the code share, the one to its right, and the one below it.
+    """
+    far = size - FINDER_SIZE
+    return (0, 0), (0, far), (far, 0)
+
+
+def fixed_modules(size: int) -> Iterator[tuple[int, int, bool]]:
+    """
+    The row and the column of modules that are the same in every code of this size, and whether they
+    are dark: those of the finder patterns, the timing patterns and the last alignment pattern.
+    """
+    for top, left in finder_corners(size):
+        for row in range(FINDER_SIZE):
+            for column in range(FINDER_SIZE):
+                yield top + row, left + column, max(abs(row - 3), abs(column - 3)) != 2
+    for k in range(FINDER_SIZE + 1, size - FINDER_SIZE - 1):
+        yield TIMING_LINE, k, k % 2 == 0
+        yield k, TIMING_LINE, k % 2 == 0
+    if centers := ALIGNMENT_POSITIONS[size_version(size)]:
+        for row in range(-2, 3):
+            for column in range(-2, 3):
+                yield centers[-1] + row, centers[-1] + column, max(abs(row), abs(column)) != 1
 
 
 ALIGNMENT_POSITIONS: dict[int, list[int]] = {

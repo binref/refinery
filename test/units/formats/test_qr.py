@@ -7,7 +7,7 @@ import unittest
 
 import refinery.lib.qr as qrlib
 
-from ... import TestBase, backlog, lines_executed, todo
+from ... import TestBase, lines_executed
 from .. import TestUnitBase
 
 _NUMERIC_V1_M = (
@@ -323,6 +323,34 @@ def _build_synthetic_qr(
     return modules
 
 
+def _picture_of(modules: list[list[bool]]):
+    from PIL import Image, ImageOps
+    size = len(modules)
+    image = Image.frombytes('L', (size, size), bytes(0 if dark else 255 for row in modules for dark in row))
+    image = ImageOps.expand(image, 4, 255)
+    return image.resize((image.width * 6, image.height * 6), Image.Resampling.NEAREST)
+
+
+def _picture_of_bits(bits: list[int]) -> bytes:
+    from refinery.lib.qr.tables import ECLevel
+    stream = io.BytesIO()
+    _picture_of(_build_synthetic_qr(1, ECLevel.L, 0, bits)).save(stream, 'PNG')
+    return stream.getvalue()
+
+
+def _encode_text(text: bytes) -> list[int]:
+    return _encode_bits(0b0100, (len(text), 8), *((byte, 8) for byte in text))
+
+
+def _encode_alphanumeric(text: str) -> list[int]:
+    from refinery.lib.qr.tables import ALPHANUMERIC_CHARSET
+    values = [ALPHANUMERIC_CHARSET.index(letter) for letter in text]
+    pairs = [(high * 45 + low, 11) for high, low in zip(values[::2], values[1::2])]
+    if len(values) % 2:
+        pairs.append((values[-1], 6))
+    return _encode_bits(0b0010, (len(text), 9), *pairs)
+
+
 def _encode_bits(mode: int, *values: tuple[int, int]) -> list[int]:
     bits: list[int] = []
     for val, width in [(mode, 4)] + list(values):
@@ -349,6 +377,32 @@ class TestQRDecoder(TestUnitBase):
     def test_every_image_of_one_run_is_decoded(self):
         images = [base64.b64decode(_BYTE_V7_M), base64.b64decode(_NUMERIC_V1_M)]
         self.assertEqual(images | self.load() | [], [b'A' * 120, b'01234567890123'])
+
+    def test_codes_of_a_series_carry_their_part_the_number_of_parts_and_the_series_id(self):
+        images = [
+            _picture_of_bits(_encode_bits(0b0011, (part - 1, 4), (2 - 1, 4), (0x55, 8)) + _encode_text(text))
+            for part, text in ((2, b'world'), (1, b'hello'))
+        ]
+        chunks = images | self.load() | []
+        self.assertEqual(
+            [(bytes(chunk), chunk['part'], chunk['parts'], chunk['series']) for chunk in chunks],
+            [(b'world', 2, 2, 0x55), (b'hello', 1, 2, 0x55)])
+
+    def test_a_code_that_belongs_to_no_series_carries_no_part_number(self):
+        chunk, = [base64.b64decode(_NUMERIC_V1_M)] | self.load() | []
+        self.assertNotIn('part', chunk.meta.keys())
+
+    def test_a_code_that_holds_only_text_of_an_unknown_kind_gives_no_output_but_a_warning(self):
+        data = _picture_of_bits(_encode_bits(0b1111, (0xAA, 8)))
+        with self.load_logged() as (unit, messages):
+            self.assertEqual(list(unit.process(data)), [])
+        self.assertTrue(any('incomplete' in message for message in messages), messages)
+
+    def test_text_of_an_unknown_kind_ends_the_payload_with_a_warning(self):
+        data = _picture_of_bits(_encode_text(b'known') + _encode_bits(0b1111, (0xAA, 8)))
+        with self.load_logged() as (unit, messages):
+            self.assertEqual([bytes(payload) for payload in unit.process(data)], [b'known'])
+        self.assertTrue(any('incomplete' in message for message in messages), messages)
 
 
 class TestQRLibrary(unittest.TestCase):
@@ -579,6 +633,37 @@ class TestQRLibrary(unittest.TestCase):
         result = decode_qr_grid(modules, 1)
         self.assertEqual(result, b'AB')
 
+    def test_chinese_text_is_returned_as_gb2312(self):
+        text = '\u4e2d\u6587\u4e8c\u7ef4\u7801'
+        values = []
+        for high, low in zip(*[iter(text.encode('gb2312'))] * 2):
+            values.append(((high - (0xA1 if high < 0xB0 else 0xA6)) * 0x60 + low - 0xA1, 13))
+        data = _picture_of_bits(_encode_bits(0b1101, (1, 4), (len(text), 8), *values))
+        self.assertEqual(qrlib.load(self._opened(data)), [text.encode('gb2312')])
+
+    def test_a_percent_sign_separates_the_fields_of_product_data_in_alphanumeric_text(self):
+        data = _picture_of_bits(_encode_bits(0b0101) + _encode_alphanumeric('10AB%21C%%D'))
+        self.assertEqual(qrlib.load(self._opened(data)), [b'10AB\x1D21C%D'])
+
+    def test_a_percent_sign_in_plain_bytes_of_product_data_stays(self):
+        data = _picture_of_bits(_encode_bits(0b0101) + _encode_text(b'10AB%21'))
+        self.assertEqual(qrlib.load(self._opened(data)), [b'10AB%21'])
+
+    def test_a_percent_sign_in_alphanumeric_text_without_product_data_stays(self):
+        data = _picture_of_bits(_encode_alphanumeric('50%%OFF%'))
+        self.assertEqual(qrlib.load(self._opened(data)), [b'50%%OFF%'])
+
+    def test_the_industry_indicator_comes_before_the_payload(self):
+        for value, indicator in ((37, b'37'), (5, b'05'), (ord('a') + 100, b'a')):
+            with self.subTest(indicator=indicator):
+                data = _picture_of_bits(_encode_bits(0b1001, (value, 8)) + _encode_text(b'hello'))
+                self.assertEqual(qrlib.load(self._opened(data)), [indicator + b'hello'])
+
+    @staticmethod
+    def _opened(data: bytes):
+        from PIL import Image
+        return Image.open(io.BytesIO(data))
+
     def test_format_info_unreadable(self):
         from refinery.lib.qr.decode import read_format_info
         from refinery.lib.qr.tables import version_size
@@ -587,197 +672,19 @@ class TestQRLibrary(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_format_info(modules)
 
-    def test_scan_line_end_of_line_pattern(self):
-        from refinery.lib.qr.locate import _scan_line_for_patterns
-        line = ([False] * 5
-              + [True] * 1 + [False] * 1 + [True] * 3
-              + [False] * 1 + [True] * 1)
-        result = _scan_line_for_patterns(line, 0.0, True)
-        self.assertIsInstance(result, list)
-
-    def test_scan_line_vertical_pattern(self):
-        from refinery.lib.qr.locate import _scan_line_for_patterns
-        line = ([False] * 2
-              + [True] * 1 + [False] * 1 + [True] * 3
-              + [False] * 1 + [True] * 1 + [False] * 2)
-        result = _scan_line_for_patterns(line, 5.0, False)
-        for fp in result:
-            self.assertEqual(fp.x, 5.0)
-
-    def test_cross_check_vertical_at_top_boundary(self):
-        from refinery.lib.qr.locate import _cross_check_vertical
-        # Pattern touching top edge: dark extends to row 0
-        matrix = [[False] * 15 for _ in range(15)]
-        # Build 1:1:3:1:1 vertical pattern centered at row 4
-        for r in range(0, 1):
-            matrix[r][7] = True
-        for r in range(1, 2):
-            matrix[r][7] = False
-        for r in range(2, 5):
-            matrix[r][7] = True
-        for r in range(5, 6):
-            matrix[r][7] = False
-        for r in range(6, 7):
-            matrix[r][7] = True
-        result = _cross_check_vertical(matrix, 7, 3, 7)
-        self.assertIsInstance(result, float)
-
-    def test_cross_check_horizontal_at_left_boundary(self):
-        from refinery.lib.qr.locate import _cross_check_horizontal
-        matrix = [[False] * 15 for _ in range(15)]
-        for c in range(0, 1):
-            matrix[7][c] = True
-        for c in range(1, 2):
-            matrix[7][c] = False
-        for c in range(2, 5):
-            matrix[7][c] = True
-        for c in range(5, 6):
-            matrix[7][c] = False
-        for c in range(6, 7):
-            matrix[7][c] = True
-        result = _cross_check_horizontal(matrix, 3, 7, 7)
-        self.assertIsInstance(result, float)
-
-    def test_cross_check_vertical_dark_to_bottom(self):
-        from refinery.lib.qr.locate import _cross_check_vertical
-        matrix = [[False] * 10 for _ in range(10)]
-        for r in range(5, 10):
-            matrix[r][5] = True
-        result = _cross_check_vertical(matrix, 5, 7, 7)
-        self.assertEqual(result, -1)
-
-    def test_cross_check_horizontal_dark_to_right(self):
-        from refinery.lib.qr.locate import _cross_check_horizontal
-        matrix = [[False] * 10 for _ in range(10)]
-        for c in range(5, 10):
-            matrix[5][c] = True
-        result = _cross_check_horizontal(matrix, 7, 5, 7)
-        self.assertEqual(result, -1)
-
-    def test_cross_check_diagonal_top_left_boundary(self):
-        from refinery.lib.qr.locate import _cross_check_diagonal
-        matrix = [[True] * 5 for _ in range(5)]
-        matrix[0][0] = False
-        self.assertFalse(_cross_check_diagonal(matrix, 1, 1, 7))
-
-    def test_cluster_single_candidates(self):
-        from refinery.lib.qr.locate import FinderPattern, _cluster_candidates
-        c1 = FinderPattern(10.0, 10.0, 2.0)
-        result = _cluster_candidates([c1])
-        self.assertEqual(len(result), 1)
-
-    def test_order_finders_d01_longest(self):
-        from refinery.lib.qr.locate import FinderPattern, _order_finders
-        f0 = FinderPattern(0.0, 0.0, 1.0)
-        f1 = FinderPattern(20.0, 0.0, 1.0)
-        f2 = FinderPattern(10.0, 5.0, 1.0)
-        tl, tr, bl = _order_finders([f0, f1, f2])
-        self.assertIs(tl, f2)
-
-    def test_order_finders_d02_longest(self):
-        from refinery.lib.qr.locate import FinderPattern, _order_finders
-        # d02 = dist(f0, f2) must be strictly longest
-        # f0=(0,0), f1=(3,5), f2=(20,0): d01≈5.83, d02=20, d12≈17.7
-        f0 = FinderPattern(0.0, 0.0, 1.0)
-        f1 = FinderPattern(3.0, 5.0, 1.0)
-        f2 = FinderPattern(20.0, 0.0, 1.0)
-        tl, tr, bl = _order_finders([f0, f1, f2])
-        self.assertIs(tl, f1)
-
-    def test_order_finders_d12_longest(self):
-        from refinery.lib.qr.locate import FinderPattern, _order_finders
-        f0 = FinderPattern(5.0, 5.0, 1.0)
-        f1 = FinderPattern(0.0, 0.0, 1.0)
-        f2 = FinderPattern(20.0, 0.0, 1.0)
-        tl, tr, bl = _order_finders([f0, f1, f2])
-        self.assertIs(tl, f0)
-
-    def test_order_finders_negative_cross_product(self):
-        from refinery.lib.qr.locate import FinderPattern, _order_finders
-        # d01 is longest, so top_left = f2, a=f0, b=f1
-        # Need cross_product_sign(f2, f0, f1) <= 0
-        # f2=(10,5), f0=(0,10), f1=(20,10): cross = (0-10)*(10-5) - (10-5)*(20-10) = -50-50 = -100 < 0
-        f0 = FinderPattern(0.0, 10.0, 1.0)
-        f1 = FinderPattern(20.0, 10.0, 1.0)
-        f2 = FinderPattern(10.0, 5.0, 1.0)
-        tl, tr, bl = _order_finders([f0, f1, f2])
-        self.assertIs(tl, f2)
-        self.assertIs(tr, f1)
-        self.assertIs(bl, f0)
-
-    def test_check_alignment_at_edges(self):
-        from refinery.lib.qr.locate import _check_alignment_at
-        matrix = [[True] * 5 for _ in range(5)]
-        self.assertFalse(_check_alignment_at(matrix, 0, 0))
-        small = [[True] * 3 for _ in range(3)]
-        self.assertFalse(_check_alignment_at(small, 1, 1))
-
-    def test_check_alignment_at_correct_pattern(self):
-        from refinery.lib.qr.locate import _check_alignment_at
-        m = [[False] * 7 for _ in range(7)]
-        cx, cy = 3, 3
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                if dx == 0 and dy == 0:
-                    m[cy + dy][cx + dx] = True
-                elif abs(dx) == 2 or abs(dy) == 2:
-                    m[cy + dy][cx + dx] = True
-                else:
-                    m[cy + dy][cx + dx] = False
-        self.assertTrue(_check_alignment_at(m, cx, cy))
-        m[cy][cx] = False
-        self.assertFalse(_check_alignment_at(m, cx, cy))
-
-    def test_select_triplets_four_finders(self):
-        from refinery.lib.qr.locate import FinderPattern, _select_triplets
-        finders = [
-            FinderPattern(0.0, 0.0, 2.0),
-            FinderPattern(20.0, 0.0, 2.0),
-            FinderPattern(0.0, 20.0, 2.0),
-            FinderPattern(20.0, 20.0, 2.0),
-        ]
-        result = _select_triplets(finders)
-        self.assertGreaterEqual(len(result), 1)
-        self.assertEqual(len(result[0]), 3)
-
-    def test_select_triplets_degenerate(self):
-        from refinery.lib.qr.locate import FinderPattern, _select_triplets
-        finders = [
-            FinderPattern(0.0, 0.0, 2.0),
-            FinderPattern(0.0, 0.0, 2.0),
-            FinderPattern(0.0, 0.0, 2.0),
-            FinderPattern(0.0, 0.0, 2.0),
-        ]
-        result = _select_triplets(finders)
-        self.assertGreaterEqual(len(result), 1)
-
-    def test_perspective_transform_identity(self):
-        from refinery.lib.qr.locate import _perspective_transform, _transform_point
-        pts = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
-        coeffs = _perspective_transform(pts, pts)
-        px, py = _transform_point(coeffs, 0.5, 0.5)
-        self.assertAlmostEqual(px, 0.5, places=3)
-        self.assertAlmostEqual(py, 0.5, places=3)
-
-    def test_transform_point_near_zero_denom(self):
-        from refinery.lib.qr.locate import _transform_point
-        coeffs = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
-        px, py = _transform_point(coeffs, 0.5, 0.5)
-        self.assertAlmostEqual(px, 0.5, places=3)
-
     def test_binarize_small_image(self):
         from PIL import Image
-        from refinery.lib.qr.locate import _binarize
+        from refinery.lib.qr.binarize import binarize, rows_of
         img = Image.new('L', (20, 20), 128)
-        result = _binarize(img)
+        result = rows_of(binarize(img))
         self.assertEqual(len(result), 20)
         self.assertEqual(len(result[0]), 20)
 
     def test_binarize_even_block_size(self):
         from PIL import Image
-        from refinery.lib.qr.locate import _binarize
+        from refinery.lib.qr.binarize import binarize, rows_of
         img = Image.new('L', (64, 64), 200)
-        result = _binarize(img)
+        result = rows_of(binarize(img))
         self.assertEqual(len(result), 64)
 
     def test_version_mismatch_decode(self):
@@ -796,24 +703,11 @@ class TestQRLibrary(unittest.TestCase):
         blocks = _deinterleave_blocks(bytearray(196), 7, ECLevel.Q)
         self.assertEqual(len(blocks), 6)
 
-    def test_sample_grid_out_of_bounds(self):
-        from PIL import Image
-        from refinery.lib.qr.locate import (
-            _sample_grid, FinderPattern, _binarize,
-        )
-        img = Image.new('L', (25, 25), 255)
-        matrix = _binarize(img)
-        tl = FinderPattern(3.5, 3.5, 1.0)
-        tr = FinderPattern(17.5, 3.5, 1.0)
-        bl = FinderPattern(3.5, 17.5, 1.0)
-        grid = _sample_grid(matrix, tl, tr, bl, 1)
-        self.assertEqual(grid.version, 1)
-
     def test_error_correction_recovers_flipped_data_modules(self):
         from refinery.lib.qr.decode import (
             decode_qr_grid, _build_function_pattern_mask)
-        from refinery.lib.qr.locate import locate_qr_codes
-        grids = locate_qr_codes(_png(_NUMERIC_V1_M))
+        from refinery.lib.qr.reader import codes
+        grids = codes(_png(_NUMERIC_V1_M))
         self.assertEqual(len(grids), 1)
         grid = grids[0]
         function_mask = _build_function_pattern_mask(grid.version, grid.size)
@@ -833,9 +727,9 @@ class TestQRLibrary(unittest.TestCase):
 
     def test_version_info_misread_overridden_by_grid(self):
         from refinery.lib.qr.decode import decode_qr_grid, read_version_info
-        from refinery.lib.qr.locate import locate_qr_codes
+        from refinery.lib.qr.reader import codes
         from refinery.lib.qr.tables import VERSION_INFO_STRINGS
-        grids = locate_qr_codes(_png(_BYTE_V7_M))
+        grids = codes(_png(_BYTE_V7_M))
         self.assertEqual(len(grids), 1)
         grid = grids[0]
         size = grid.size
@@ -936,17 +830,17 @@ class TestQRLibrary(unittest.TestCase):
 
     def test_a_version_7_code_enlarged_by_whole_factors_is_sampled_exactly_as_drawn(self):
         from PIL import Image
-        from refinery.lib.qr.locate import locate_qr_codes
+        from refinery.lib.qr.reader import codes
         base = _png(_BYTE_V7_M).convert('L')
         drawn = _modules_drawn_in(_BYTE_V7_M)
         for scale in (1, 2, 3, 5, 8):
             with self.subTest(scale=scale):
                 big = base.resize((base.width * scale, base.height * scale), Image.Resampling.NEAREST)
-                self.assertEqual([grid.modules for grid in locate_qr_codes(big)], [drawn])
+                self.assertEqual([grid.modules for grid in codes(big)], [drawn])
 
     def test_a_version_7_code_enlarged_with_interpolation_is_sampled_exactly_as_drawn(self):
         from PIL import Image
-        from refinery.lib.qr.locate import locate_qr_codes
+        from refinery.lib.qr.reader import codes
         base = _png(_BYTE_V7_M).convert('L')
         drawn = _modules_drawn_in(_BYTE_V7_M)
         for method in (Image.Resampling.BILINEAR, Image.Resampling.BICUBIC, Image.Resampling.LANCZOS):
@@ -954,7 +848,7 @@ class TestQRLibrary(unittest.TestCase):
                 with self.subTest(method=method.name, factor=factor):
                     side = int(base.width * factor)
                     big = base.resize((side, side), method)
-                    self.assertEqual([grid.modules for grid in locate_qr_codes(big)], [drawn])
+                    self.assertEqual([grid.modules for grid in codes(big)], [drawn])
 
     def test_a_finder_whose_light_ring_is_broken_by_two_dark_pixels_on_its_diagonal_is_found(self):
         image = _enlarged_with_inverted_pixels(_NUMERIC_V1_M, 10, (162, 22), (166, 26))
@@ -996,9 +890,9 @@ class TestQRLibrary(unittest.TestCase):
         self.assertEqual(qrlib.load(base.resize((side, side), Image.Resampling.BILINEAR)), [b'A' * 120])
 
     def test_a_code_with_2_pixel_modules_and_an_inverted_pixel_in_a_finder_center_is_sampled_exactly_as_drawn(self):
-        from refinery.lib.qr.locate import locate_qr_codes
+        from refinery.lib.qr.reader import codes
         image = _enlarged_with_inverted_pixels(_NUMERIC_V1_M, 2, (8, 8))
-        self.assertEqual([grid.modules for grid in locate_qr_codes(image)], [_modules_drawn_in(_NUMERIC_V1_M)])
+        self.assertEqual([grid.modules for grid in codes(image)], [_modules_drawn_in(_NUMERIC_V1_M)])
 
     def test_alphanumeric_out_of_range_is_safe(self):
         from refinery.lib.qr.tables import ECLevel
@@ -1020,73 +914,69 @@ class TestQRLibraryWork(TestBase):
         image = _enlarged_with_a_light_line_across_the_top_of_a_finder(_NUMERIC_V1_M, 5, 2, 2)
         self.assertEqual(qrlib.load(image), [b'01234567890123'])
 
-    @backlog
     def test_a_code_whose_finder_has_a_light_line_two_pixels_high_across_the_top_of_its_center_decodes(self):
         image = _enlarged_with_a_light_line_across_the_top_of_a_finder(_NUMERIC_V1_M, 4, 9, 2)
         self.assertEqual(qrlib.load(image), [b'01234567890123'])
 
-    @backlog
     def test_a_code_whose_finder_has_a_light_line_two_pixels_wide_down_the_left_of_its_center_decodes(self):
         image = _enlarged_with_a_light_line_down_a_finder(_NUMERIC_V1_M, 6, 15, 2)
         self.assertEqual(qrlib.load(image), [b'01234567890123'])
 
-    @todo
     def test_a_code_whose_finder_has_a_light_line_two_pixels_wide_from_its_top_edge_into_its_center_decodes(self):
         image = _enlarged_with_a_filled_box(_NUMERIC_V1_M, 7, 255, 35, 7, 2, 32)
         self.assertEqual(qrlib.load(image), [b'01234567890123'])
 
-    @todo
     def test_a_code_with_a_dark_line_down_the_light_ring_of_its_last_alignment_pattern_is_sampled_exactly_as_drawn(self):
-        from refinery.lib.qr.locate import locate_qr_codes
+        from refinery.lib.qr.reader import codes
         image = _enlarged_with_a_filled_box(_BYTE_V7_M, 5, 0, 201, 185, 2, 25)
-        self.assertEqual([grid.modules for grid in locate_qr_codes(image)], [_modules_drawn_in(_BYTE_V7_M)])
+        self.assertEqual([grid.modules for grid in codes(image)], [_modules_drawn_in(_BYTE_V7_M)])
 
     def test_a_perspective_code_whose_last_alignment_pattern_is_crossed_by_a_dark_line_two_pixels_high_decodes(self):
         image = _enlarged_with_a_dark_line_across_the_code_and_its_bottom_right_corner_pulled(_BYTE_V7_M, 5, 201, 2, 6)
         self.assertEqual(qrlib.load(image), [b'A' * 120])
 
     def test_the_work_of_locating_a_code_grows_linearly_with_the_pixel_wide_stripes_across_a_finder_ring(self):
-        from refinery.lib.qr.locate import locate_qr_codes
+        from refinery.lib.qr.reader import codes
         drawn = _modules_drawn_in(_NUMERIC_V1_M)
 
         def work(stripes: int) -> int:
-            image = _enlarged_with_stripes_across_the_light_ring_of_a_finder(_NUMERIC_V1_M, 15, stripes)
+            image = _enlarged_with_stripes_across_the_light_ring_of_a_finder(_NUMERIC_V1_M, 81, stripes)
             grids: list = []
-            count = lines_executed(lambda: grids.extend(locate_qr_codes(image)))
+            count = lines_executed(lambda: grids.extend(codes(image)))
             self.assertEqual([grid.modules for grid in grids], [drawn])
             return count
-        self.assertWorkGrowsLinearly(work, 1)
+        self.assertWorkGrowsLinearly(work, 4)
 
     def test_the_work_of_locating_grows_linearly_with_stripes_above_a_finder_with_a_long_light_run_below_it(self):
-        from refinery.lib.qr.locate import locate_qr_codes
+        from refinery.lib.qr.reader import codes
 
         def work(stripes: int) -> int:
             image = _enlarged_with_stripes_above_a_finder_and_a_long_light_run_below_it(_NUMERIC_V1_M, 27, stripes)
             grids: list = []
-            count = lines_executed(lambda: grids.extend(locate_qr_codes(image)))
-            self.assertEqual(grids, [])
+            count = lines_executed(lambda: grids.extend(codes(image)))
+            self.assertEqual([grid.payload for grid in grids], [b'01234567890123'])
             return count
         self.assertWorkGrowsLinearly(work, 2)
 
     def test_the_work_of_locating_a_code_grows_linearly_with_light_stripes_along_both_edges_of_a_finder_center(self):
-        from refinery.lib.qr.locate import locate_qr_codes
+        from refinery.lib.qr.reader import codes
         drawn = _modules_drawn_in(_NUMERIC_V1_M)
 
         def work(stripes: int) -> int:
             image = _enlarged_with_light_stripes_along_both_edges_of_the_center_of_a_finder(_NUMERIC_V1_M, 27, stripes)
             grids: list = []
-            count = lines_executed(lambda: grids.extend(locate_qr_codes(image)))
+            count = lines_executed(lambda: grids.extend(codes(image)))
             self.assertEqual([grid.modules for grid in grids], [drawn])
             return count
         self.assertWorkGrowsLinearly(work, 2)
 
     def test_the_work_of_locating_grows_linearly_with_stripes_in_both_light_rings_of_a_finder_with_a_long_light_run_below(self):
-        from refinery.lib.qr.locate import locate_qr_codes
+        from refinery.lib.qr.reader import codes
 
         def work(stripes: int) -> int:
-            image = _enlarged_with_stripes_in_both_light_rings_of_a_finder_and_a_long_light_run_below_it(_NUMERIC_V1_M, 27, stripes)
+            image = _enlarged_with_stripes_in_both_light_rings_of_a_finder_and_a_long_light_run_below_it(_NUMERIC_V1_M, 40, stripes)
             grids: list = []
-            count = lines_executed(lambda: grids.extend(locate_qr_codes(image)))
-            self.assertEqual(grids, [])
+            count = lines_executed(lambda: grids.extend(codes(image)))
+            self.assertEqual([grid.payload for grid in grids], [b'01234567890123'])
             return count
-        self.assertWorkGrowsLinearly(work, 1)
+        self.assertWorkGrowsLinearly(work, 2)

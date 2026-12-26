@@ -1,3 +1,7 @@
+"""
+A reader for QR codes. The main entry point is `load`; `refinery.lib.qr.reader.codes` tells more
+about each code than its payload.
+"""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -7,14 +11,8 @@ if TYPE_CHECKING:
 
 
 def load(image: Image) -> list[bytes]:
-    from refinery.lib.qr.decode import decode_qr_grid
-    from refinery.lib.qr.locate import locate_qr_codes
-    results: list[bytes] = []
-    for grid in locate_qr_codes(image):
-        try:
-            payload = decode_qr_grid(grid.modules, grid.version)
-        except Exception:
-            continue
-        if payload:
-            results.append(payload)
-    return results
+    """
+    The payloads of all QR codes in a picture.
+    """
+    from refinery.lib.qr.reader import codes
+    return [code.payload for code in codes(image) if code.payload]
