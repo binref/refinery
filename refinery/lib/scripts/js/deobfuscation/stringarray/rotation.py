@@ -4,11 +4,10 @@ the end until a checksum computed from the strings matches its target.
 """
 from __future__ import annotations
 
-import math
-
 from typing import Callable, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
+from refinery.lib.scripts.js.analysis.effects import side_effect_free
 from refinery.lib.scripts.js.deobfuscation.helpers import access_key
 from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import (
     EvaluationError,
@@ -17,14 +16,20 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import (
 from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
     AccessorFunction,
     KeptStrings,
+    calls_with_nothing,
     decode_call,
     position_asked,
 )
+from refinery.lib.scripts.js.keys import UNHELD
 from refinery.lib.scripts.js.model import (
+    JsAssignmentExpression,
+    JsAwaitExpression,
     JsBinaryExpression,
     JsBreakStatement,
     JsCallExpression,
+    JsEmptyStatement,
     JsExpressionStatement,
+    JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
     JsIfStatement,
@@ -32,6 +37,7 @@ from refinery.lib.scripts.js.model import (
     JsParenthesizedExpression,
     JsSequenceExpression,
     JsStringLiteral,
+    JsUpdateExpression,
     JsVariableDeclaration,
     JsVariableDeclarator,
     JsWhileStatement,
@@ -44,7 +50,7 @@ from refinery.lib.scripts.js.numbers import ImplementationApproximated, exact_in
 
 class RotationIIFE(NamedTuple):
     node: Node
-    target: int
+    target: float
     body: Sequence[Node]
     target_param: str | None
 
@@ -61,13 +67,13 @@ def find_rotation_iife(
           while (true) { try { ... parseInt ... push(shift) } catch { push(shift) } }
         })(ARRAY_FN, TARGET_NUMBER);
 
-    A generator is refused and an `async` function is not, which is where the two kinds a call wraps
-    the answer of part company: this IIFE is read for its effect on the array and never for what the
-    call answered, and calling a generator runs no body at all, where an `async` body with no
-    `await` in it runs to completion before the call returns.
+    A generator is refused and an `async` function is not, unless it holds an `await`, which is
+    where the two kinds a call wraps the answer of part company: this IIFE is read for its effect
+    on the array and never for what the call answered, and calling a generator runs no body at all,
+    where an `async` body with no `await` in it runs to completion before the call returns.
 
-    Returns (statement_node, target_checksum, iife_body_statements) or None. Also handles the case
-    where the rotation call is an element of a comma-separated sequence expression.
+    The rotation call may also be an element of a comma-separated sequence expression, which is then
+    the node of the result (`RotationIIFE`).
     """
     for stmt in body:
         if not isinstance(stmt, JsExpressionStatement):
@@ -88,7 +94,7 @@ def find_rotation_iife(
                 fn = fn.expression
             if not isinstance(fn, JsFunctionExpression):
                 continue
-            if is_generator_function(fn):
+            if is_generator_function(fn) or any(isinstance(node, JsAwaitExpression) for node in fn.walk()):
                 continue
             if len(call.arguments) != 2:
                 continue
@@ -97,7 +103,7 @@ def find_rotation_iife(
             if not (isinstance(first_arg, JsIdentifier) and first_arg.name == array_fn_name):
                 continue
             try:
-                target = _as_position(eval_arithmetic(second_arg))
+                target = eval_arithmetic(second_arg)
             except EvaluationError:
                 continue
             fn_body = fn.body
@@ -106,11 +112,33 @@ def find_rotation_iife(
             loops = [s for s in fn_body.body if isinstance(s, JsWhileStatement)]
             if not loops or not all(_rotates_left(loop) for loop in loops):
                 continue
+            get = fn.params[0] if fn.params else None
+            if not all(_only_prepares(s, get) for s in fn_body.body if s not in loops):
+                continue
             target_param = None
             if len(fn.params) >= 2 and isinstance(fn.params[1], JsIdentifier):
                 target_param = fn.params[1].name
             return RotationIIFE(removable, target, fn_body.body, target_param)
     return None
+
+
+def _only_prepares(statement: Node, get: Node | None) -> bool:
+    """
+    Whether *statement*, one beside the loop of a rotation, only declares what the loop uses: a
+    function, or variables whose values take no effect but the call of *get*, the parameter holding
+    the function of the array. The removal of the rotation would take any other from the program.
+    """
+    if isinstance(statement, JsVariableDeclaration):
+        return all(
+            isinstance(declarator, JsVariableDeclarator)
+            and (
+                declarator.init is None
+                or side_effect_free(declarator.init, assumptions=UNHELD)
+                or isinstance(get, JsIdentifier) and calls_with_nothing(declarator.init, get.name)
+            )
+            for declarator in statement.declarations
+        )
+    return isinstance(statement, (JsFunctionDeclaration, JsEmptyStatement))
 
 
 _ARRAY_MOVES = frozenset({'push', 'shift', 'unshift', 'pop', 'splice', 'reverse', 'sort', 'fill', 'copyWithin'})
@@ -121,11 +149,16 @@ def _rotates_left(loop: JsWhileStatement) -> bool:
     Whether every move *loop* makes on an array is the one a rotation is simulated as
     (`simulate_rotation`): the first element shifted off and pushed onto the end of the same
     array, `a['push'](a['shift']())`. A loop that turns the array the other way, or orders it any
-    other way, is no rotation this module simulates.
+    other way, is no rotation this module simulates, and neither is one that does anything else,
+    which its removal would take from the program.
     """
     shifted: set[int] = set()
     moves: list[tuple[JsCallExpression, str]] = []
     for node in loop.walk():
+        if isinstance(node, (JsAssignmentExpression, JsUpdateExpression)):
+            return False
+        if isinstance(node, JsExpressionStatement) and not _is_a_move(node.expression):
+            return False
         if not isinstance(node, JsCallExpression):
             continue
         callee = strip_parens(node.callee)
@@ -150,17 +183,15 @@ def _rotates_left(loop: JsWhileStatement) -> bool:
     return bool(moves) and all(key == 'push' or id(call) in shifted for call, key in moves)
 
 
-def _as_position(value: float) -> int:
+def _is_a_move(node: Node | None) -> bool:
     """
-    Read an evaluated Number as the whole number a pattern can use — an index, an offset, a rotation
-    target, a checksum — truncated toward zero. `NaN` and the infinities name no position, and `int`
-    raises on them rather than answering, so they are refused the way every other unusable
-    expression in this module is refused: an uncaught `OverflowError` would abort the whole run
-    instead.
+    Whether *node* calls a method that moves elements of an array (`_ARRAY_MOVES`).
     """
-    if not math.isfinite(value):
-        raise EvaluationError
-    return int(value)
+    call = strip_parens(node)
+    if not isinstance(call, JsCallExpression):
+        return False
+    callee = strip_parens(call.callee)
+    return isinstance(callee, JsMemberExpression) and access_key(callee) in _ARRAY_MOVES
 
 
 def extract_checksum_expression(
@@ -217,12 +248,13 @@ def _eval_checksum(
 ) -> float:
     """
     Evaluate a checksum expression against the current array state: the arithmetic of
-    `eval_arithmetic`, and `parseInt` calls on string literals and accessor lookups. The accessor
-    lookups are the calls in *decoder_calls*, which maps the `id` of each to the accessor it
-    reaches, and the `parseInt` calls those in *parse_int_calls*, the `id` of each call whose
-    callee is the built-in.
+    `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.eval_arithmetic`, and `parseInt`
+    calls on string literals and accessor lookups. The accessor lookups are the calls in
+    *decoder_calls*, which maps the `id` of each to the accessor it reaches, and the `parseInt`
+    calls those in *parse_int_calls*, the `id` of each call whose callee is the built-in.
 
-    Raises `EvaluationError` on any unrecognized pattern.
+    Raises `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError` on any
+    unrecognized pattern.
     """
     def parse_int(call: JsCallExpression) -> float:
         if id(call) not in parse_int_calls or not call.arguments:
@@ -242,8 +274,9 @@ def _eval_checksum(
 
 def _checksum_parse_int(text: str, radix: int) -> float:
     """
-    The Number `parseInt` answers for *text* in *radix* inside a checksum, raising `EvaluationError`
-    where it answers `NaN` or where the engine running the script may compute another Number.
+    The Number `parseInt` answers for *text* in *radix* inside a checksum, raising
+    `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError` where it answers
+    `NaN` or where the engine running the script may compute another Number.
     """
     try:
         result = js_parse_int(text, radix)
@@ -287,15 +320,16 @@ def simulate_rotation(
     checksum_node: Node,
     decoder_calls: dict[int, AccessorFunction],
     parse_int_calls: set[int],
-    target: int,
+    target: float,
 ) -> RotatedStrings | None:
     """
     Simulate the array rotation loop. For each rotation position, evaluate the checksum
     expression against the current array state (`_eval_checksum`). Stop when the checksum matches
     the target, or bail after len(strings) attempts. The rotation is not simulated either where an
-    accessor that keeps its strings may answer it with one it kept (`KeptStrings`). Every call of
-    the checksum counts as run in every state: a string that spells no number makes the checksum
-    `NaN` and does not stop it.
+    accessor that keeps its strings may answer it with one it kept
+    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.KeptStrings`). Every call of the
+    checksum counts as run in every state: a string that spells no number makes the checksum `NaN`
+    and does not stop it.
     """
     array = list(strings)
     kept = KeptStrings()
@@ -310,11 +344,11 @@ def simulate_rotation(
     for _ in range(len(array)):
         try:
             for accessor, position in asked:
-                kept.keep(accessor, position, array[0])
+                kept.keep(accessor, position, array)
         except EvaluationError:
             return None
         try:
-            if _as_position(_eval_checksum(checksum_node, array, decoder_calls, parse_int_calls)) == target:
+            if _eval_checksum(checksum_node, array, decoder_calls, parse_int_calls) == target:
                 return RotatedStrings(array, kept)
         except EvaluationError:
             pass

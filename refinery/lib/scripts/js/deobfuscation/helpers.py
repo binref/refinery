@@ -64,6 +64,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Role,
     Scope,
     SemanticModel,
+    call_whose_argument_may_be,
     enclosing_operator,
     is_binding_site,
     is_invocation_target,
@@ -84,7 +85,7 @@ from refinery.lib.scripts.js.builtins import (
     PROTOTYPE_METHODS,
 )
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
-from refinery.lib.scripts.js.keys import UNHELD, installers_read, key_text
+from refinery.lib.scripts.js.keys import UNHELD, installers_read, key_text, keys_spelled_by
 from refinery.lib.scripts.js.lexer import is_identifier_name
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
@@ -3048,18 +3049,21 @@ def held_constant(effects: EffectModel, binding: Binding, value: Value) -> tuple
 def spells_the_name(reference: Node, name: str) -> bool:
     """
     Whether *reference*, a node the model takes for a use of a binding named *name*
-    (`refinery.lib.scripts.js.analysis.model.ReferenceNode`), says that name in the text. A property
-    of the global object read under a key no text gives does not, and neither does the global object
-    where a call is handed it.
+    (`refinery.lib.scripts.js.analysis.model.ReferenceNode`), says that name in the text: it is the
+    name, it is the property of that name of the global object, or it is that object where a call is
+    passed the name beside it. A property under a key no text gives does not say it, and neither
+    does the object where a call is passed nothing else. The names the program reads off the object
+    in another way are the model's to tell
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.lands_where_the_program_reads`).
     """
-    if isinstance(reference, JsIdentifier):
-        return reference.name == name
-    if isinstance(reference, JsMemberExpression):
-        return access_key(reference) == name
     if isinstance(reference, JsFunctionDeclaration):
         return True
-    access = reference.parent
-    return isinstance(access, JsMemberExpression) and access_key(access) == name
+    if isinstance(reference, JsIdentifier) and reference.name == name:
+        return True
+    if isinstance(reference, JsMemberExpression):
+        return key_text(reference) == name
+    call = call_whose_argument_may_be(reference)
+    return call is not None and any(name in keys_spelled_by(argument) for argument in call.arguments)
 
 
 def nothing_still_names(model: SemanticModel, removed: Sequence[Node]) -> bool:

@@ -18,11 +18,15 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.templates import Cache, r
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsArrayExpression,
+    JsArrowFunctionExpression,
     JsAssignmentExpression,
+    JsBlockStatement,
     JsCallExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
+    JsFunctionExpression,
     JsIdentifier,
+    JsReturnStatement,
     JsStringLiteral,
     JsVariableDeclaration,
     JsVariableDeclarator,
@@ -68,7 +72,9 @@ def array_function(statement: Node) -> ArrayFunction | None:
           return NAME();
         }
 
-    read off its code alone, or `None` where *statement* declares no such function.
+    read off its code alone, or `None` where *statement* declares no such function: one that does
+    anything else would lose that when it is removed, and one that returns anything but the array
+    hands other strings to the accessors.
     """
     if not isinstance(statement, JsFunctionDeclaration) or wraps_return(statement):
         return None
@@ -78,33 +84,75 @@ def array_function(statement: Node) -> ArrayFunction | None:
     statements = statement.body.body
     if len(statements) < 2:
         return None
-    array_literal: list[str] | None = None
-    has_self_reassignment = False
+    strings: list[str] | None = None
+    held: str | None = None
+    returned: str | None = None
     for s in statements:
         if isinstance(s, JsVariableDeclaration):
-            for decl in s.declarations:
-                if (
-                    isinstance(decl, JsVariableDeclarator)
-                    and isinstance(decl.init, JsArrayExpression)
-                ):
-                    elements = []
-                    for element in decl.init.elements:
-                        if (sv := string_value(element)) is None:
-                            break
-                        elements.append(sv)
-                    else:
-                        if elements:
-                            array_literal = elements
+            for declarator in s.declarations:
+                if not isinstance(declarator, JsVariableDeclarator) or not isinstance(declarator.id, JsIdentifier):
+                    return None
+                if declarator.init is None:
+                    continue
+                if strings is not None or (strings := _strings_of(declarator.init)) is None:
+                    return None
+                held = declarator.id.name
         elif (
             isinstance(s, JsExpressionStatement)
             and isinstance(assign := s.expression, JsAssignmentExpression)
+            and assign.operator == '='
             and isinstance(assign.left, JsIdentifier)
             and assign.left.name == name
         ):
-            has_self_reassignment = not _answers_a_wrapper(assign.right)
-    if array_literal is not None and has_self_reassignment:
-        return ArrayFunction(statement, name, array_literal)
-    return None
+            if (returned := _name_returned_by(assign.right)) is None:
+                return None
+        elif not isinstance(s, JsReturnStatement) or not calls_with_nothing(s.argument, name):
+            return None
+    if strings is None or returned is None or returned != held:
+        return None
+    return ArrayFunction(statement, name, strings)
+
+
+def calls_with_nothing(node: Node | None, name: str) -> bool:
+    """
+    Whether *node* calls what *name* holds, passing nothing.
+    """
+    call = strip_parens(node)
+    if not isinstance(call, JsCallExpression) or call.arguments:
+        return False
+    callee = strip_parens(call.callee)
+    return isinstance(callee, JsIdentifier) and callee.name == name
+
+
+def _strings_of(array: Node) -> list[str] | None:
+    """
+    The elements of *array* where it is an array literal of strings that is not empty, or `None`.
+    """
+    if not isinstance(array, JsArrayExpression):
+        return None
+    strings = [value for element in array.elements if (value := string_value(element)) is not None]
+    return strings if strings and len(strings) == len(array.elements) else None
+
+
+def _name_returned_by(function: Node | None) -> str | None:
+    """
+    The name of the variable *function* returns where it does nothing else, or `None`. A function
+    a call to which answers a promise or a generator object returns none (`_answers_a_wrapper`).
+    """
+    function = strip_parens(function)
+    if (
+        not isinstance(function, (JsFunctionExpression, JsArrowFunctionExpression))
+        or function.params
+        or _answers_a_wrapper(function)
+    ):
+        return None
+    value: Node | None = function.body
+    if isinstance(value, JsBlockStatement):
+        if len(value.body) != 1 or not isinstance(only := value.body[0], JsReturnStatement):
+            return None
+        value = only.argument
+    value = strip_parens(value)
+    return value.name if isinstance(value, JsIdentifier) else None
 
 
 def find_accessor_functions(
@@ -119,7 +167,7 @@ def find_accessor_functions(
     may have several, one decoding base64 and one RC4, say.
 
     Every template subtracts the offset from the index before it does anything else with it, so the
-    position a call asks for is the Number the subtraction reads from its argument, which is what
+    index a call passes is the Number the subtraction reads from its argument, which is what
     `_decoder_index` computes.
     """
     found: list[AccessorFunction] = []
@@ -161,22 +209,34 @@ def _keeps_what_a_call_returns(function: JsFunctionDeclaration, called: str) -> 
     )
 
 
-def spelled_outside(model: SemanticModel, binding: Binding, inside: AbstractSet[int]) -> bool:
+def spelled_outside(model: SemanticModel, binding: Binding, inside: AbstractSet[int]) -> list[Node]:
     """
-    Whether a use of *binding*, or of a `var` Annex B copies it into, that says its name stands at a
-    node that is none of *inside*. An obfuscator chooses the names of a string array, so a use the
-    text does not spell, such as a read of the global object under a key the program computes, means
+    The uses of *binding*, and of each `var` Annex B copies it into, that say its name at a node
+    that is none of *inside*. An obfuscator chooses the names of a string array, so a use the text
+    does not spell, such as a read of the global object under a key the program computes, means
     another name.
     """
-    for named in (binding, *(copy.var for copy in binding.copies_made)):
-        references = (
+    return [
+        node
+        for named in (binding, *(copy.var for copy in binding.copies_made))
+        for node in (
             *model.references(named),
             *model.dynamic_references(named),
             *named.indefinite_writes,
         )
-        if any(id(node) not in inside and spells_the_name(node, named.name) for node in references):
-            return True
-    return False
+        if id(node) not in inside and spells_the_name(node, named.name)
+    ]
+
+
+def read_off_the_global_object(model: SemanticModel, binding: Binding) -> bool:
+    """
+    Whether the program reads *binding*, or a `var` Annex B copies it into, off the global object
+    under a key its text gives, as `'D' in globalThis` and `var {D: d} = globalThis` do.
+    """
+    return any(
+        model.lands_where_the_program_reads(named.name, named.scope)
+        for named in (binding, *(copy.var for copy in binding.copies_made))
+    )
 
 
 def reached_only_from(model: SemanticModel, array: ArrayFunction, inside: AbstractSet[int]) -> bool:
@@ -196,15 +256,15 @@ def reached_only_from(model: SemanticModel, array: ArrayFunction, inside: Abstra
         return False
     if any(copy.var.exported for copy in binding.copies_made):
         return False
-    return not spelled_outside(model, binding, inside)
+    return not (read_off_the_global_object(model, binding) or spelled_outside(model, binding, inside))
 
 
 def _decoder_index(node: Node) -> int | None:
     """
-    The position a call to the decoder asks for, as the decoder's subtraction reads it from the
-    argument: the Number the argument evaluates to, where it is a whole number. The obfuscator
-    spells an index as a numeric string as often as a number, and the subtraction reads a string
-    through StringToNumber, so `'0x13d'` asks for 317 where `'1_72'` asks for no position at all.
+    The index a call passes a decoder, as the decoder's subtraction reads it from the argument: the
+    Number the argument evaluates to, where it is a whole number. The obfuscator spells an index as
+    a numeric string as often as a number, and the subtraction reads a string through
+    StringToNumber, so `'0x13d'` is the index 317 where `'1_72'` is none at all.
     """
     if isinstance(node, JsStringLiteral) and (text := string_value(node)) is not None:
         return exact_integer(js_string_to_number(text))
@@ -217,7 +277,9 @@ def _decoder_index(node: Node) -> int | None:
 def position_asked(call: JsCallExpression, accessor: AccessorFunction) -> int:
     """
     The position in the table *call*, a call to *accessor*, asks for: its index less the offset of
-    the accessor. Raises `EvaluationError` when the index is not one `_decoder_index` can read.
+    the accessor. Raises
+    `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError` when the index is
+    not one `_decoder_index` can read.
     """
     index = _decoder_index(call.arguments[0]) if call.arguments else None
     if index is None:
@@ -229,8 +291,10 @@ def decode_call(call: JsCallExpression, accessor: AccessorFunction, strings: Seq
     """
     The string *call*, a call to *accessor*, answers when the accessor reads *strings*: the element
     at the position the call asks for, decoded the way the accessor decodes it with the RC4 key the
-    call passes. Raises `EvaluationError` when the call asks for no position this module can read,
-    the position names no element, or the element does not decode.
+    call passes. Raises
+    `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError` when the call
+    asks for no position this module can read, the position names no element, or the element does
+    not decode.
     """
     position = position_asked(call, accessor)
     if not 0 <= position < len(strings):
@@ -241,38 +305,60 @@ def decode_call(call: JsCallExpression, accessor: AccessorFunction, strings: Seq
 
 class KeptStrings:
     """
-    Where the accessors of a string array found the strings they keep (`Cache`), by the key they
-    keep each under: the position asked for, followed by the text of the first element the table
-    held then. Since the table turns, two strings may come under one key, as the string at `1`
-    before `5x` and the string at `15` before `x` do, and an accessor asked for the second answers
-    with the first. All accessors are taken to keep their strings in one place, which only finds
-    more strings under one key.
+    The strings the accessors of a string array keep
+    (`refinery.lib.scripts.js.deobfuscation.stringarray.templates.Cache`), as the table holds each,
+    by the key it is found again under: the position asked for and the text of the first element the
+    table held then. Since the table turns, two strings may come under one key: the strings at one
+    position in two states that begin with the same text, and, for an accessor that writes the two
+    parts of the key one after the other, the string at `1` before `5x` and the one at `15` before
+    `x`. An accessor asked for the second answers with the first. All accessors are taken to keep
+    their strings in one place and to forget none, which only brings more strings under one key.
     """
 
     def __init__(self):
-        self._found: dict[str, tuple[int, str]] = {}
+        self._kept: dict[tuple[int | str, str], str] = {}
+        self._parted: dict[str, tuple[str, str]] = {}
 
-    def keep(self, accessor: AccessorFunction, position: int, first: str) -> None:
+    def _key(self, accessor: AccessorFunction, position: int, first: str) -> tuple[int | str, str]:
         """
-        Note that *accessor* is asked for *position* while *first* is the first element. Raises
-        `EvaluationError` where it answers with something else than the string standing there.
+        The key *accessor* keeps the string at *position* under while *first* is the text of the
+        first element. Where it writes the two one after the other, the digits the text starts with
+        are moved behind the position: two keys are still equal exactly where the written ones are,
+        and a long text is not copied for every call.
         """
-        self.check(accessor, position, first)
+        if accessor.cache is Cache.UNTIL_TURNED:
+            return position, first
+        if (parts := self._parted.get(first)) is None:
+            rest = first.lstrip('0123456789')
+            parts = self._parted[first] = first[:len(first) - len(rest)], rest
+        digits, rest = parts
+        return F'{position}{digits}', rest
+
+    def keep(self, accessor: AccessorFunction, position: int, strings: Sequence[str]) -> None:
+        """
+        Note that *accessor* is asked for *position* while the table holds *strings*. Raises
+        `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError` as `check`
+        does.
+        """
+        self.check(accessor, position, strings)
         if accessor.cache is not Cache.NONE:
-            self._found[F'{position}{first}'] = position, first
+            self._kept[self._key(accessor, position, strings[0])] = strings[position]
 
-    def check(self, accessor: AccessorFunction, position: int, first: str) -> None:
+    def check(self, accessor: AccessorFunction, position: int, strings: Sequence[str]) -> None:
         """
-        Raise `EvaluationError` where *accessor*, asked for *position* while *first* is the first
-        element, does not answer with the string standing there: another one is kept under its key,
-        or the key is only the position and may be that of an argument of its first call.
+        Raise `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError` where
+        *accessor*, asked for *position* while the table holds *strings*, does not answer with the
+        string standing there: none does, another one is kept under its key, or the key is only the
+        position and may be that of an argument of its first call.
         """
+        if not 0 <= position < len(strings):
+            raise EvaluationError
         if accessor.cache is Cache.NONE:
             return
+        first, asked = strings[0], strings[position]
         if accessor.cache is Cache.ARGUMENTS and not first:
             raise EvaluationError
-        found = position, first
-        if self._found.get(F'{position}{first}', found) != found:
+        if self._kept.get(self._key(accessor, position, first), asked) != asked:
             raise EvaluationError
 
 

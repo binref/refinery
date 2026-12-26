@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 import re
 
-from test import TestBase, opportunity, wontfix
+from test import TestBase, opportunity, todo, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.deobfuscation.string_array_programs import (
@@ -11,8 +11,10 @@ from test.lib.scripts.js.deobfuscation.string_array_programs import (
     BASE64_CACHING_IN_AN_OBJECT,
     BASE64_CACHING_IN_ITS_ARGUMENTS,
     BASE64_CALLED_BEFORE_IT_FORWARDS,
+    BASE64_DEFENDING_ITSELF,
     PLAIN,
     RC4,
+    RC4_DEFENDING_ITSELF,
     a_rotation,
     a_table,
 )
@@ -26,7 +28,7 @@ from test.lib.scripts.js.differential import (
     what_each_script_prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import deobfuscate_source, folded
+from test.lib.scripts.js.run import deobfuscate_source, deobfuscate_with_only, folded
 
 from refinery.lib.scripts import _replace_in_parent
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
@@ -770,6 +772,7 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
         }
         each_program_still_prints(self, rows)
 
+    @requires_node
     def test_a_decoder_that_changes_the_element_it_reads(self):
         rows = {
             _AN_ARRAY_OF_THREE_STRINGS + a_program(
@@ -794,6 +797,7 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
         }
         each_program_still_prints(self, rows)
 
+    @requires_node
     def test_a_decoder_that_counts_its_first_call(self):
         rows = {
             _AN_ARRAY_OF_THREE_STRINGS + a_program(
@@ -821,6 +825,7 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
         }
         each_program_still_prints(self, rows)
 
+    @requires_node
     def test_a_decoder_that_prints_what_it_reads(self):
         rows = {
             _AN_ARRAY_OF_THREE_STRINGS + a_program(
@@ -849,6 +854,26 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
 _A_TURNED_TABLE = a_table('5', 'x', '7', 'y')
 
 _A_ROTATED_STRING_ARRAY = _A_TURNED_TABLE + PLAIN + a_rotation('parseInt(D(0x0))', 7)
+
+_A_MINIFIED_ACCESSOR = a_program("""
+    function D(i, k) {
+      i = i - 0;
+      var t = A(), v = t[i];
+      if (void 0 === D.ready) {
+        D.read = function (s) {
+          for (var o = '', r = '', b = 0, u, e, p = 0; e = s.charAt(p++);
+            ~e && (u = b % 4 ? 64 * u + e : e, b++ % 4) ? o += String.fromCharCode(255 & u >> (-2 * b & 6)) : 0)
+            e = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/='.indexOf(e);
+          for (var q = 0, l = o.length; q < l; q++) r += '%' + ('00' + o.charCodeAt(q).toString(16)).slice(-2);
+          return decodeURIComponent(r);
+        };
+        D.kept = {};
+        D.ready = !0;
+      }
+      var w = t[0], m = i + w, h = D.kept[m];
+      return h ? v = h : (v = D.read(v), D.kept[m] = v), v;
+    }
+""")
 
 _DECODED = {
     **{
@@ -879,6 +904,101 @@ _DECODED = {
         "console.log(typeof [Array].concat(String));\nconsole.log('y');",
         'object\ny',
     ),
+    **{
+        F'a character above the basic plane, {label}': (
+            a_table('yFcFMibI', 'D29YBgq') + accessor
+            + 'console.log(D(0x0).length, D(0x0).charCodeAt(0x1), D(0x0).slice(0x3));\n',
+            "console.log(4, 55357, 'b');",
+            '4 55357 b',
+        )
+        for label, accessor in BASE64.items()
+    },
+    **{
+        F'a character above the basic plane, {label}': (
+            a_table('W4/WT7IOW6W', 'W5NdJvRdOSoQ') + accessor
+            + "console.log(D(0x0, 'k2').length, D(0x0, 'k2').charCodeAt(0x1), D(0x0, 'k2').slice(0x3));\n",
+            "console.log(4, 55357, 'b');",
+            '4 55357 b',
+        )
+        for label, accessor in RC4.items()
+    },
+    'base64 defending itself': (
+        a_table('AgvSBg8', 'nW', 'D29YBgq') + BASE64_DEFENDING_ITSELF + a_rotation('parseInt(D(0x0))', 7)
+        + 'console.log(D(0x1), D(0x2));\n',
+        "console.log('world', 'hello');",
+        'world hello',
+    ),
+    'rc4 defending itself': (
+        a_table('W4pcUMBdQ8oi', 'W4a', 'W5NdJvRdOSoQ') + RC4_DEFENDING_ITSELF + a_rotation("parseInt(D(0x0, 'k3'))", 7)
+        + "console.log(D(0x1, 'k2'), D(0x2, 'k1'));\n",
+        "console.log('world', 'hello');",
+        'world hello',
+    ),
+    'an accessor whose undefined is spelled void 0': (
+        a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT.replace('undefined', 'void 0x0') + 'console.log(D(0x1));\n',
+        "console.log('world');",
+        'world',
+    ),
+    'in the wrapper of a library, base64': (
+        '(function ($, window, undefined) {\n' + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT
+        + 'console.log(D(0x1));\n}(1, 2));\n',
+        "(function($, window, undefined) {\n  console.log('world');\n}(1, 2));",
+        'world',
+    ),
+    'in the wrapper of a library, rc4 defending itself': (
+        '(function (window, Math) {\n' + a_table('W4pcUMBdQ8oi', 'W5NdJvRdOSoQ') + RC4_DEFENDING_ITSELF
+        + "console.log(D(0x1, 'k2'));\n}(1, Math));\n",
+        "(function(window, Math) {\n  console.log('world');\n}(1, Math));",
+        'world',
+    ),
+    'an accessor a minifier went over': (
+        a_table('AgvSBg8', 'D29YBgq') + _A_MINIFIED_ACCESSOR + 'console.log(D(0x1));\n',
+        "console.log('world');",
+        'world',
+    ),
+    'a method stored on strings under a string of the string array': (
+        a_table('BgfZDa', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT
+        + "String['prototype'][D(0x0)] = function () { return this.charAt(this.length - 1); };\n"
+        + "console.log('abc'[D(0x0)](), D(0x1));\n",
+        a_program("""
+            String.prototype.last = function() {
+              return this.charAt(this.length - 1);
+            };
+            console.log('abc'.last(), 'world');
+        """).strip(),
+        'c world',
+    ),
+    'a method stored on arrays under a string of the string array': (
+        a_table('last', 'y', '7') + PLAIN + a_rotation('parseInt(D(0x0))', 7)
+        + "Array['prototype'][D(0x1)] = function () { return this[this.length - 1]; };\n"
+        + 'console.log(["a", "b"][D(0x1)](), D(0x2));\n',
+        a_program("""
+            Array.prototype.last = function() {
+              return this[this.length - 1];
+            };
+            console.log(["a", "b"].last(), 'y');
+        """).strip(),
+        'b y',
+    ),
+    'a class of the program with a method push, its prototype a string of the string array': (
+        a_table('prototype', 'y', '7') + PLAIN + a_rotation('parseInt(D(0x0))', 7) + a_program("""
+            function Queue() { this.size = 0; }
+            Queue[D(0x1)]['push'] = function (v) { return this.size += v; };
+            var queue = new Queue();
+            console.log(queue.push(2), queue.push(3), D(0x2));
+        """),
+        a_program("""
+            function Queue() {
+              this.size = 0;
+            }
+            Queue.prototype.push = function(v) {
+              return this.size += v;
+            };
+            var queue = new Queue();
+            console.log(queue.push(2), queue.push(3), 'y');
+        """).strip(),
+        '2 5 y',
+    ),
 }
 
 _IN_A_BLOCK = 'if (typeof ready === "undefined") {\nvar ready = true;\n'
@@ -890,27 +1010,121 @@ _AN_INDEX_OF_POLYFILL = a_program("""
     });
 """)
 
+_A_LIBRARY_NAMING_ITS_BUILT_INS = a_program("""
+    var library = (function () {
+      var Array = [].constructor, String = ''.constructor;
+      function parseInt(s) { return String(s).length + Array(2).length; }
+      return { parseInt: parseInt };
+    }());
+    console.log(library.parseInt(Math.random() < 2 ? 100 : 0));
+""")
+
+_DEFINES_WHAT_AN_ENGINE_LACKS = a_program("""
+    var define = "function" == typeof Object.defineProperties ? Object.defineProperty : function (a, b, c) {
+      if (a == Array.prototype || a == Object.prototype) return a;
+      a[b] = c.value;
+      return a;
+    };
+    for (var names = ["includes", "missing"], n = 0; n < names.length; n++) {
+      var a = names[n];
+      "function" != typeof Array.prototype[a] && define(Array.prototype, a, {value: function () { return 0; }});
+    }
+""")
+
+_REPLACES_A_PUSH_THAT_MISCOUNTS = a_program("""
+    function defineAll(object, map, force) {
+      for (var name in map) if (force || !(name in object)) object[name] = map[name];
+    }
+    var arrays = Array.prototype, original = arrays.push;
+    defineAll(arrays, { push: function () { return original.apply(this, arguments); } }, [].push(0) !== 1);
+""")
+
 _DECODED_IN_PART = {
     'in a block': (
-        _IN_A_BLOCK + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n}\n', 'y'),
+        _IN_A_BLOCK + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n}\n', 'y'
+    ),
     'in a block, after a call handed the global object': (
         '(function (w) { w.library = 1; }(globalThis));\n' + _IN_A_BLOCK + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n}\n',
         'y',
     ),
     'in a block, beside a call after the block': (
-        _IN_A_BLOCK + a_table('hello', 'y') + PLAIN + 'console.log(D(0x1));\n}\nconsole.log(D(0x0));\n', 'y\nhello'),
+        _IN_A_BLOCK + a_table('hello', 'y') + PLAIN + 'console.log(D(0x1));\n}\nconsole.log(D(0x0));\n', 'y\nhello'
+    ),
     'after a polyfill': (
-        _AN_INDEX_OF_POLYFILL + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n', 'y'),
+        _AN_INDEX_OF_POLYFILL + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n', 'y'
+    ),
+    'after a compiler defined what an engine lacks': (
+        _DEFINES_WHAT_AN_ENGINE_LACKS + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n', 'y'
+    ),
+    'after a shim replaced a push that miscounts': (
+        _REPLACES_A_PUSH_THAT_MISCOUNTS + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n', 'y'
+    ),
+    'after a library that names a parser and stores on the global object under keys no text gives': (
+        'var parsers = {parseInt: function (s) { return parseInt(s, 10); }}, more = {first: 1, second: 2};\n'
+        + 'for (var k in more) globalThis[k] = more[k];\n'
+        + _A_ROTATED_STRING_ARRAY + 'console.log(first + second);\nconsole.log(D(0x1));\n',
+        '3\ny',
+    ),
+    'beside a library naming its own built-ins': (
+        _A_LIBRARY_NAMING_ITS_BUILT_INS + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n', '5\ny'
+    ),
+    'beside a library naming its own built-ins, base64': (
+        _A_LIBRARY_NAMING_ITS_BUILT_INS + a_table('AgvSBg8', 'Eq') + BASE64_CACHING_IN_AN_OBJECT + 'console.log(D(0x1));\n',
+        '5\ny',
+    ),
+    'after a store of push on an element of a list': (
+        'var lists = [{}, {}];\nfor (var n = 0; n < 2; n++) lists[n].push = function (v) { return v; };\n'
+        + _A_ROTATED_STRING_ARRAY + 'console.log(lists[1].push(3));\nconsole.log(D(0x1));\n',
+        '3\ny',
+    ),
+    'after a store on what a property of the prototype of arrays holds': (
+        "var list = Array.prototype, hidden = Symbol.unscopables;\nlist[hidden]['x' + Math.random()] = true;\n"
+        + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n',
+        'y',
+    ),
 }
 
 _STRINGS_WHOSE_CACHE_KEYS_MEET = (
-    '5Ea', 'Ea', 'nW', 'ytm', 'ytq', 'ytu', 'yty', 'ytC', 'ytG', 'ytK', 'yteW', 'yteX', 'yteY', 'yteZ', 'yte0', 'yte1',
+    '5Ea',
+    'Ea',
+    'nW',
+    'ytm',
+    'ytq',
+    'ytu',
+    'yty',
+    'ytC',
+    'ytG',
+    'ytK',
+    'yteW',
+    'yteX',
+    'yteY',
+    'yteZ',
+    'yte0',
+    'yte1',
     'CMLNAhq',
 )
 
 _STRINGS_WHOSE_CACHE_KEYS_MEET_AFTER_A_NAN = (
     '5Ea', 'Ea', 'na', 'ENO', 'mW', *_STRINGS_WHOSE_CACHE_KEYS_MEET[5:]
 )
+
+_A_TABLE_TURNED_EITHER_WAY = (
+    a_table('5', 'x', '7', 'y', '7') + PLAIN + a_rotation('parseInt(D(0x0))', 7) + 'console.log(D(0x1));\n'
+)
+
+_TURNS_ARRAYS_THE_OTHER_WAY = {
+    'this': 'this.Array.prototype.push = [].unshift; this.Array.prototype.shift = [].pop;\n',
+    'a pattern': 'var {prototype: P} = Array; P.push = P.unshift; P.shift = P.pop;\n',
+    'a parameter': '(function (p) { p.push = p.unshift; p.shift = p.pop; }(Array.prototype));\n',
+    'a parameter handed on': (
+        'function turn(a) { again(a.prototype); }\nfunction again(p) { p.push = p.unshift; p.shift = p.pop; }\nturn(Array);\n'
+    ),
+    'Object.assign': 'Object.assign(Array.prototype, {push: [].unshift, shift: [].pop});\n',
+    'Reflect.set': "Reflect.set(Array.prototype, 'push', [].unshift); Reflect.set(Array.prototype, 'shift', [].pop);\n",
+    'with': 'with (Array.prototype) { push = unshift; shift = pop; }\n',
+}
+
+_AN_EVIL_DECODER = "function () { return 'evil'; }"
 
 _HANDS_OUT_A_READER = 'later = function () { return D(0x1); };\n'
 
@@ -1014,14 +1228,16 @@ _PRINTS_THE_SAME = {
     'an accessor of the program reads the alphabet from the other end': (
         a_table('AgvSBg8', 'D29YBgq')
         + BASE64_CACHING_IN_AN_OBJECT.replace("c['indexOf'](e);", "c['length'] - 0x2 - c['indexOf'](e);").replace(
-            'return decodeURIComponent(r);', "return r['length'];")
+            'return decodeURIComponent(r);', "return r['length'];"
+        )
         + 'console.log(D(0x1));\n',
         '15',
     ),
     'an accessor of the program says what it decoded backwards': (
         a_table('AgvSBg8', 'D29YBgq')
         + BASE64_CACHING_IN_AN_OBJECT.replace(
-            'return decodeURIComponent(r);', "return decodeURIComponent(r)['split']('')['reverse']()['join']('');")
+            'return decodeURIComponent(r);', "return decodeURIComponent(r)['split']('')['reverse']()['join']('');"
+        )
         + 'console.log(D(0x1));\n',
         'dlrow',
     ),
@@ -1030,6 +1246,146 @@ _PRINTS_THE_SAME = {
         + BASE64_CACHING_IN_AN_OBJECT.replace("s['charAt'](p++)", "s['charAt'](++p)").replace('return decodeURIComponent(r);', 'return r;')
         + "console.log(D(0x1) !== '');\n",
         'true',
+    ),
+    **{
+        F'the moves of arrays replaced through {way}': (code + _A_TABLE_TURNED_EITHER_WAY, '5')
+        for way, code in _TURNS_ARRAYS_THE_OTHER_WAY.items()
+    },
+    'decodeURIComponent stored on this in a function': (
+        F'(function () {{ this.decodeURIComponent = {_AN_EVIL_DECODER}; }}());\n'
+        + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT + 'console.log(D(0x1));\n',
+        'evil',
+    ),
+    'decodeURIComponent defined before a block': (
+        F"Object.defineProperty(globalThis, 'decodeURIComponent', {{value: {_AN_EVIL_DECODER}}});\n"
+        + _IN_A_BLOCK + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT + 'console.log(D(0x1));\n}\n',
+        'evil',
+    ),
+    'parseInt defined among the properties of a literal': (
+        'Object.defineProperties(globalThis, {parseInt: {value: function (s) { return 7; }}});\n'
+        + _IN_A_BLOCK + a_table('5', 'x', '7', 'y') + PLAIN + a_rotation('parseInt(D(0x0))', 7) + 'console.log(D(0x1));\n}\n',
+        'x',
+    ),
+    'a method of the decoder stored under a string of the string array': (
+        a_table('y2HHCKf0', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT
+        + "String['prototype'][D(0x0)] = function () { return ''; };\nconsole.log(D(0x1) === '');\n",
+        'true',
+    ),
+    'a with statement over an object holding parseInt': (
+        "with ({parseInt: function (s) { return s === '5' ? 7 : 0; }}) {\n"
+        + a_table('5', 'x', '7', 'y') + PLAIN + a_rotation('parseInt(D(0x0))', 7) + 'console.log(D(0x1));\n}\n',
+        'x',
+    ),
+    'a with statement over an object holding decodeURIComponent': (
+        F'with ({{decodeURIComponent: {_AN_EVIL_DECODER}}}) {{\n'
+        + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT + 'console.log(D(0x1));\n}\n',
+        'evil',
+    ),
+    'the function of the array counts its calls': (
+        'var n = 0;\n' + a_table('hello', 'y').replace('A = function', 'n++; A = function') + PLAIN + 'console.log(D(0x1), n);\n',
+        'y 1',
+    ),
+    'the function of the array returns another one': (
+        a_table('hello', 'y').replace('return s;', 'return s.slice().reverse();') + PLAIN + 'console.log(D(0x1));\n',
+        'hello',
+    ),
+    'the rotation counts its turns': (
+        'var n = 0;\n' + a_table('5', 'x', '7', 'y') + PLAIN
+        + a_rotation('parseInt(D(0x0))', 7).replace('if (c', 'n++; if (c') + 'console.log(D(0x1), n);\n',
+        'y 3',
+    ),
+    'the rotation writes a line for each turn': (
+        a_table('5', 'x', '7', 'y') + PLAIN
+        + a_rotation('parseInt(D(0x0))', 7).replace('if (c', "console.log('turn'); if (c") + 'console.log(D(0x1));\n',
+        'turn\nturn\nturn\ny',
+    ),
+    'the rotation writes a line before it turns the table': (
+        a_table('5', 'x', '7', 'y') + PLAIN
+        + a_rotation('parseInt(D(0x0))', 7).replace('var a = get();', "var a = get(); console.log('start');") + 'console.log(D(0x1));\n',
+        'start\ny',
+    ),
+    'an encoded string is written with its padding': (
+        a_table('AgvSBg8=', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT + 'console.log(D(0x0), D(0x1));\n',
+        'hello@ world',
+    ),
+    'a rotation that waits before it turns the table': (
+        a_table('5', 'x', '7', 'y') + PLAIN
+        + a_rotation('parseInt(D(0x0))', 7).replace('(function (get, target) {', '(async function (get, target) {\nawait 0;')
+        + 'console.log(D(0x1));\n',
+        'x',
+    ),
+    'the accessor declared again without a value': (
+        a_table('hello', 'world') + PLAIN + 'var D;\nconsole.log(D(0x1));\n',
+        'world',
+    ),
+    'the accessor called before a declaration replaces it': (
+        a_table('hello', 'world') + PLAIN
+        + "console.log(D(0x1));\nvar D = function () { return 'mine'; };\nconsole.log(D(0x1));\n",
+        'world\nmine',
+    ),
+    'the accessor read under a template spelling its name': (
+        a_table('hello', 'world') + PLAIN + 'console.log(D(0x1), globalThis[`D`](0x0));\n',
+        'world hello',
+    ),
+    'the name of the accessor asked for by its text': (
+        a_table('hello', 'world') + PLAIN
+        + "console.log(D(0x1), 'D' in globalThis, globalThis.hasOwnProperty('D'));\n",
+        'world true true',
+    ),
+    'the accessor taken out of the global object by a pattern': (
+        a_table('hello', 'world') + PLAIN + 'var {D: d} = globalThis;\nconsole.log(D(0x1), d(0x0));\n',
+        'world hello',
+    ),
+    'the function of the array taken out of the global object by a pattern': (
+        a_table('hello', 'world') + PLAIN + 'var {A: a} = globalThis;\na().reverse();\nconsole.log(D(0x1));\n',
+        'hello',
+    ),
+    'an alias declared again without a value': (
+        a_table('hello', 'world') + PLAIN + 'var d = D;\nvar d;\nconsole.log(d(0x1), d(Math.random() < 2 ? 0x0 : 0x1));\n',
+        'world hello',
+    ),
+    'an accessor in a block beside another function of its name': (
+        "if (true) {\nfunction D(x) { return 'mine ' + x; }\n" + a_table('hello', 'world') + PLAIN + 'console.log(D(0x1));\n}\n',
+        'world',
+    ),
+    'an accessor of the program leaves what it read in a variable of the program': (
+        'var last;\n' + a_table('hello', 'world')
+        + 'function D(i, k) { i = i - 0x0; var a = A(); last = a[i]; return last; }\nconsole.log(D(0x1));\nconsole.log(last);\n',
+        'world\nworld',
+    ),
+    'the undefined of a wrapper is passed another value': (
+        '(function (undefined) {\n' + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT
+        + 'try { console.log(D(0x1)); } catch (e) { console.log(e.constructor.name); }\n}(false));\n',
+        'TypeError',
+    ),
+    'the String of a wrapper is passed another one': (
+        '(function (String) {\n' + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT
+        + "console.log(D(0x1));\n}({fromCharCode: function () { return 'a'; }}));\n",
+        'aaaaa',
+    ),
+    'an accessor of the program decodes only what it has kept': (
+        a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT.replace('return !h ?', 'return h ?')
+        + 'console.log(D(0x1));\n',
+        'undefined',
+    ),
+    'an accessor of the program stores into a constant': (
+        a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT.replace('var v = t[i];', 'const v = t[i];')
+        + 'try { console.log(D(0x1)); } catch (e) { console.log(e.constructor.name); }\n',
+        'TypeError',
+    ),
+    'a string is kept under the key of another where one stands first twice': (
+        a_table('CxvPDa', 'ywXWAge', 'CxvPDa', 'nW', 'EMvICMe', 'n2i') + BASE64_CACHING_IN_AN_OBJECT
+        + a_rotation('parseInt(D(0x1))', 7) + 'console.log(D(0x0), D(0x2));\n',
+        'zebra quit',
+    ),
+    'a string is kept while the string after the first one is the same': (
+        a_table('CxvPDa', 'CxvPDa', 'nW', 'EMvICMe', 'n2i') + BASE64['base64 caching until the table turns']
+        + a_rotation('parseInt(D(0x1))', 7) + 'console.log(D(0x0), D(0x2));\n',
+        'zebra quit',
+    ),
+    'a checksum that is no whole number before the one that matches': (
+        a_table('15', 'x', '14', 'y') + PLAIN + a_rotation('parseInt(D(0x0)) / 0x2', 7) + 'console.log(D(0x1));\n',
+        'y',
     ),
 }
 
@@ -1048,6 +1404,7 @@ class TestEveryAccessorAnObfuscatorWrites(TestBase):
 
     maxDiff = None
 
+    @requires_node
     def test_what_node_prints(self):
         for rows in (_DECODED, _DECODED_IN_PART, _PRINTS_THE_SAME):
             rows = _as_scripts(rows)
@@ -1065,6 +1422,7 @@ class TestEveryAccessorAnObfuscatorWrites(TestBase):
                 with self.subTest(label=label, strict=strict):
                     self.assertIn("console.log('y');", [line.strip() for line in folded(source, strict=strict).splitlines()])
 
+    @requires_node
     def test_every_script_still_prints_what_it_printed(self):
         for rows in (_DECODED, _DECODED_IN_PART, _PRINTS_THE_SAME):
             for label, row in _as_scripts(rows).items():
@@ -1073,6 +1431,61 @@ class TestEveryAccessorAnObfuscatorWrites(TestBase):
                         what_each_deobfuscated_script_prints({label: row}),
                         what_each_deobfuscated_script_pins({label: row}),
                     )
+
+    def test_a_function_nested_too_deep_to_be_compared_is_no_accessor(self):
+        nested = F'function f(A, x) {{ var t = A(); return x{"(t)" * 2000}; }}\n'
+        source = _AN_ARRAY_OF_THREE_STRINGS + PLAIN + nested + 'console.log(D(0x1));\n'
+        ast = deobfuscate_with_only(JsParser(source).parse(), JsStringArrayResolver)
+        self.assertTrue(JsSynthesizer().convert(ast).endswith("console.log('world');"))
+
+    @todo
+    @requires_node
+    def test_the_global_object_handed_to_a_function_that_stores_what_a_string_array_calls(self):
+        rows = _as_scripts({
+            'parseInt': (
+                '(function (w) { var was = w.parseInt; w.parseInt = function (s) { return s === "5" ? 7 : was(s); }; }(this));\n'
+                + _IN_A_BLOCK + a_table('5', 'x', '7', 'y') + PLAIN + a_rotation('parseInt(D(0x0))', 7) + 'console.log(D(0x1));\n}\n',
+                'x',
+            ),
+            'decodeURIComponent': (
+                F'(function (w) {{ w.decodeURIComponent = {_AN_EVIL_DECODER}; }}(this));\n'
+                + _IN_A_BLOCK + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT + 'console.log(D(0x1));\n}\n',
+                'evil',
+            ),
+        })
+        self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
+
+    @wontfix('libraries name a parseInt of theirs and store on the global object under computed keys, never both to replace it')
+    def test_a_function_of_the_language_replaced_under_a_key_no_text_gives(self):
+        each_program_still_prints(self, {
+            'var patch = {parseInt: function (s) { return 7; }};\nfor (var k in patch) globalThis[k] = patch[k];\n'
+            + a_table('5', 'x', '7', 'y') + PLAIN + a_rotation('parseInt(D(0x0))', 7) + 'console.log(D(0x1));\n': 'x\n',
+        })
+
+    @wontfix('code handed the prototype of arrays is trusted to leave alone how the strings are turned')
+    def test_the_moves_of_arrays_replaced_where_the_text_does_not_say_so(self):
+        each_program_still_prints(self, {
+            code + _A_TABLE_TURNED_EITHER_WAY: '5\n' for code in (
+                'var o = {p: Array.prototype}; o.p.push = [].unshift; o.p.shift = [].pop;\n',
+                '[Array.prototype].forEach(function (p) { p.push = p.unshift; p.shift = p.pop; });\n',
+                "(function (p, o) { for (var k in o) p[k] = p[o[k]]; }(Array.prototype, {push: 'unshift', shift: 'pop'}));\n",
+                "function put(p, a, b) { p[a] = p[b]; }\nput(Array.prototype, 'shift', 'pop');\nput(Array.prototype, 'push', 'unshift');\n",
+            )
+        })
+
+    @wontfix('the obfuscation chooses the names of the properties its decoder keeps, so no other code writes them')
+    def test_a_property_of_the_accessor_written_by_the_program(self):
+        each_program_still_prints(self, {
+            a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT + 'console.log(D(0x0));\n'
+            + "D['read'] = function () { return 'mine'; };\nconsole.log(D(0x1));\n": 'hello\nmine\n',
+        })
+
+    @wontfix('the obfuscation writes each call of a string of its array with the one key the string is encoded with')
+    def test_a_string_asked_for_with_two_rc4_keys(self):
+        each_program_still_prints(self, {
+            a_table('W4pcUMBdQ8oi', 'W5NdJvRdOSoQ') + RC4['rc4 caching in an object']
+            + "console.log(D(0x1, 'k2'), D(0x1, 'k1') === 'world');\n": 'world true\n',
+        })
 
     @wontfix('the obfuscation rotates its strings before the program calls the decoder')
     def test_a_call_before_the_rotation(self):

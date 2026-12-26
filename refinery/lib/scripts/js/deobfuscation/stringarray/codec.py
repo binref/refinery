@@ -7,6 +7,7 @@ import base64
 import enum
 
 from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import EvaluationError
+from refinery.lib.scripts.js.utf16 import to_code_units
 
 B64_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/='
 _B64_STANDARD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/='
@@ -22,7 +23,8 @@ class Encoding(enum.Enum):
 def decode_string(raw: str, encoding: Encoding, key: str | None = None) -> str:
     """
     Decode a raw string from the array according to the encoding mode. For RC4, a key must be
-    supplied. Raises `EvaluationError` when decoding is not possible.
+    supplied. Raises `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError`
+    when decoding is not possible.
     """
     if encoding == Encoding.NONE:
         return raw
@@ -39,9 +41,12 @@ def decode_string(raw: str, encoding: Encoding, key: str | None = None) -> str:
 
 def _custom_b64decode(s: str) -> bytes:
     """
-    Decode a string using the obfuscator's custom base64 alphabet (lowercase letters first)
-    and tolerate missing padding.
+    Decode a string using the obfuscator's custom base64 alphabet (lowercase letters first), which
+    writes no padding. An accessor reads `=` as one more letter, so a string holding it raises
+    `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError`.
     """
+    if '=' in s:
+        raise EvaluationError
     translated = s.translate(_B64_TRANSLATE)
     pad = len(translated) % 4
     if pad:
@@ -51,9 +56,11 @@ def _custom_b64decode(s: str) -> bytes:
 
 def _decode_base64(s: str) -> str:
     """
-    Decode a base64-encoded string as produced by the obfuscator.
+    Decode a base64-encoded string as produced by the obfuscator. The result holds one UTF-16 code
+    unit to a character, as every JavaScript string does, so a character above the basic plane is
+    its surrogate pair.
     """
-    return _custom_b64decode(s).decode('utf-8')
+    return to_code_units(_custom_b64decode(s).decode('utf-8'))
 
 
 def _decrypt_rc4(s: str, key: str) -> str:

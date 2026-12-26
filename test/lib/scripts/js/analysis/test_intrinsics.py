@@ -940,6 +940,36 @@ THE_TEXT_STORES_PUSH_ON_AN_ARRAY = {
     'Array.prototype.indexOf = f; p(Array);': False,
     'Array.prototype.push = f; p(Array);': True,
     'Array[k()](Array, d);': False,
+    'window.Array.prototype.push = f;': True,
+    'this.Array.prototype.push = f;': True,
+    'window.Array.prototype[k()] = f;': True,
+    'window.Array.prototype.last = f;': False,
+    'delete window.Array.prototype.push;': True,
+    'var P = window.Array.prototype; P.push = f;': True,
+    'var {prototype: P} = Array; P.push = f;': True,
+    'with (Array.prototype) push = f;': True,
+    '(function (p) { p.push = f; })(Array.prototype);': True,
+    '(function (p) { p.last = f; })(Array.prototype);': False,
+    'function g(a) { var p = a.prototype; h(p); } function h(p) { p.push = f; } g(Array);': True,
+    'function g(t, s) { for (var k in s) t[k] = s[k]; } g(Array.prototype, {push: f});': False,
+    'function g(t, s) { for (var k in s) t[k] = s[k]; } g({}, Array.prototype);': False,
+    "Reflect.set(Array.prototype, 'push', f);": True,
+    "Reflect.set(Array.prototype, 'last', f);": False,
+    'Object.assign(Array.prototype, {push: f});': True,
+    'Object.assign(Array.prototype, {last: f});': False,
+    'Object.assign(Array.prototype, o);': True,
+    '(function (p) { Object.assign(p, {push: f}); })(Array.prototype);': True,
+    'Object.defineProperty(Array.prototype, k, {value: f});': True,
+    "Object.defineProperty(window.Array.prototype, 'push', {value: f});": True,
+    'Object.defineProperties(Array.prototype, {push: {value: f}});': True,
+    'Object.defineProperties(Array.prototype, {last: {value: f}});': False,
+    'Array.prototype[Symbol.unscopables].push = true;': False,
+    'var p = Array.prototype; p[k][i] = true;': False,
+    'function g(o) { var p = Object.getPrototypeOf(o); p.push = f; }': True,
+    'queues[i].push = f;': False,
+    'var q = o[k] = o[k] || []; q.push = f;': False,
+    '(function () { var Array = o.Array; return new Array(1); }());': False,
+    '(function () { this.Array = f; }());': True,
 }
 
 
@@ -951,6 +981,26 @@ THE_TEXT_GIVES_PARSE_INT_A_VALUE = {
     'p(parseInt);': False,
     'o.f(parseInt, 1);': False,
     'q(globalThis);': False,
+}
+
+THE_TEXT_GIVES_A_FUNCTION_OF_THE_HOST_A_VALUE = {
+    '{0} = f;': True,
+    'function {0}() {{}}': True,
+    'globalThis.{0} = f;': True,
+    '(function () {{ this.{0} = f; }}());': True,
+    "Object.defineProperty(globalThis, '{0}', {{value: f}});": True,
+    'Object.defineProperties(globalThis, {{{0}: {{value: f}}}});': True,
+    'Object.defineProperties(globalThis, {{another: {{value: f}}}});': False,
+    "globalThis.__defineGetter__('{0}', f);": True,
+    'Object.assign(globalThis, {{{0}: f}});': True,
+    "Reflect.set(globalThis, '{0}', f);": True,
+    'with (globalThis) {0} = f;': True,
+    'with (globalThis) g = {0}(s);': False,
+    'var o = {{another: f}}; for (var k in o) globalThis[k] = o[k];': False,
+    'sort.parsers = {{{0}: function (s) {{ return {0}(s, 10); }}}}; for (var k in o) globalThis[k] = o[k];': False,
+    '(function ({0}) {{ return {0}(s); }}(f));': False,
+    '(function () {{ var {0} = f; return {0}(s); }}());': False,
+    'p({0});': False,
 }
 
 
@@ -973,6 +1023,20 @@ class TestWhatTheTextStoresIsToldFromWhatItHandsOff(TestBase):
             },
             THE_TEXT_GIVES_PARSE_INT_A_VALUE,
         )
+
+    def test_a_function_of_the_host_is_stored_wherever_the_global_object_is_given_another(self):
+        for name in ('parseInt', 'decodeURIComponent'):
+            sources = {source.format(name): stored for source, stored in THE_TEXT_GIVES_A_FUNCTION_OF_THE_HOST_A_VALUE.items()}
+            self.assertEqual(
+                {source: ModelCache(JsParser(source).parse()).intrinsic_writes.name_stored(name) for source in sources},
+                sources,
+            )
+
+    def test_a_key_without_a_text_is_the_one_a_reader_says_it_is(self):
+        writes = ModelCache(JsParser('String.prototype[k()] = f;').parse()).intrinsic_writes
+        self.assertTrue(writes.key_stored('String', 'charAt', lambda key: 'charAt'))
+        self.assertTrue(writes.key_stored('String', 'charAt', lambda key: None))
+        self.assertFalse(writes.key_stored('String', 'charAt', lambda key: 'last'))
 
 
 A_BINDING_STORED_INTO_INSIDE_A_SPELLING_AND_WRITTEN_THROUGH = [

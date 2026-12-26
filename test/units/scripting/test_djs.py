@@ -436,7 +436,11 @@ class TestJsDeobfuscator(TestUnitBase):
               }());
             }
             """
-        ).replace('[[URL]]', '//majodinagroup''.co.za/backup/wp-admin/css/colors/blue/''blue.php').replace('[[SRC]]', 'https'':''//devqeury''.org/''MXN9MB9H'))
+        ).replace(
+            '[[URL]]', '//majodinagroup''.co.za/backup/wp-admin/css/colors/blue/''blue.php'
+        ).replace(
+            '[[SRC]]', 'https'':''//devqeury''.org/''MXN9MB9H'
+        ))
 
 
 class TestJsHostEnvironmentPin(TestUnitBase):

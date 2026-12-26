@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping, NamedTuple
+from typing import Generic, Iterable, Mapping, NamedTuple, TypeVar
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.changes import (
@@ -26,18 +26,21 @@ from refinery.lib.scripts.js.analysis.changes import (
     Standing,
 )
 from refinery.lib.scripts.js.analysis.intrinsics import (
+    ANY_OWNER,
     INDEXED_KINDS,
     KEYED_WRITE_ROOTS,
+    STORED_ROOTS,
     IntrinsicWrites,
+    StoredKeys,
     WrittenPart,
     _IntrinsicAliases,
-    bound_names,
     record_assumptions,
     written_part,
 )
+from refinery.lib.scripts.js.analysis.model import Binding, ScopeKind
 from refinery.lib.scripts.js.analysis.reach import Holder, NoteIndex, reached
 from refinery.lib.scripts.js.analysis.reads import ReadNotes, settle_every_standing
-from refinery.lib.scripts.js.analysis.records import BindingRecords, RecordState
+from refinery.lib.scripts.js.analysis.records import BindingRecords, RecordState, _every_binding
 from refinery.lib.scripts.modelcache import ChangeSet
 
 __all__ = [
@@ -56,44 +59,74 @@ The states the write scan reads the reports of
 """
 
 
+_Key = TypeVar('_Key')
+
+
+@dataclass
+class _KeyCounts(Generic[_Key]):
+    """
+    The keys the parts of a scan hold of each name, counted: per name and key, the parts holding the
+    key (*held*), and per name, the parts leaving its keys unbounded (*unbounded*).
+    """
+    held: dict[str, Counter[_Key]] = field(default_factory=dict)
+    unbounded: Counter[str] = field(default_factory=Counter)
+
+    def add(self, keys: Mapping[str, frozenset[_Key] | None], sign: int, touched: set[str]) -> None:
+        """
+        Count *keys*, what one part holds, in or out, and note in *touched* every name for which a
+        count crossed zero.
+        """
+        for name, written in keys.items():
+            if written is None:
+                _move(self.unbounded, name, sign, touched)
+                continue
+            counts = self.held.setdefault(name, Counter())
+            for key in written:
+                if counted(counts, key, sign):
+                    touched.add(name)
+            if not counts:
+                del self.held[name]
+
+    def composed(self, unbounded: Iterable[str]) -> Mapping[str, frozenset[_Key] | None]:
+        """
+        The keys of each name, `None` for one a part leaves unbounded or *unbounded* holds.
+        """
+        keys = {name: frozenset(counts) for name, counts in self.held.items()}
+        return MappingProxyType({**keys, **dict.fromkeys((*self.unbounded, *unbounded))})
+
+
 @dataclass(eq=False)
 class _Counts:
     """
     What the scan is composed from, counted so that a part computed again takes its old counts out
-    and puts its new ones in: per name, the bindings of that name (*bound*) and the parts writing it
-    (*written*); per name and key, the parts writing the key (*keys*); per name, the parts writing
-    it under a key the scan does not know (*unbounded*) and the parts handing it off (*handed*); per
-    key, the parts writing it for no owner (*ownerless*,
+    and puts its new ones in: per name, the bindings of that name (*bound*), those of them the top
+    of the program makes (*top*) and the parts writing it (*written*); the keys the parts write on
+    each name (*keys*) and those their text stores on it (*stored*); per key, the parts writing it
+    for no owner (*ownerless*,
     `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); and the parts that do
     not follow every write (*unfollowed*).
     """
     bound: Counter[str] = field(default_factory=Counter)
+    top: Counter[str] = field(default_factory=Counter)
     written: Counter[str] = field(default_factory=Counter)
-    keys: dict[str, Counter[str]] = field(default_factory=dict)
-    unbounded: Counter[str] = field(default_factory=Counter)
-    handed: Counter[str] = field(default_factory=Counter)
+    keys: _KeyCounts[str] = field(default_factory=lambda: _KeyCounts[str]())
+    stored: _KeyCounts[str | Node] = field(default_factory=lambda: _KeyCounts[str | Node]())
     ownerless: Counter[str] = field(default_factory=Counter)
     unfollowed: int = 0
 
     def add(self, part: WrittenPart, sign: int, touched: set[str]) -> None:
         """
         Count *part* in, with *sign* one, or out, with *sign* minus one, and note in *touched* every
-        name whose count crossed zero, and every watched name where a key written for no owner
-        did, as the keys of each of them are answered with those keys.
+        name whose count crossed zero, and every watched name where a key written for no owner or
+        stored on a built-in object without naming its owner did, as the keys of each of them are
+        answered with those keys.
         """
         for name in part.names:
             _move(self.written, name, sign, touched)
-        for name, written in part.keys.items():
-            if written is None:
-                _move(self.unbounded, name, sign, touched)
-                continue
-            counts = self.keys.setdefault(name, Counter())
-            for key in written:
-                _move(counts, key, sign, touched, name)
-            if not counts:
-                del self.keys[name]
-        for name in part.handed:
-            _move(self.handed, name, sign, touched)
+        self.keys.add(part.keys, sign, touched)
+        stored: set[str] = set()
+        self.stored.add(part.stored, sign, stored)
+        touched.update(STORED_ROOTS if ANY_OWNER in stored else stored)
         crossed: set[str] = set()
         for key in part.ownerless:
             _move(self.ownerless, key, sign, crossed)
@@ -102,11 +135,13 @@ class _Counts:
         if not part.followable:
             self.unfollowed += sign
 
-    def bind(self, name: str, sign: int, touched: set[str]) -> None:
+    def bind(self, binding: Binding, sign: int, touched: set[str]) -> None:
         """
-        Count a binding of *name* in or out.
+        Count *binding* in or out.
         """
-        _move(self.bound, name, sign, touched)
+        _move(self.bound, binding.name, sign, touched)
+        if binding.scope.kind is ScopeKind.SCRIPT:
+            _move(self.top, binding.name, sign, touched)
 
     def names(self) -> frozenset[str]:
         """
@@ -114,30 +149,14 @@ class _Counts:
         """
         return frozenset(self.bound.keys() | self.written.keys())
 
-    def stored_on(self, name: str) -> frozenset[str] | None:
-        """
-        The keys the text writes on *name*, `None` where it binds the name or writes it under a key
-        the scan does not know.
-        """
-        if self.unbounded.get(name) or name in KEYED_WRITE_ROOTS and self.bound.get(name):
-            return None
-        return frozenset(self.keys.get(name, ()))
-
-    def stored(self) -> dict[str, frozenset[str] | None]:
-        """
-        The keys of every name a part writes keys on or a binding binds (`stored_on`).
-        """
-        names = self.keys.keys() | self.unbounded.keys() | (self.bound.keys() & KEYED_WRITE_ROOTS)
-        return {name: self.stored_on(name) for name in names}
-
     def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, _Counts)
             and self.bound == other.bound
+            and self.top == other.top
             and self.written == other.written
             and self.keys == other.keys
-            and self.unbounded == other.unbounded
-            and self.handed == other.handed
+            and self.stored == other.stored
             and self.ownerless == other.ownerless
             and self.unfollowed == other.unfollowed
         )
@@ -156,9 +175,9 @@ def counted(counts: Counter, item: object, sign: int) -> bool:
     return value == 0 or value == sign
 
 
-def _move(counts: Counter[str], item: str, sign: int, touched: set[str], name: str | None = None) -> None:
+def _move(counts: Counter[str], item: str, sign: int, touched: set[str]) -> None:
     if counted(counts, item, sign):
-        touched.add(item if name is None else name)
+        touched.add(item)
 
 
 class _Composed(NamedTuple):
@@ -170,7 +189,7 @@ class _Composed(NamedTuple):
     keys: Mapping[str, frozenset[str] | None]
     followable: bool
     ownerless: frozenset[str]
-    stored: Mapping[str, frozenset[str] | None]
+    stored: Mapping[str, StoredKeys]
 
 
 @dataclass(eq=False)
@@ -195,13 +214,12 @@ class ScanState:
 
 
 def _composed(counts: _Counts) -> _Composed:
-    stored = counts.stored()
     return _Composed(
         counts.names(),
-        MappingProxyType({**stored, **dict.fromkeys(counts.handed)}),
+        counts.keys.composed(counts.bound.keys() & KEYED_WRITE_ROOTS),
         counts.unfollowed == 0,
         frozenset(counts.ownerless),
-        MappingProxyType(stored),
+        counts.stored.composed(counts.top.keys() & STORED_ROOTS),
     )
 
 
@@ -217,8 +235,8 @@ def build_scan(records: RecordState) -> ScanState:
     index = NoteIndex()
     counts = _Counts()
     touched: set[str] = set()
-    for name in bound_names(model):
-        counts.bind(name, 1, touched)
+    for binding in _every_binding(model):
+        counts.bind(binding, 1, touched)
     for unit, piece in model.pieces.items():
         part = written_part(model, aliases, piece)
         settle_every_standing(part.notes, model.unit_of)
@@ -266,9 +284,9 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
             counts.add(part, -1, touched)
             state.index.drop((Holder.PART, unit), part.notes)
     for binding in report.new_bindings:
-        counts.bind(binding.name, 1, touched)
+        counts.bind(binding, 1, touched)
     for binding in report.dropped_bindings:
-        counts.bind(binding.name, -1, touched)
+        counts.bind(binding, -1, touched)
     due = [unit for _, unit in reached(state.index, model, changed, INDEXED_KINDS) if unit in model.pieces]
     if due:
         aliases = _IntrinsicAliases(model, BindingRecords(records))
@@ -294,6 +312,7 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
         or old.keys.get(name, ()) != new.keys.get(name, ())
         or old.stored.get(name, ()) != new.stored.get(name, ())
         or old.ownerless != new.ownerless and name in KEYED_WRITE_ROOTS
+        or old.stored.get(ANY_OWNER, ()) != new.stored.get(ANY_OWNER, ()) and name in STORED_ROOTS
     }
     change = ScanChange(frozenset(changed_names), old.followable != new.followable)
     state.change.later = change

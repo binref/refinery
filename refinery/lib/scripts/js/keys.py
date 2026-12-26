@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Callable, Iterable, Iterator, Mapping, NamedTuple
+from typing import Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node, tree_root
 from refinery.lib.scripts.js.model import (
@@ -142,6 +142,28 @@ def key_text(owner: Keyed) -> str | None:
     return expression_key(key)
 
 
+def key_text_or_node(owner: Keyed) -> str | Node | None:
+    """
+    The key *owner* names as its text (`key_text`), or as the expression computing it where it has
+    none, for a reader that hands the key on to one who may know what the expression comes to.
+    """
+    text = key_text(owner)
+    return _key_of(owner) if text is None else text
+
+
+def keys_spelled_by(value: Node | None) -> list[str]:
+    """
+    The keys the text spells in *value*, an argument a call is passed beside an object: the string
+    it is, or the key of each property of the object literal it is that has a text.
+    """
+    value = strip_parens(value)
+    if isinstance(value, JsObjectExpression):
+        texts = [key_text(prop) for prop in value.properties if isinstance(prop, JsProperty)]
+    else:
+        texts = [static_string(value)]
+    return [text for text in texts if text is not None]
+
+
 def key_may_be(owner: Keyed, names: frozenset[str]) -> bool:
     """
     Whether the key *owner* names may be one of *names*: a key without a `key_text` may be any.
@@ -211,6 +233,7 @@ NO_KNOWN_KEYS = KnownKeys(MappingProxyType({}))
 """
 The `KnownKeys` of the first round of a call, and of every model built outside one.
 """
+
 
 class ArgumentTexts(NamedTuple):
     """
@@ -771,12 +794,10 @@ class AccessorInstall(NamedTuple):
     """
     An install a call may make: *target* is the expression naming the object it installs on,
     `None` where the call names it nowhere, as a spread of its arguments does, and *key* the
-    property it installs, `None` where the install is not bounded to one key. *named* is whether
-    the text names the installer: a call of a method under a key without a text may call one.
+    property it installs, `None` where the install is not bounded to one key.
     """
     target: Node | None
     key: str | None
-    named: bool
 
 
 def installers_read(call: JsCallExpression | JsNewExpression) -> list[tuple[JsMemberExpression, bool]]:
@@ -851,8 +872,7 @@ def installs_read_off(call: JsCallExpression, callee: JsMemberExpression, receiv
     method = key_text(callee)
     if receiver and (method is None or method in RECEIVER_INSTALL_METHODS):
         if _may_be_callable(call_argument(call, 1)):
-            key = None if method is None else _argument_key(call, 0)
-            yield AccessorInstall(callee.object, key, method is not None)
+            yield AccessorInstall(callee.object, None if method is None else _argument_key(call, 0))
     if method is None:
         descriptors = (call_argument(call, 1), call_argument(call, 2))
         key = None
@@ -869,9 +889,51 @@ def installs_read_off(call: JsCallExpression, callee: JsMemberExpression, receiv
         return
     if any(_may_be_object(descriptor) for descriptor in descriptors):
         if isinstance(target, JsSpreadElement):
-            yield AccessorInstall(None, None, method is not None)
+            yield AccessorInstall(None, None)
         else:
-            yield AccessorInstall(target, key, method is not None)
+            yield AccessorInstall(target, key)
+
+
+class SpelledStore(NamedTuple):
+    """
+    A store the text of a call spells: *target* is the expression naming the object the call stores
+    on, and *keys* the properties it stores, each as its text or as the expression computing it
+    (`key_text_or_node`), or `None` where it may store any.
+    """
+    target: Node
+    keys: Sequence[str | Node | None]
+
+
+_STORING_METHODS = ACCESSOR_INSTALL_METHODS | frozenset({'assign', 'set'})
+
+
+def stores_spelled_by(call: JsCallExpression, assumptions: KeyAssumptions) -> Iterator[SpelledStore]:
+    """
+    Every store the text of *call* spells, for each method its callee may read (`installers_read`):
+    what an installer it names installs (`accessor_installs`), and what `Object.assign` and
+    `Reflect.set` store on the first object they are passed. *assumptions* records each method read
+    as none of these because its key has no text.
+    """
+    for callee, receiver in installers_read(call):
+        if callee.object is None or not key_is(callee, _STORING_METHODS, assumptions):
+            continue
+        method = key_text(callee)
+        if method in RECEIVER_INSTALL_METHODS:
+            if receiver:
+                yield SpelledStore(callee.object, [_argument_spelled(call, 0)])
+            continue
+        target = call_argument(call, 0)
+        if target is None or isinstance(target, JsSpreadElement):
+            continue
+        if method == 'defineProperty':
+            yield SpelledStore(target, [_argument_spelled(call, 1)])
+        elif method == 'defineProperties':
+            yield SpelledStore(target, _properties_spelled(call_argument(call, 1)))
+        elif isinstance(owner := strip_parens(callee.object), JsIdentifier):
+            if (owner.name, method) == ('Object', 'assign'):
+                yield SpelledStore(target, [key for source in call.arguments[1:] for key in _properties_spelled(source)])
+            elif (owner.name, method) == ('Reflect', 'set'):
+                yield SpelledStore(target, [_argument_spelled(call, 1)])
 
 
 def call_argument(call: JsCallExpression, index: int) -> Node | None:
@@ -893,6 +955,29 @@ def _argument_key(call: JsCallExpression, index: int) -> str | None:
     if isinstance(argument, JsSpreadElement):
         return None
     return expression_key(argument)
+
+
+def _argument_spelled(call: JsCallExpression, index: int) -> str | Node | None:
+    """
+    The key the argument of *call* at *index* converts to, or that argument where the key has no
+    text, `None` where a spread may put any there.
+    """
+    argument = call_argument(call, index)
+    if isinstance(argument, JsSpreadElement):
+        return None
+    key = expression_key(argument)
+    return argument if key is None else key
+
+
+def _properties_spelled(source: Node | None) -> list[str | Node | None]:
+    """
+    The keys of the own properties of the object *source* evaluates to (`SpelledStore`): those of
+    the object literal it is, and `None` for any other object and for one the literal spreads.
+    """
+    source = strip_parens(source)
+    if not isinstance(source, JsObjectExpression):
+        return [None]
+    return [key_text_or_node(prop) if isinstance(prop, JsProperty) else None for prop in source.properties]
 
 
 def _may_be_callable(argument: Node | None) -> bool:

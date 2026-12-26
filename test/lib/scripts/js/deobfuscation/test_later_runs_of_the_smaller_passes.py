@@ -28,10 +28,10 @@ from refinery.lib.scripts.js.deobfuscation import (
     unshuffle,
     wrappers,
 )
-from refinery.lib.scripts.js.deobfuscation.stringarray import codec, kits, rotation
+from refinery.lib.scripts.js.deobfuscation.stringarray import arithmetic, codec, kits, rotation, templates
 
 _MODULES_BESIDE = {
-    stringarray: (codec, kits, rotation),
+    stringarray: (arithmetic, codec, kits, rotation, templates),
 }
 
 

@@ -10,8 +10,9 @@ literal, and removes the dead definitions.
 from __future__ import annotations
 
 import functools
+import itertools
 
-from typing import AbstractSet, NamedTuple, Sequence
+from typing import AbstractSet, Callable, NamedTuple, Sequence
 
 from refinery.lib.scripts import (
     Node,
@@ -21,7 +22,7 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
-from refinery.lib.scripts.js.analysis.model import SemanticModel
+from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     make_string_literal,
@@ -40,6 +41,7 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
     find_decoders,
     position_asked,
     reached_only_from,
+    read_off_the_global_object,
     spelled_outside,
 )
 from refinery.lib.scripts.js.deobfuscation.stringarray.rotation import (
@@ -49,6 +51,7 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.rotation import (
     find_rotation_iife,
     simulate_rotation,
 )
+from refinery.lib.scripts.js.deobfuscation.stringarray.templates import Cache
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     JsBlockStatement,
@@ -57,14 +60,16 @@ from refinery.lib.scripts.js.model import (
     JsIdentifier,
     JsScript,
     JsVariableDeclarator,
+    strip_parens,
 )
+from refinery.lib.scripts.js.strict import statement_list
 
 
 def _statements_beside(declaration: JsFunctionDeclaration) -> JsScript | JsBlockStatement | None:
     """
     The script or the block that holds *declaration* as one of its statements, or `None` where
-    another node holds it. An obfuscator adds its string array in one piece, at the top of the
-    script, of a function, or of a block that runs once.
+    another node holds it. An obfuscator adds the parts of its string array to one list of
+    statements, that of a script or of a function, which may be wrapped in a block afterwards.
     """
     parent = declaration.parent
     return parent if isinstance(parent, (JsScript, JsBlockStatement)) else None
@@ -89,13 +94,19 @@ def _runs_on_its_own_builtins(
     writes: IntrinsicWrites,
     accessors: Sequence[AccessorFunction],
     rotation: RotationIIFE | None,
+    text_of: Callable[[Node], str | None],
 ) -> bool:
     """
     Whether the built-ins the rotation and the *accessors* call are the ones of the language, as far
     as the text of the program says: it neither writes them nor gives their names another value.
-    Code the program hands a built-in object to, or loads, is taken to leave them alone, because no
-    program changes how a number is parsed or an array is turned before its own strings are in
-    place.
+    Code the text does not show, which the program hands a built-in object to or loads, is taken to
+    leave them alone, because no program changes how a number is parsed or an array is turned before
+    its own strings are in place.
+
+    A program may store a method under a key it reads from its string array, as `Array[D(1)] = f`
+    does. *text_of* gives what such a call comes to on the built-ins of the language. The first of
+    these stores runs on them, so it stores what *text_of* says; where that is no key asked about,
+    the next one runs on them as well.
     """
     names: list[str] = []
     keys: list[tuple[str, str]] = []
@@ -107,8 +118,34 @@ def _runs_on_its_own_builtins(
         keys.extend(_METHODS_OF_A_DECODER)
     return not (
         any(writes.name_stored(name) for name in names)
-        or any(writes.key_stored(owner, key) for owner, key in keys)
+        or any(writes.key_stored(owner, key, text_of) for owner, key in keys)
     )
+
+
+def _string_answered(call: JsCallExpression, accessor: AccessorFunction, table: RotatedStrings) -> str:
+    """
+    The string *call*, a call to *accessor*, answers once the strings stand in the order of *table*.
+    Raises `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError` where the
+    call names none, or where the accessor may answer with one it kept while the table was turned
+    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.KeptStrings`).
+    """
+    table.kept.check(accessor, position_asked(call, accessor), table.strings)
+    return decode_call(call, accessor, table.strings)
+
+
+def _text_of(model: SemanticModel, decoders: Decoders, table: RotatedStrings, node: Node) -> str | None:
+    """
+    The string *node* comes to where it is a call of one of the *decoders* reading *table*, or
+    `None`.
+    """
+    call = strip_parens(node)
+    if call is None or (accessor := decoders.called_by(model, call)) is None:
+        return None
+    assert isinstance(call, JsCallExpression)
+    try:
+        return _string_answered(call, accessor, table)
+    except EvaluationError:
+        return None
 
 
 def _replace_accessor_calls(
@@ -119,15 +156,12 @@ def _replace_accessor_calls(
     inside: AbstractSet[int],
 ) -> int:
     """
-    Replace every call to a decoder below *root* with the string `decode_call` reads for it from
-    *table*, the strings in the order the accessors read them. A call is one to a decoder when its
-    callee resolves to a binding of *decoders*. A call at one of the nodes *inside* the
-    infrastructure stays: the rotation reads the array it is still turning, and answering those
-    reads with the strings the turning ends on stops the loop before it turns, so a call the pass
-    leaves standing would read the array unturned. So does a call the accessor may answer with a
-    string it kept while the table was turned
-    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.KeptStrings`). Returns the number of
-    replaced calls.
+    Replace every call to a decoder below *root* with the string it answers (`_string_answered`). A
+    call is one to a decoder when its callee resolves to a binding of *decoders*. A call at one of
+    the nodes *inside* the infrastructure stays: the rotation reads the array it is still turning,
+    and answering those reads with the strings the turning ends on stops the loop before it turns,
+    so a call the pass leaves standing would read the array unturned. Returns the number of replaced
+    calls.
     """
     calls: list[tuple[JsCallExpression, AccessorFunction]] = []
     for node in root.walk():
@@ -139,8 +173,7 @@ def _replace_accessor_calls(
     count = 0
     for call, accessor in calls:
         try:
-            table.kept.check(accessor, position_asked(call, accessor), table.strings[0])
-            value = decode_call(call, accessor, table.strings)
+            value = _string_answered(call, accessor, table)
         except EvaluationError:
             continue
         _replace_in_parent(call, make_string_literal(value))
@@ -156,23 +189,52 @@ def _nodes_of(parts: Sequence[Node]) -> set[int]:
     return {id(node) for part in parts for node in part.walk()}
 
 
-def _nothing_outside_spells(model: SemanticModel, removed: Sequence[Node], inside: AbstractSet[int]) -> bool:
+def _replaced_before(
+    models: ModelCache,
+    function: JsFunctionDeclaration,
+    binding: Binding,
+    uses: Sequence[Node],
+) -> bool:
     """
-    Whether deleting *removed*, the parts of a string array whose nodes are *inside*, leaves no use
-    of a name they declare
-    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.spelled_outside`) and takes no export
-    with it. A name declared elsewhere as well is still declared afterwards.
+    Whether *binding*, the name of *function*, holds another value by the time any of *uses* reads
+    it: a function declared under the name further down among the same statements takes its place
+    before the first of them runs, and a declaration with a value does where it runs.
     """
+    if binding.copies_made:
+        return False
+    statements = statement_list(function.parent) or []
+    further_down = {id(statement) for statement in itertools.dropwhile(lambda it: it is not function, statements)}
+    for name in binding.declarations:
+        declaration = name.parent
+        if isinstance(declaration, JsFunctionDeclaration):
+            if declaration is not function and id(declaration) in further_down:
+                return True
+        elif isinstance(declaration, JsVariableDeclarator) and declaration.init is not None:
+            if models.dominance.runs_before_all(declaration, uses):
+                return True
+    return False
+
+
+def _nothing_outside_spells(models: ModelCache, removed: Sequence[Node], inside: AbstractSet[int]) -> bool:
+    """
+    Whether deleting *removed*, the parts of a string array whose nodes are *inside*, takes no value
+    from a use of a name they declare
+    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.spelled_outside`,
+    `refinery.lib.scripts.js.deobfuscation.stringarray.kits.read_off_the_global_object`) and no
+    export with it. A function another declaration of its name replaces before every such use
+    (`_replaced_before`) gives them none.
+    """
+    model = models.model
     for part in removed:
         if not isinstance(part, (JsFunctionDeclaration, JsVariableDeclarator)) or not isinstance(part.id, JsIdentifier):
             continue
         binding = model.binding_of(part.id)
-        if binding is None or binding.exported:
+        if binding is None or binding.exported or read_off_the_global_object(model, binding):
             return False
-        if any(id(declaration) not in inside for declaration in binding.declarations):
+        uses = spelled_outside(model, binding, inside)
+        if not uses or isinstance(part, JsFunctionDeclaration) and _replaced_before(models, part, binding, uses):
             continue
-        if spelled_outside(model, binding, inside):
-            return False
+        return False
     return True
 
 
@@ -181,7 +243,7 @@ def _remove_infrastructure(nodes: Sequence[Node]) -> None:
     Delete *nodes*, the parts of a string array, each the way its kind is deleted: a declarator
     through `refinery.lib.scripts.js.deobfuscation.helpers.remove_declarator`, so that the
     declaration holding it goes too once it holds nothing else, and every other node out of the
-    statement list it sits in.
+    list of statements, or of the expressions of a comma sequence, that it stands in.
     """
     for node in nodes:
         if isinstance(node, JsVariableDeclarator):
@@ -192,21 +254,21 @@ def _remove_infrastructure(nodes: Sequence[Node]) -> None:
 
 class _CachedResolution(NamedTuple):
     """
-    Cached result of a successful array rotation simulation, stored on the scope root node to
-    survive across pipeline iterations. This prevents re-simulation failures when the simplifier
-    modifies the checksum expression in the rotation IIFE between string array passes. The result
-    holds for the accessors `_accessor_signature` describes.
+    Cached result of a successful array rotation simulation, stored on the function holding the
+    array to survive across pipeline iterations. This prevents re-simulation failures when the
+    simplifier modifies the checksum expression in the rotation IIFE between string array passes.
+    The result holds for the accessors `_accessor_signature` describes.
     """
     table: RotatedStrings
-    accessors: list[tuple[str, int, Encoding]]
+    accessors: list[tuple[str, int, Encoding, Cache]]
 
 
-def _accessor_signature(accessors: Sequence[AccessorFunction]) -> list[tuple[str, int, Encoding]]:
+def _accessor_signature(accessors: Sequence[AccessorFunction]) -> list[tuple[str, int, Encoding, Cache]]:
     """
-    The name, offset and encoding of each of the *accessors*, which is what a cached rotation was
-    simulated with.
+    What a cached rotation was simulated with of each of the *accessors*: its name, its offset, its
+    encoding and where it keeps its strings.
     """
-    return [(accessor.name, accessor.base_offset, accessor.encoding) for accessor in accessors]
+    return [(accessor.name, accessor.base_offset, accessor.encoding, accessor.cache) for accessor in accessors]
 
 
 _CACHE_ATTR = '_stringarray_cache'
@@ -286,12 +348,14 @@ class JsStringArrayResolver(UnitTransformer):
     def _resolve(self, root: JsScript, array: ArrayFunction) -> None:
         """
         Resolve the accessor calls of the string array *array* holds, among the statements its
-        function stands in, and remove what nothing names any longer.
+        function stands in, and remove what nothing names any longer. A string array in the body of
+        a `with` statement stays, since the object may supply any name its parts read.
         """
-        if (scope := _statements_beside(array.node)) is None:
-            return
         models = model_cache(self, root)
         model = models.model
+        scope = _statements_beside(array.node)
+        if scope is None or model.stands_in_a_with_body(array.node):
+            return
         accessors = find_accessor_functions(model, scope.body, array)
         if not accessors:
             return
@@ -299,19 +363,19 @@ class JsStringArrayResolver(UnitTransformer):
         machinery: list[Node] = [array.node, *(accessor.node for accessor in accessors)]
         if rotation is not None:
             machinery.append(rotation.node)
-        if (
-            not reached_only_from(model, array, _nodes_of(machinery))
-            or not _runs_on_its_own_builtins(models.intrinsic_writes, accessors, rotation)
-        ):
+        if not reached_only_from(model, array, _nodes_of(machinery)):
             return
         decoders = find_decoders(model, scope, accessors)
         table = self._table_as_read(models, array, accessors, decoders, rotation)
         if table is None:
             return
+        text_of = functools.partial(_text_of, model, decoders, table)
+        if not _runs_on_its_own_builtins(models.intrinsic_writes, accessors, rotation, text_of):
+            return
         infrastructure = [*machinery, *decoders.alias_declarators]
         inside = _nodes_of(infrastructure)
         replaced = _replace_accessor_calls(scope, model, decoders, table, inside)
-        if _nothing_outside_spells(model_cache(self, root).model, infrastructure, inside):
+        if _nothing_outside_spells(model_cache(self, root), infrastructure, inside):
             _remove_infrastructure(infrastructure)
             self.mark_changed()
         elif replaced > 0:
