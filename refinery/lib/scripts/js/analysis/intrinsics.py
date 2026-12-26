@@ -68,6 +68,7 @@ from refinery.lib.scripts.js.keys import (
     key_may_be,
     key_text,
     key_text_or_node,
+    keys_spelled_by,
     stores_spelled_by,
 )
 from refinery.lib.scripts.js.model import (
@@ -104,6 +105,7 @@ from refinery.lib.scripts.js.model import (
     JsStringLiteral,
     JsTaggedTemplateExpression,
     JsTemplateLiteral,
+    JsThisExpression,
     JsUnaryExpression,
     JsUpdateExpression,
     JsVariableDeclarator,
@@ -507,6 +509,12 @@ class IntrinsicWrites:
       objects onto it, and have properties named like its functions, without replacing any. A bare
       name stored to in the body of a `with` statement may be such a store.
 
+    *placed* are the names the text stores on what may be the global object, of any kind, for a
+    reader that trusts code the text does not show to leave a name alone that only the text could
+    know: a store on the object itself, on a name or a parameter that receives it, and by a call
+    that is passed the object and, beside it, the name as a string or as the key of an object
+    (`_names_placed`).
+
     A scan a cache serves from the state it keeps across edits carries that state (*state*,
     `refinery.lib.scripts.js.analysis.writescan.ScanState`), which the analyses kept over the scan
     are bound to.
@@ -517,6 +525,7 @@ class IntrinsicWrites:
     followable: bool
     ownerless: frozenset[str]
     stored: Mapping[str, StoredKeys]
+    placed: frozenset[str]
     state: ScanState | None = None
 
     @read_path(ReadKind.WRITTEN, subject='name')
@@ -559,10 +568,17 @@ class IntrinsicWrites:
     def name_stored(self, name: str) -> bool:
         """
         Whether the text of the program gives the global *name* a value of its own (`stored`): the
-        top of the program binds it, or some code writes it on the global object. A name the text
-        may store any key on answers so as well, and so does one outside `STORED_ROOTS`.
+        top of the program binds it, or some code writes it on the global object (`placed`). A name
+        the text may store any key on answers so as well, and so does one outside `STORED_ROOTS`.
         """
-        return name not in STORED_ROOTS or self.stored.get(name, _NO_KEYS_STORED) is None
+        return name not in STORED_ROOTS or name in self.placed or self.stored.get(name, _NO_KEYS_STORED) is None
+
+    @read_path(ReadKind.WRITTEN, subject='name')
+    def name_placed(self, name: str) -> bool:
+        """
+        Whether the text of the program stores *name* on what may be the global object (`placed`).
+        """
+        return name in self.placed
 
     @property
     def binding_records(self) -> BindingRecords:
@@ -909,16 +925,18 @@ def composed_writes(model: SemanticModel, parts: Iterable[WrittenPart], aliases:
     The scan of *model* whose parts are *parts*, read through the relation *aliases*: the names its
     scopes bind, whose keys a watched one of them leaves unbounded, and the union of the names, of
     the keys of each name, of the keys written for no owner, of the keys the text stores on each
-    name, any of them on one the top of the program binds, and whether every part follows every
-    write it makes.
+    name, any of them on one the top of the program binds, of the names the text stores on the
+    global object, and whether every part follows every write it makes.
     """
     names: set[str] = set(bound_names(model))
     keys: dict[str, set[str] | None] = {name: None for name in names & KEYED_WRITE_ROOTS}
     stored: dict[str, set[str | Node] | None] = {name: None for name in STORED_ROOTS.intersection(model.root_scope.bindings)}
     followable = True
     ownerless: set[str] = set()
+    placed: set[str] = set()
     for part in parts:
         names.update(part.names)
+        placed.update(part.placed)
         followable = followable and part.followable
         ownerless.update(part.ownerless)
         _take_keys(keys, part.keys)
@@ -930,6 +948,7 @@ def composed_writes(model: SemanticModel, parts: Iterable[WrittenPart], aliases:
         followable,
         frozenset(ownerless),
         _frozen_keys(stored),
+        frozenset(placed),
     )
 
 
@@ -938,7 +957,8 @@ class WrittenPart(NamedTuple):
     What the code of one unit contributes to the write scan of its program
     (`build_intrinsic_writes`): the names it writes, the keys it writes on each watched name, or
     `None` for a name whose keys it cannot bound, the keys its text stores on each of `STORED_ROOTS`
-    and on `ANY_OWNER` (`StoredKeys`), whether the scan follows every write it makes on
+    and on `ANY_OWNER` (`StoredKeys`), the names its text stores on the global object
+    (`IntrinsicWrites.placed`), whether the scan follows every write it makes on
     a built-in object, the keys it certainly writes through a value that may be a built-in object
     no name leads to (`IntrinsicWrites.ownerless`), and what its computation read outside the unit
     (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), or `None` where it read nothing beyond the
@@ -952,6 +972,7 @@ class WrittenPart(NamedTuple):
     names: frozenset[str]
     keys: Mapping[str, frozenset[str] | None]
     stored: Mapping[str, StoredKeys]
+    placed: frozenset[str]
     followable: bool
     ownerless: frozenset[str]
     notes: ReadNotes | None
@@ -966,7 +987,7 @@ _NO_KEYS_STORED: frozenset[str | Node] = frozenset()
 
 _NOTHING_STORED: Mapping[str, StoredKeys] = MappingProxyType({})
 
-_UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, _NOTHING_STORED, True, _NO_NAMES, None, ())
+_UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, _NOTHING_STORED, _NO_NAMES, True, _NO_NAMES, None, ())
 
 INDEXED_KINDS = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
 """
@@ -1026,6 +1047,7 @@ def _written_part(
 
     followable = True
     ownerless: set[str] = set()
+    placed: set[str] = set()
 
     def record_escape(node: Node, watched: frozenset[str]) -> None:
         nonlocal followable
@@ -1040,10 +1062,15 @@ def _written_part(
     for node in nodes:
         if followable and (reach.trips_at(node) or _constructs_through_an_unread_key(model, node)):
             followable = False
+        if isinstance(node, JsThisExpression):
+            placed.update(_names_placed(model, aliases, node, assumed))
+            continue
         if isinstance(node, JsIdentifier):
             if _names_a_member_property(node):
                 continue
             if reference_role(node) is Role.READ:
+                if model.may_be_the_global_object(node):
+                    placed.update(_names_placed(model, aliases, node, assumed))
                 watched = aliases.names_denoted_by(node) & ESCAPE_WATCHED_ROOTS
                 if watched and _value_escapes(model, aliases, node, watched):
                     record_escape(node, watched)
@@ -1095,12 +1122,13 @@ def _written_part(
                 if (roots := STORED_ROOTS.intersection(spelled_keys)) and model.may_be_the_global_object(target):
                     _note_key(stored, roots, None)
     held = assumed.items()
-    if not names and not keys and not stored and followable and not ownerless and not held:
+    if not (names or keys or stored or placed or ownerless or held) and followable:
         return _UNWRITTEN
     return WrittenPart(
         frozenset(names) if names else _NO_NAMES,
         _frozen_keys(keys) if keys else _NO_KEYS,
         _frozen_keys(stored) if stored else _NOTHING_STORED,
+        frozenset(placed) if placed else _NO_NAMES,
         followable,
         frozenset(ownerless) if ownerless else _NO_NAMES,
         None,
@@ -1365,10 +1393,12 @@ class _Stores(NamedTuple):
     """
     What the text does with a value where it reads it (`_stores_at`): the keys it stores on the
     value, each as its text or as the expression computing it, `None` where it may store any, the
-    names it puts the value under, and the parameters it hands the value to; and for an answer kept
-    for a name (`_stores_through`), what it assumed of keys without a text.
+    names it puts the value under, and the parameters it hands the value to; the keys a call spells
+    that is passed the value beside them (*beside*); and for an answer kept for a name
+    (`_stores_through`), what it assumed of keys without a text.
     """
     keys: frozenset[str | Node | None] = frozenset()
+    beside: frozenset[str] = frozenset()
     names: tuple[Binding, ...] = ()
     parameters: tuple[Binding, ...] = ()
     assumed: tuple[tuple[Node, frozenset[str] | None], ...] = ()
@@ -1386,8 +1416,44 @@ def _keys_stored_on(
     of which only a key its text gives counts, not one it computes. A value stored in a property,
     returned, or handed to a function the text does not show is followed no further.
     """
+    return {
+        key
+        for stores, handed in _stores_reached_from(model, aliases, node, assumed)
+        for key in stores.keys if not handed or isinstance(key, str)
+    }
+
+
+def _names_placed(
+    model: SemanticModel,
+    aliases: _IntrinsicAliases,
+    node: Node,
+    assumed: KeyAssumptions,
+) -> set[str]:
+    """
+    The names the text stores on the global object read at *node*, there or through a name it puts
+    the object under or a function of the program it hands it to: each key it stores, and each key a
+    call that is passed the object is passed beside it, as `extend(window, {name: f})` is.
+    """
+    return {
+        key
+        for stores, _ in _stores_reached_from(model, aliases, node, assumed)
+        for key in (*stores.keys, *stores.beside) if isinstance(key, str)
+    }
+
+
+def _stores_reached_from(
+    model: SemanticModel,
+    aliases: _IntrinsicAliases,
+    node: Node,
+    assumed: KeyAssumptions,
+) -> Iterator[tuple[_Stores, bool]]:
+    """
+    What the text does with the value read at *node*: there, and at the reads of every name and
+    parameter it puts the value under from there on, each with whether a function of the program was
+    handed the value on the way.
+    """
     stores = _stores_at(model, node, assumed)
-    found = set(stores.keys)
+    yield stores, False
     pending = [*((name, False) for name in stores.names), *((name, True) for name in stores.parameters)]
     seen: set[tuple[Binding, bool]] = set()
     while pending:
@@ -1398,10 +1464,9 @@ def _keys_stored_on(
         binding, handed = item
         stores = aliases.stores_through.answer(binding, lambda _, held=binding: _stores_through(model, held))
         assumed.take(stores.assumed)
-        found.update(key for key in stores.keys if not handed or isinstance(key, str))
+        yield stores, handed
         pending.extend((name, handed) for name in stores.names)
         pending.extend((name, True) for name in stores.parameters)
-    return found
 
 
 def _stores_through(model: SemanticModel, binding: Binding) -> _Stores:
@@ -1413,6 +1478,7 @@ def _stores_through(model: SemanticModel, binding: Binding) -> _Stores:
     model.reading_around_the_reads_of(binding, lambda read: found.append(_stores_at(model, read, assumed)))
     return _Stores(
         frozenset(key for stores in found for key in stores.keys),
+        frozenset(key for stores in found for key in stores.beside),
         tuple(dict.fromkeys(name for stores in found for name in stores.names)),
         tuple(dict.fromkeys(name for stores in found for name in stores.parameters)),
         assumed.items(),
@@ -1425,8 +1491,9 @@ def _stores_at(model: SemanticModel, node: Node, assumed: KeyAssumptions) -> _St
     (`_SURFACE_KEYS`) read off it there:
 
     - a store on it stores its key, as `w.Array.prototype.x = f` does where *node* is `w.Array`;
-    - a call stores the keys it spells (`refinery.lib.scripts.js.keys.stores_spelled_by`), and hands
-      the value to the parameter receiving it where the text shows the function it runs;
+    - a call stores the keys it spells (`refinery.lib.scripts.js.keys.stores_spelled_by`), may store
+      those spelled in what it is passed beside the value (`_keys_beside`), and hands the value to
+      the parameter receiving it where the text shows the function it runs;
     - a declaration and an assignment put the value under a name;
     - a `with` statement over the value may store any key, as a bare name in its body may be one.
     """
@@ -1446,7 +1513,31 @@ def _stores_at(model: SemanticModel, node: Node, assumed: KeyAssumptions) -> _St
     if isinstance(holder, JsCallExpression):
         keys = [key for store in stores_spelled_by(holder, assumed) if store.target is value for key in store.keys]
     parameter = _parameter_receiving(model, holder, value)
-    return _Stores(frozenset(keys), parameters=() if parameter is None else (parameter,))
+    return _Stores(
+        frozenset(keys),
+        _keys_beside(model, holder, value),
+        parameters=() if parameter is None else (parameter,),
+    )
+
+
+def _keys_beside(model: SemanticModel, call: JsCallExpression | JsNewExpression, value: Node) -> frozenset[str]:
+    """
+    The keys the text spells in what *call* is passed beside *value*
+    (`refinery.lib.scripts.js.keys.keys_spelled_by`), where the argument stands or where the name it
+    is gets its value.
+    """
+    keys: set[str] = set()
+    for argument in call.arguments:
+        if argument is value:
+            continue
+        keys.update(keys_spelled_by(argument))
+        if isinstance(named := strip_parens(argument), JsIdentifier) and (binding := model.resolve(named)) is not None:
+            keys.update(model.reading_the_values_of(binding, functools.partial(_keys_of_its_value, model, binding)))
+    return frozenset(keys)
+
+
+def _keys_of_its_value(model: SemanticModel, binding: Binding) -> list[str]:
+    return keys_spelled_by(model.declared_value(binding))
 
 
 def _member_written_through(value: Node, assumed: KeyAssumptions) -> JsMemberExpression | None:

@@ -103,7 +103,8 @@ class _Counts:
     of the program makes (*top*) and the parts writing it (*written*); the keys the parts write on
     each name (*keys*) and those their text stores on it (*stored*); per key, the parts writing it
     for no owner (*ownerless*,
-    `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); and the parts that do
+    `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); per name, the parts
+    whose text stores it on the global object (*placed*); and the parts that do
     not follow every write (*unfollowed*).
     """
     bound: Counter[str] = field(default_factory=Counter)
@@ -112,6 +113,7 @@ class _Counts:
     keys: _KeyCounts[str] = field(default_factory=lambda: _KeyCounts[str]())
     stored: _KeyCounts[str | Node] = field(default_factory=lambda: _KeyCounts[str | Node]())
     ownerless: Counter[str] = field(default_factory=Counter)
+    placed: Counter[str] = field(default_factory=Counter)
     unfollowed: int = 0
 
     def add(self, part: WrittenPart, sign: int, touched: set[str]) -> None:
@@ -123,6 +125,8 @@ class _Counts:
         """
         for name in part.names:
             _move(self.written, name, sign, touched)
+        for name in part.placed:
+            _move(self.placed, name, sign, touched)
         self.keys.add(part.keys, sign, touched)
         stored: set[str] = set()
         self.stored.add(part.stored, sign, stored)
@@ -158,6 +162,7 @@ class _Counts:
             and self.keys == other.keys
             and self.stored == other.stored
             and self.ownerless == other.ownerless
+            and self.placed == other.placed
             and self.unfollowed == other.unfollowed
         )
 
@@ -190,6 +195,7 @@ class _Composed(NamedTuple):
     followable: bool
     ownerless: frozenset[str]
     stored: Mapping[str, StoredKeys]
+    placed: frozenset[str]
 
 
 @dataclass(eq=False)
@@ -220,6 +226,7 @@ def _composed(counts: _Counts) -> _Composed:
         counts.unfollowed == 0,
         frozenset(counts.ownerless),
         counts.stored.composed(counts.top.keys() & STORED_ROOTS),
+        frozenset(counts.placed),
     )
 
 
@@ -309,6 +316,7 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
     changed_names = {
         name for name in touched
         if (name in old.names) != (name in new.names)
+        or (name in old.placed) != (name in new.placed)
         or old.keys.get(name, ()) != new.keys.get(name, ())
         or old.stored.get(name, ()) != new.stored.get(name, ())
         or old.ownerless != new.ownerless and name in KEYED_WRITE_ROOTS
@@ -346,6 +354,7 @@ def scans_agree(kept: ScanState, fresh: ScanState) -> bool:
         and dict(a.keys) == dict(b.keys)
         and a.ownerless == b.ownerless
         and dict(a.stored) == dict(b.stored)
+        and a.placed == b.placed
     )
 
 
@@ -368,5 +377,6 @@ def served_scan(state: ScanState, records: BindingRecords) -> IntrinsicWrites:
         composed.followable,
         composed.ownerless,
         composed.stored,
+        composed.placed,
         state,
     )
