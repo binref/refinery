@@ -1004,60 +1004,64 @@ def _replace_in_parent(old: Node, new: Node) -> bool:
     knowledge only a caller has. The callers with that knowledge take those shapes apart before
     reaching here, so the refusal loses nothing.
     """
-    parent = old.parent
-    if parent is None:
-        return False
-    held = 0
+    return _replace_each_in_parent([(old, new)]) == 1
+
+
+def _replace_each_in_parent(replacements: typing.Iterable[tuple[Node, Node]]) -> int:
+    """
+    Replace the first node of each pair with the second as `_replace_in_parent` does, walking the
+    fields of a parent once however many of its nodes are replaced. Returns how many were.
+    """
+    parents: dict[int, tuple[Node, dict[int, Node]]] = {}
+    for old, new in replacements:
+        if (parent := old.parent) is not None:
+            parents.setdefault(id(parent), (parent, {}))[1][id(old)] = new
+    return sum(_replace_children(parent, replaced) for parent, replaced in parents.values())
+
+
+def _replace_children(parent: Node, replaced: dict[int, Node]) -> int:
+    """
+    Put each node of *replaced* into the slot of *parent* that holds the node whose identity it is
+    listed under, unless two slots do (`_replace_in_parent`). Returns how many were put.
+    """
+    slots: dict[int, list[tuple[str, list | None, int, int]]] = {}
     for attr_name in vars(parent):
         if attr_name in _VARS_SKIP:
             continue
         value = getattr(parent, attr_name)
-        if value is old:
-            held += 1
+        if id(value) in replaced:
+            slots.setdefault(id(value), []).append((attr_name, None, 0, 0))
         elif isinstance(value, list):
-            for item in value:
-                if item is old:
-                    held += 1
-                elif isinstance(item, tuple):
-                    held += sum(1 for elem in item if elem is old)
-    if held > 1:
-        return False
-    journal = _journal
-    for attr_name in vars(parent):
-        if attr_name in _VARS_SKIP:
-            continue
-        value = getattr(parent, attr_name)
-        if value is old:
-            if journal is not None:
-                journal._adoption(new, parent)
-                journal._field(parent, attr_name)
-            new.parent = parent
-            setattr(parent, attr_name, new)
-            _settle_adoptions(parent, new, _mark_edited(parent))
-            return True
-        if isinstance(value, list):
             for i, item in enumerate(value):
-                if item is old:
-                    if journal is not None:
-                        journal._adoption(new, parent)
-                        journal._slot(parent, value, i)
-                    new.parent = parent
-                    value[i] = new
-                    _settle_adoptions(parent, new, _mark_edited(parent))
-                    return True
-                if isinstance(item, tuple):
-                    lst = list(item)
-                    for j, elem in enumerate(lst):
-                        if elem is old:
-                            if journal is not None:
-                                journal._adoption(new, parent)
-                                journal._slot(parent, value, i)
-                            new.parent = parent
-                            lst[j] = new
-                            value[i] = tuple(lst)
-                            _settle_adoptions(parent, new, _mark_edited(parent))
-                            return True
-    return False
+                if id(item) in replaced:
+                    slots.setdefault(id(item), []).append((attr_name, value, i, -1))
+                elif isinstance(item, tuple):
+                    for j, elem in enumerate(item):
+                        if id(elem) in replaced:
+                            slots.setdefault(id(elem), []).append((attr_name, value, i, j))
+    journal = _journal
+    count = 0
+    for key, held in slots.items():
+        if len(held) > 1:
+            continue
+        new = replaced[key]
+        (attr_name, items, i, j), = held
+        if journal is not None:
+            journal._adoption(new, parent)
+            if items is None:
+                journal._field(parent, attr_name)
+            else:
+                journal._slot(parent, items, i)
+        new.parent = parent
+        if items is None:
+            setattr(parent, attr_name, new)
+        elif j < 0:
+            items[i] = new
+        else:
+            items[i] = (*items[i][:j], new, *items[i][j + 1:])
+        _settle_adoptions(parent, new, _mark_edited(parent))
+        count += 1
+    return count
 
 
 def _remove_from_parent(node: Node) -> bool:
