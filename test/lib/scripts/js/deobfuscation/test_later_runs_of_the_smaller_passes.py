@@ -28,12 +28,21 @@ from refinery.lib.scripts.js.deobfuscation import (
     unshuffle,
     wrappers,
 )
+from refinery.lib.scripts.js.deobfuscation.stringarray import codec, kits, rotation
+
+_MODULES_BESIDE = {
+    stringarray: (codec, kits, rotation),
+}
 
 
 class _Declined(NamedTuple):
     transformer: type[Transformer]
     module: ModuleType
     code: Callable[[int], str]
+
+    @property
+    def modules(self) -> tuple[ModuleType, ...]:
+        return self.module, *_MODULES_BESIDE.get(self.module, ())
 
 
 _DECLINED_BY_THE_FINDER = _Declined(
@@ -180,7 +189,7 @@ class TestALaterRunOfEachSmallerPass(TestBase):
                         F'{_declined(row, size)} {A_SMALL_FUNCTION} console.log(small());',
                         making_small_return_zero,
                         row.transformer,
-                        row.module,
+                        *row.modules,
                     ),
                     10,
                 )
@@ -194,7 +203,7 @@ class TestALaterRunOfEachSmallerPass(TestBase):
                         F'var big = function () {{ {A_SMALL_FUNCTION} {_declined(row, size)} }}; big();',
                         making_small_return_zero,
                         row.transformer,
-                        row.module,
+                        *row.modules,
                     ),
                     10,
                 )

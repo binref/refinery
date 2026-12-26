@@ -12,12 +12,12 @@ from test.lib.scripts.js.run import deobfuscate_source
 
 from refinery.lib.scripts import _replace_in_parent
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
-from refinery.lib.scripts.js.deobfuscation.stringarray import (
-    Encoding,
-    JsStringArrayResolver,
-    _array_function,
-    _detect_encoding,
-    _find_all_accessor_functions,
+from refinery.lib.scripts.js.deobfuscation.stringarray import JsStringArrayResolver
+from refinery.lib.scripts.js.deobfuscation.stringarray.codec import Encoding
+from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
+    array_function,
+    detect_encoding,
+    find_accessor_functions,
 )
 from refinery.lib.scripts.js.model import JsIdentifier, JsNumericLiteral
 from refinery.lib.scripts.js.options import ExecutionModel
@@ -534,13 +534,13 @@ class TestStringArray(TestJsDeobfuscator):
             r"\x4f']=u;N['\x6f\x76\x46\x70\x6f\x4a']=!![];}return R;};return N(B,I);}"
         )
         ast = JsParser(source).parse()
-        arr = _array_function(ast.body[0])
+        arr = array_function(ast.body[0])
         self.assertIsNotNone(arr)
-        accs = _find_all_accessor_functions(build_semantic_model(ast), ast.body, arr.name)
+        accs = find_accessor_functions(build_semantic_model(ast), ast.body, arr.name)
         self.assertEqual(len(accs), 1)
         self.assertEqual(accs[0].name, 'N')
         self.assertEqual(accs[0].base_offset, 0xb2e - 0x126 - 0x8eb)
-        self.assertEqual(_detect_encoding(accs[0].node), Encoding.RC4)
+        self.assertEqual(detect_encoding(accs[0].node), Encoding.RC4)
 
     def test_string_array_self_overwriting_accessor_b64(self):
         source = (
@@ -551,13 +551,13 @@ class TestStringArray(TestJsDeobfuscator):
             r"0123456789+/=';return C;};N['decode']=u;N['init']=!![];}return R;};return N(B,I);}"
         )
         ast = JsParser(source).parse()
-        arr = _array_function(ast.body[0])
+        arr = array_function(ast.body[0])
         self.assertIsNotNone(arr)
-        accs = _find_all_accessor_functions(build_semantic_model(ast), ast.body, arr.name)
+        accs = find_accessor_functions(build_semantic_model(ast), ast.body, arr.name)
         self.assertEqual(len(accs), 1)
         self.assertEqual(accs[0].name, 'N')
         self.assertEqual(accs[0].base_offset, 0x14c)
-        self.assertEqual(_detect_encoding(accs[0].node), Encoding.B64)
+        self.assertEqual(detect_encoding(accs[0].node), Encoding.B64)
 
     def test_string_array_prop_map_accessor_calls(self):
         source = (
