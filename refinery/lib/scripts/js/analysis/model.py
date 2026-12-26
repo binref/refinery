@@ -9816,7 +9816,11 @@ class SemanticModel:
             placement = _Placement(self, lambda piece: piece.walk)
             parts = self._kept.parts
             sites = sorted(
-                (((*placement(unit), index), (site, names)) for unit in self._kept.texting for index, site, names in parts[unit].text_sites),
+                (
+                    ((*placement(unit), index), (site, names))
+                    for unit in self._kept.texting
+                    for index, site, names in parts[unit].text_sites
+                ),
                 key=_BY_PLACE,
             )
             record = TextSites.of(item for _, item in sites)
