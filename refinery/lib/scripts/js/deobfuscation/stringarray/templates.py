@@ -508,6 +508,7 @@ _LANGUAGE_KEYS = frozenset({
     'random',
     'replace',
     'round',
+    'shift',
     'slice',
     'test',
     'toString',
@@ -782,8 +783,11 @@ class NormalForm:
         """
         The name of the host the variable *binding* of the program stands for, or `None`. A library
         wraps its code in a function that takes `Math` as the parameter `Math`, and that has a
-        parameter `undefined` no call passes anything to.
+        parameter `undefined` no call passes anything to. A program that gives the global `atob` a
+        value brings the function of the host for a host that has none.
         """
+        if binding.name == 'atob' and self._model.global_code_finds(binding):
+            return 'atob'
         values, complete = self._model.values_through_calls(binding)
         if not values:
             unset = binding.name == 'undefined' and binding.kind in (BindingKind.PARAM, BindingKind.VAR)

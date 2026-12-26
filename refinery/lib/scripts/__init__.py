@@ -36,8 +36,8 @@ class Kind(enum.IntEnum):
 _SKIP_FIELDS = frozenset(('offset', 'parent', 'leading_comments', 'trailing_comments', 'errors'))
 
 #: The names under which `set_stash` keeps what a pass knows about a node beside the tree: the
-#: resolution `refinery.lib.scripts.js.deobfuscation.stringarray` keeps on scope nodes, and the
-#: names the identifiers below a node spell
+#: resolution `refinery.lib.scripts.js.deobfuscation.stringarray` keeps on what holds a string
+#: array, and the names the identifiers below a node spell
 #: (`refinery.lib.scripts.js.deobfuscation.helpers.collect_identifier_names`).
 _STASHES = frozenset((
     '_stringarray_cache',
@@ -673,11 +673,12 @@ def tree_version(node: Node) -> int:
     """
     The `mutation_epoch` of the latest edit made at or below *node*, or zero when no edit reached
     it since it was built. For the root of a tree, this is the version of the tree. Every edit made
-    through `_replace_in_parent`, `_remove_from_parent`, `set_child`, `set_child_list`,
-    `set_value` or `BodyEdit` — and so through `Transformer.generic_visit`, which installs every
-    `visit_X` replacement through `set_child` and `set_child_list` — advances the epoch and marks
-    the node whose field it wrote and every node above it, up to the topmost ancestor, with the new
-    epoch, which is later than any mark made before. Every other tree keeps its marks.
+    through `_replace_in_parent`, `_replace_each_in_parent`, `_remove_from_parent`, `set_child`,
+    `set_child_list`, `set_value` or `BodyEdit` — and so through `Transformer.generic_visit`, which
+    installs every `visit_X` replacement through `set_child` and `set_child_list` — advances the
+    epoch and marks the node whose field it wrote and every node above it, up to the topmost
+    ancestor, with the new epoch, which is later than any mark made before. Every other tree keeps
+    its marks.
 
     `refinery.lib.scripts.modelcache.ModelCacheBase` records the version its own root stood at when
     its models were built and rebuilds once it moves, so a transform observes models consistent
@@ -1570,6 +1571,7 @@ class ListRemoval:
 
 EDITS_AND_PLACEMENTS: tuple[Callable, ...] = (
     _replace_in_parent,
+    _replace_each_in_parent,
     _remove_from_parent,
     reattach,
     set_child,

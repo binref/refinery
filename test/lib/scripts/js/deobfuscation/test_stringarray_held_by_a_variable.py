@@ -5,12 +5,14 @@ import re
 from typing import Callable
 
 from test import TestBase, wontfix
+from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation.string_array_programs import (
     BASE64,
     BASE64_CACHING_IN_AN_OBJECT,
     BASE64_DEFENDING_ITSELF,
     BASE64_THROUGH_ITS_OWN_ATOB,
     BASE64_THROUGH_THE_HOST,
+    BASE64_THROUGH_THE_HOST_DEFENDING_ITSELF,
     PLAIN,
     PLAIN_READING_A_VARIABLE,
     PLAIN_REPLACING_ITSELF,
@@ -36,10 +38,13 @@ from test.lib.scripts.js.differential import (
     what_each_script_pins,
     what_each_script_prints,
 )
-from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import lines_of_a_first_run
+from test.lib.scripts.js.node.oracle import host_behavior, requires_node
+from test.lib.scripts.js.run import a_later_run_and_one_from_scratch, lines_of_a_first_run
+from test.lib.scripts.keptcheck import KeptAnalysisTest
 
+from refinery.lib.scripts import set_child_list
 from refinery.lib.scripts.js.deobfuscation.stringarray import JsStringArrayResolver
+from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier, JsScript
 
 _WORDS = a_variable('hello', 'world', 'foo')
 
@@ -107,6 +112,16 @@ _DECODED = {
         "console.log('hello', 'foo');",
         'hello foo',
     ),
+    'asked with numbers through an accessor that replaces itself': (
+        _WORDS + PLAIN_REPLACING_ITSELF + 'console.log(D(0x0), D(0x2));\n',
+        "console.log('hello', 'foo');",
+        'hello foo',
+    ),
+    'a function declared above the string array': (
+        "function f() { return D('0x0'); }\n" + _TURNED_ONCE + 'console.log(f());\n',
+        "console.log('world');",
+        'world',
+    ),
     'in a function': (
         F"(function () {{\n{_TURNED_ONCE}console.log(D('0x0'));\n}}());\n",
         "(function() {\n  console.log('world');\n}());",
@@ -164,8 +179,29 @@ _DECODED = {
         F'rc4 {way}': (_RC4_WORDS_OF_THE_HOST + accessor + _SAYS_TWO_WORDS_WITH_KEYS, *_HELLO_WORLD)
         for way, accessor in RC4_THROUGH_THE_HOST.items()
     },
+    'base64 through an atob declaring its output before its loop': (
+        _BASE64_WORDS_OF_THE_HOST
+        + next(iter(BASE64_THROUGH_THE_HOST.values()))
+        .replace("p = 0x0, o = '';", 'p = 0x0;')
+        .replace("(/=+$/, '');", "(/=+$/, ''); var o = '';")
+        + _SAYS_TWO_WORDS,
+        *_HELLO_WORLD,
+    ),
+    'base64 through the atob of the host, defending itself': (
+        _BASE64_WORDS_OF_THE_HOST + BASE64_THROUGH_THE_HOST_DEFENDING_ITSELF + _SAYS_TWO_WORDS,
+        *_HELLO_WORLD,
+    ),
     'base64 through its own atob': (_BASE64_WORDS + BASE64_THROUGH_ITS_OWN_ATOB + _SAYS_TWO_WORDS, *_HELLO_WORLD),
     'rc4 through its own atob': (_RC4_WORDS + RC4_THROUGH_ITS_OWN_ATOB + _SAYS_TWO_WORDS_WITH_KEYS, *_HELLO_WORLD),
+    'rc4 kept under the position and the key': (
+        _RC4_WORDS_OF_THE_HOST
+        + next(iter(RC4_THROUGH_THE_HOST.values()))
+        .replace("var y = D['kept'][i];", 'i += k;')
+        .replace('y === undefined', "D['kept'][i] === undefined")
+        .replace('v = y;', "v = D['kept'][i];")
+        + _SAYS_TWO_WORDS_WITH_KEYS,
+        *_HELLO_WORLD,
+    ),
     'a string that is not ascii': (
         a_variable('aMOpbGxv') + next(iter(BASE64_THROUGH_THE_HOST.values())) + "console.log(D('0x0').length);\n",
         'console.log(5);',
@@ -184,6 +220,10 @@ _BESIDE_OTHER_CODE = {
     for kit, strings in {
         'a counted rotation': a_variable('5', 'x', 'y') + a_counted_rotation(1) + PLAIN_READING_A_VARIABLE,
         'hexadecimal indexes': a_variable('x', 'y') + PLAIN_READING_A_VARIABLE,
+        'hexadecimal indexes passed to an alias': (
+            a_variable('x', 'y') + PLAIN_READING_A_VARIABLE.replace('var D', 'var E') + 'var D = E;\n'
+        ),
+        'hexadecimal indexes of an accessor that replaces itself': a_variable('x', 'y') + PLAIN_REPLACING_ITSELF,
         'a checksum': a_table('5', 'x', '7', 'y') + PLAIN + a_rotation('parseInt(D(0x0))', 7),
         'an encoding': a_table('Ea', 'Eq') + BASE64_CACHING_IN_AN_OBJECT,
     }.items()
@@ -201,6 +241,17 @@ _BESIDE_OTHER_CODE.update({
     'in a block, after code handed the global object': (
         F"{_HANDS_ON_THE_GLOBAL_OBJECT}if (typeof ready === 'undefined') {{\nvar ready = true;\n"
         F"{_TURNED_ONCE.replace('foo', 'y')}console.log(D('0x1'));\n}}\n",
+        'y',
+    ),
+    'after a constructor giving its instances a property named like the accessor': (
+        'function P() { var self = this; Object.assign(this, {D: 1}); extend(self, {D: 2}); }\n'
+        'function extend(t, s) { for (var k in s) t[k] = s[k]; }\nnew P();\n'
+        + _TURNED_ONCE.replace('foo', 'y') + "console.log(D('0x1'));\n",
+        'y',
+    ),
+    'after an atob the program brings for a host that has none': (
+        "globalThis.atob = globalThis.atob || function (s) { return Buffer.from(s, 'base64').toString('binary'); };\n"
+        + a_variable('eA==', 'eQ==') + next(iter(BASE64_THROUGH_THE_HOST.values())) + "console.log(D('0x1'));\n",
         'y',
     ),
     'beside a parseInt of the program that a counted rotation does not call': (
@@ -238,6 +289,10 @@ _STORES_ON_THE_GLOBAL_OBJECT = {
         '(function (w) { function extend(t, s) { for (var k in s) t[k] = s[k]; } extend(w, {NAME: VALUE}); }(globalThis));'
     ),
     'a function given the name': "function put(t, k, v) { t[k] = v; }\nput(globalThis, 'NAME', VALUE);",
+    'the this of a function called where it is written': '(function () { Object.assign(this, {NAME: VALUE}); }());',
+    'a parameter handed the this of a function called where it is written': (
+        '(function () { (function (w) { w.NAME = VALUE; }(this)); }());'
+    ),
 }
 
 _KITS_OF_THE_SCRIPT = {
@@ -259,6 +314,34 @@ _STORED_OVER = {
 
 _PRINTS_THE_SAME = {
     **_STORED_OVER,
+    'a method of the program named like the accessor is called': (
+        _TURNED_ONCE + a_program("""
+            function Stack() { this.items = ['p', 'q', 'r']; }
+            Stack.prototype.D = function (n) { return this.items[n]; };
+            Stack.prototype.second = function () { return this.D(0x1); };
+            console.log(D('0x0'), new Stack().second());
+        """),
+        'world q',
+    ),
+    'a method of the program named like the accessor is given another name': (
+        _TURNED_ONCE + a_program("""
+            var stack = {D: function (n) { return 'pqr'[n]; }, second: function () { var d = this.D; return d(0x1); }};
+            console.log(D('0x0'), stack.second());
+        """),
+        'world q',
+    ),
+    'a text run as code asks the accessor': (
+        _TURNED_ONCE + a_program("""
+            function f(p) { 'use strict'; return eval('var z = p + D(\\'0x0\\'); z'); }
+            console.log(f('q'), eval('let z = D(\\'0x1\\'); z'));
+        """),
+        'qworld foo',
+    ),
+    'an alias stored on the global object by a function that was handed it': (
+        F'{_TURNED_ONCE}var d = D;\n(function (w) {{ (function (v) {{ v.d = {_EVIL}; }}(w)); }}(globalThis));\n'
+        "console.log(d('0x0'));\n",
+        'evil',
+    ),
     'an element of the table is stored later': (_TURNED_ONCE + "A[0x0] = 'evil';\nconsole.log(D('0x0'));\n", 'evil'),
     'an element of the table is defined later': (
         _TURNED_ONCE + "Object.defineProperty(A, '0', {value: 'evil'});\nconsole.log(D('0x0'));\n", 'evil'
@@ -299,6 +382,9 @@ _PRINTS_THE_SAME = {
     'a rotation that turns the other way': (
         _TURNED_ONCE.replace("a['push'](a['shift']())", "a['unshift'](a['pop']())") + "console.log(D('0x0'));\n", 'foo'
     ),
+    'a rotation that puts the last string back where it was': (
+        _TURNED_ONCE.replace("a['shift']()", "a['pop']()") + "console.log(D('0x0'));\n", 'hello'
+    ),
     'a rotation in a function called twice': (
         F"{_WORDS}function turn() {{\n{a_counted_rotation(1)}}}\nturn();\nturn();\n"
         F"{PLAIN_READING_A_VARIABLE}console.log(D('0x0'));\n",
@@ -320,6 +406,16 @@ _PRINTS_THE_SAME = {
     'a call before the rotation': (
         _WORDS + PLAIN_READING_A_VARIABLE + "console.log(D('0x0'));\n" + a_counted_rotation(1) + "console.log(D('0x0'));\n",
         'hello\nworld',
+    ),
+    'a call before the rotation of an accessor that keeps its strings by their position': (
+        a_variable('d29ybGQ=', 'aGVsbG8=', 'Nw==') + next(iter(BASE64_THROUGH_THE_HOST.values()))
+        + "console.log(D('0x0'));\n" + a_counted_rotation(1) + "console.log(D('0x0'));\n",
+        'world\nworld',
+    ),
+    'a call after the rotation and before the accessor': (
+        _WORDS + a_counted_rotation(1) + "try { console.log(D('0x0')); } catch (e) { console.log(e.constructor.name); }\n"
+        + PLAIN_READING_A_VARIABLE + "console.log(D('0x0'));\n",
+        'TypeError\nworld',
     ),
     'a lookup asked in hexadecimal before its table': (
         PLAIN_READING_A_VARIABLE.replace('var D = function', 'function D').replace('};', '}')
@@ -348,6 +444,14 @@ _PRINTS_THE_SAME = {
         + "console.log(D('0x0', '').length, D('0x2', 'k2'));\n",
         '5 world',
     ),
+    **{
+        F'a string with {odd} the atob of the host refuses': (
+            a_variable(refused, 'aGVsbG8=') + next(iter(BASE64_THROUGH_THE_HOST.values()))
+            + "try { console.log(D('0x0')); } catch (e) { console.log(e.constructor.name); }\nconsole.log(D('0x1'));\n",
+            'DOMException\nhello',
+        )
+        for odd, refused in {'padding': 'YQ=', 'letters': 'aGVs-bG8'}.items()
+    },
     'decodeURIComponent assigned beside a table held by a variable': (
         F'decodeURIComponent = {_EVIL};\n' + _BASE64_WORDS_OF_THE_HOST + next(iter(BASE64_THROUGH_THE_HOST.values()))
         + "console.log(D('0x0'));\n",
@@ -405,10 +509,37 @@ _WRITTEN_BY_HAND = {
         "try { console.log(first()); } catch (e) { console.log('early'); }\n" + _COLORS + 'console.log(first());\n',
         'early\nred',
     ),
+    'a lookup in a table held by a function, called before a variable gives the lookup': (
+        "function colors() { var c = ['red', 'green']; colors = function () { return c; }; return colors(); }\n"
+        "try { console.log(pick(1)); } catch (e) { console.log('early'); }\n"
+        'var pick = function (i, d) { i = i - 1; var c = colors(); return c[i]; };\nconsole.log(pick(1));\n',
+        'early\nred',
+    ),
+    'a lookup asked in hexadecimal beside one asked before its table with a number': (
+        "function first() { return pick(1); }\ntry { console.log(first()); } catch (e) { console.log('early'); }\n"
+        + _COLORS + 'function pick(i, d) { i = i - 1; var c = colors[i]; return c; }\n'
+        "function find(i, d) { i = i - 0; var c = colors[i]; return c; }\nconsole.log(first(), find('0x1'));\n",
+        'early\nred green',
+    ),
     'a lookup beside code handed the global object that changes its table': (
         _COLORS + 'var pick = function (i, d) { i = i - 1; var c = colors[i]; return c; };\n'
         "(function (w, k) { for (var n in w) if (n.length === k) w[n] = ['evil', 'evil']; }(globalThis, 6));\n"
         'console.log(pick(1));\n',
+        'evil',
+    ),
+    'a table read off the global object under a computed key': (
+        _COLORS + 'function pick(i, d) { i = i - 1; var c = colors[i]; return c; }\nconsole.log(pick(1));\n'
+        "var key = ['colors', 'pick'][Math.floor(Math.random())];\nconsole.log(globalThis[key].length);\n",
+        'red\n3',
+    ),
+    'a table stored on the global object under a computed key': (
+        _COLORS + 'function pick(i, d) { i = i - 1; var c = colors[i]; return c; }\n'
+        "globalThis[['colors', 'pick'][Math.floor(Math.random())]] = ['evil'];\nconsole.log(pick(1));\n",
+        'evil',
+    ),
+    'a lookup in a constant table stored on the global object under a computed key': (
+        "const colors = ['red', 'green', 'blue'];\nfunction pick(i, d) { i = i - 1; var c = colors[i]; return c; }\n"
+        F"globalThis[['pick', 'colors'][Math.floor(Math.random())]] = {_EVIL};\nconsole.log(pick(1));\n",
         'evil',
     ),
     'a base64 lookup that turns the text around': (
@@ -513,6 +644,62 @@ class TestAStringArrayHeldByAVariable(TestBase):
                 self.assertWorkGrowsLinearly(
                     lambda count, program=program: lines_of_a_first_run(program(count), JsStringArrayResolver), 8)
 
+    @requires_node
+    def test_a_function_the_host_calls_by_name_answers_it(self):
+        for name, source in {
+            'w': _TURNED_ONCE + "function w(a, b) { return D(a - 0x1, b); }\nconsole.log(D('0x0'));\n",
+            'pick': _COLORS + 'function pick(i, d) { i = i - 1; var c = colors[i]; return c; }\nconsole.log(pick(1));\n',
+        }.items():
+            called = F'\nconsole.log({name}(0x1));\n'
+            for strict in BOTH_MODELS:
+                with self.subTest(name=name, strict=strict):
+                    self.assertEqual(
+                        host_behavior(folded(source, strict=strict, entrypoints=(name,)) + called),
+                        host_behavior(source + called),
+                    )
+
+    @requires_node
+    def test_a_rotation_written_for_the_other_kind_of_table_still_throws(self):
+        for label, source in {
+            'a count for a table held by a function': (
+                a_table('hello', 'world') + PLAIN + a_counted_rotation(1) + 'console.log(D(0x0));\n'
+            ),
+            'a checksum for a table held by a function, over one held by a variable': (
+                a_variable('5', 'x', '7', 'y') + a_rotation('parseInt(D(0x0))', 7)
+                + PLAIN_REPLACING_ITSELF + 'console.log(D(0x1));\n'
+            ),
+        }.items():
+            for strict in BOTH_MODELS:
+                with self.subTest(label=label, strict=strict):
+                    self.assertEqual(host_behavior(folded(source, strict=strict)), host_behavior(source))
+
+    def test_a_text_run_as_code_that_says_other_names_keeps_nothing_of_the_string_array(self):
+        runs_a_text = "function f(p) { 'use strict'; return eval('var Data = p + 1; Data'); }\n"
+        for held, (strings, word) in {
+            'a variable': (_TURNED_ONCE, 'foo'),
+            'a function': (a_table('5', 'x', '7', 'y') + PLAIN + a_rotation('parseInt(D(0x0))', 7), 'y'),
+        }.items():
+            for strict in BOTH_MODELS:
+                with self.subTest(held=held, strict=strict):
+                    self.assertEqual(
+                        folded(F'{strings}{runs_a_text}console.log(D(0x1), f(1));\n', strict=strict),
+                        folded(F"{runs_a_text}console.log('{word}', f(1));\n", strict=strict),
+                    )
+
+    def test_the_string_array_stays_for_source_that_cannot_be_read_only_where_that_says_its_accessor(self):
+        strings = a_variable('x', 'y') + PLAIN_READING_A_VARIABLE
+        printed = "var A = ['x', 'y'];\nvar D = function(i, k) {\n  i = i - 0x0;\n  var v = A[i];\n  return v;\n};\n"
+        for label, (unread, kept) in {
+            'a function of an old engine': ("function document.onclick() { alert(D('0x0')); }", printed),
+            'code compiled under a condition': ("@if (@_jscript) alert(D('0x0'));", printed),
+            'a function of an old engine with names of its own': ('function document.onclick() { alert(Data); }', ''),
+        }.items():
+            with self.subTest(label=label):
+                self.assertEqual(
+                    folded(F"{strings}{unread}\nconsole.log(D('0x1'));\n", strict=False),
+                    F"{kept}{unread}\nconsole.log('y');",
+                )
+
     def test_a_rotation_behind_a_cookie_check_that_does_more_keeps_what_it_does(self):
         rotation = a_rotation_behind_a_cookie_check(1).replace("var b = '';", "var b = ''; console.log('checked');")
         for strict in BOTH_MODELS:
@@ -528,6 +715,36 @@ class TestAStringArrayHeldByAVariable(TestBase):
             "function atob() { return 'evil'; }\n" + source: 'evil\n',
         })
 
+    @wontfix('the obfuscation chooses the names of its string array, so no code handed the global object reads them')
+    def test_code_handed_the_global_object_that_reads_the_accessor_by_its_name(self):
+        rows = _as_scripts({
+            'a call': (F'{_TURNED_ONCE}(function (w) {{ console.log(w.D(0x0)); }}(globalThis));\n', 'world'),
+            'a test': (F"{_TURNED_ONCE}(function (w) {{ console.log('D' in w); }}(globalThis));\n", 'true'),
+        })
+        self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
+
+    @wontfix('the obfuscation chooses the names of its string array, so no string of the program is one of them')
+    def test_the_accessor_stored_on_the_global_object_under_a_string_of_the_table(self):
+        each_program_still_prints(self, {
+            a_variable('text', 'defineProperty', 'D') + a_counted_rotation(1) + PLAIN_READING_A_VARIABLE
+            + F"Object[D('0x0')](globalThis, D('0x1'), {{value: {_EVIL}}});\nconsole.log(D('0x2'));\n": 'evil\n',
+        })
+
+    @wontfix('the obfuscation chooses the names of its string array, so no code of the program stores one of them')
+    def test_a_store_of_the_accessor_where_the_way_of_the_global_object_is_not_followed(self):
+        rows = _as_scripts({
+            label: (F'{_TURNED_ONCE}{store}\nconsole.log(D(0x0));\n', 'evil') for label, store in {
+                'through call': F'(function (w) {{ w.D = {_EVIL}; }}.call(null, globalThis));',
+                'through a method': F'var lib = {{install: function (w) {{ w.D = {_EVIL}; }}}};\nlib.install(globalThis);',
+                'through the default of a parameter': F'(function (w = globalThis) {{ w.D = {_EVIL}; }}());',
+                'an object a call gives': F'function make() {{ return {{D: {_EVIL}}}; }}\nObject.assign(globalThis, make());',
+                'the object given by a call': (
+                    F'function get() {{ return globalThis; }}\nvar w = get();\nObject.assign(w, {{D: {_EVIL}}});'
+                ),
+            }.items()
+        })
+        self.assertEqual(what_each_deobfuscated_script_prints(rows), what_each_deobfuscated_script_pins(rows))
+
     @wontfix('the obfuscation puts its string array before the statements of the program that call it')
     def test_a_function_calling_the_accessor_before_the_string_array_is_in_place(self):
         each_program_still_prints(self, {
@@ -541,3 +758,32 @@ class TestAStringArrayHeldByAVariable(TestBase):
         each_program_still_prints(self, {
             'delete globalThis.atob;\n' + source + "console.log(D('0x0'));\nconsole.log(atob('aGk='));\n": 'hello\nhi\n',
         })
+
+
+class TestTheLooksAtARotationOfAVariable(KeptAnalysisTest):
+
+    def test_the_string_array_goes_where_every_read_of_a_look_is_checked(self):
+        for label in ('turned behind a cookie check', 'turned until a checksum fits', 'a rotation without an accessor'):
+            source, expected, _ = _DECODED[label]
+            with self.subTest(label=label):
+                self.assertEqual(folded(source, strict=False), expected)
+
+    def test_a_rotation_goes_once_the_wrapper_around_it_is_passed_undefined(self):
+        def passing_undefined(ast: JsScript):
+            call = next(
+                node for node in ast.walk()
+                if isinstance(node, JsCallExpression)
+                and node.arguments
+                and isinstance(node.arguments[0], JsIdentifier)
+                and node.arguments[0].name == 'globalThis'
+            )
+            set_child_list(call, 'arguments', [call.arguments[0], JsIdentifier(name='undefined')])
+        edited, later, fresh = a_later_run_and_one_from_scratch(
+            '(function (w, undefined) {\n'
+            'var fill = function (p, q) { while (q--) { p.push(undefined); } };\nfill([], 1);\n'
+            F"{_WORDS}{a_rotation_behind_a_cookie_check(1)}w.console.log('done');\n}}(globalThis, 0));\n",
+            passing_undefined,
+            JsStringArrayResolver,
+        )
+        self.assertNotEqual(later, edited)
+        self.assertEqual(later, fresh)

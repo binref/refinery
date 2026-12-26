@@ -39,11 +39,14 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     _Below,
     _governing_target,
+    call_of,
     enclosing_member_access,
     enclosing_operator,
     forwarded_operands,
+    is_global_object_base,
     is_invocation_target,
     is_member_write_target,
+    receiver_owner,
     reference_role,
 )
 from refinery.lib.scripts.js.analysis.pieces import Piece, Region
@@ -509,11 +512,12 @@ class IntrinsicWrites:
       objects onto it, and have properties named like its functions, without replacing any. A bare
       name stored to in the body of a `with` statement may be such a store.
 
-    *placed* are the names the text stores on what may be the global object, of any kind, for a
-    reader that trusts code the text does not show to leave a name alone that only the text could
-    know: a store on the object itself, on a name or a parameter that receives it, and by a call
-    that is passed the object and, beside it, the name as a string or as the key of an object
-    (`_names_placed`).
+    *placed* are the names the text stores on the global object, of any kind, for a reader that
+    trusts code the text does not show to leave a name alone that only the text could know: a store
+    on the object where the text says it (`_spells_the_global_object`,
+    `_is_the_this_of_the_global_object`), on a name or a parameter that receives it from there, and
+    by a call that is passed the object and, beside it, the name as a string or as the key of an
+    object (`_names_placed`).
 
     A scan a cache serves from the state it keeps across edits carries that state (*state*,
     `refinery.lib.scripts.js.analysis.writescan.ScanState`), which the analyses kept over the scan
@@ -958,9 +962,9 @@ class WrittenPart(NamedTuple):
     (`build_intrinsic_writes`): the names it writes, the keys it writes on each watched name, or
     `None` for a name whose keys it cannot bound, the keys its text stores on each of `STORED_ROOTS`
     and on `ANY_OWNER` (`StoredKeys`), the names its text stores on the global object
-    (`IntrinsicWrites.placed`), whether the scan follows every write it makes on
-    a built-in object, the keys it certainly writes through a value that may be a built-in object
-    no name leads to (`IntrinsicWrites.ownerless`), and what its computation read outside the unit
+    (`IntrinsicWrites.placed`), whether the scan follows every write it makes on a built-in object,
+    the keys it certainly writes through a value that may be a built-in object no name leads to
+    (`IntrinsicWrites.ownerless`), and what its computation read outside the unit
     (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), or `None` where it read nothing beyond the
     built-in names of the bindings the code of the unit references and whether they may hold a
     built-in object no name leads to. It also holds what it assumed of each key among its nodes it
@@ -1063,13 +1067,14 @@ def _written_part(
         if followable and (reach.trips_at(node) or _constructs_through_an_unread_key(model, node)):
             followable = False
         if isinstance(node, JsThisExpression):
-            placed.update(_names_placed(model, aliases, node, assumed))
+            if _is_the_this_of_the_global_object(model, node):
+                placed.update(_names_placed(model, aliases, node, assumed))
             continue
         if isinstance(node, JsIdentifier):
             if _names_a_member_property(node):
                 continue
             if reference_role(node) is Role.READ:
-                if model.may_be_the_global_object(node):
+                if _spells_the_global_object(model, node):
                     placed.update(_names_placed(model, aliases, node, assumed))
                 watched = aliases.names_denoted_by(node) & ESCAPE_WATCHED_ROOTS
                 if watched and _value_escapes(model, aliases, node, watched):
@@ -1421,6 +1426,28 @@ def _keys_stored_on(
         for stores, handed in _stores_reached_from(model, aliases, node, assumed)
         for key in stores.keys if not handed or isinstance(key, str)
     }
+
+
+def _spells_the_global_object(model: SemanticModel, name: JsIdentifier) -> bool:
+    """
+    Whether *name* is a spelling of the global object that no declaration of the program binds.
+    """
+    if not is_global_object_base(name):
+        return False
+    return (binding := model.resolve(name)) is None or binding.is_implicit_global
+
+
+@read_path(ReadKind.STANDING)
+def _is_the_this_of_the_global_object(model: SemanticModel, receiver: JsThisExpression) -> bool:
+    """
+    Whether *receiver* is the `this` of a script, or of a function called where it is written, which
+    runs on the global object. That of any other function is taken for an object of the program,
+    which extends itself, as `extend(this, defaults)` in a constructor does.
+    """
+    if (function := receiver_owner(receiver)) is None or function.parent is None:
+        return True
+    model.read_around(function.parent)
+    return isinstance(call_of(function), JsCallExpression)
 
 
 def _names_placed(

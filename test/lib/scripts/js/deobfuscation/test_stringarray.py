@@ -1479,7 +1479,6 @@ class TestEveryAccessorAnObfuscatorWrites(TestBase):
             + "D['read'] = function () { return 'mine'; };\nconsole.log(D(0x1));\n": 'hello\nmine\n',
         })
 
-    @wontfix('the obfuscation writes each call of a string of its array with the one key the string is encoded with')
     def test_a_string_asked_for_with_two_rc4_keys(self):
         each_program_still_prints(self, {
             a_table('W4pcUMBdQ8oi', 'W5NdJvRdOSoQ') + RC4['rc4 caching in an object']

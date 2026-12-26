@@ -9,12 +9,13 @@ from test import TestBase, lines_executed, skipped_without_pin
 from test.lib.scripts.js import readguard, recordcheck
 from test.lib.scripts.keptcheck import KeptAnalysisTest
 
-from refinery.lib.scripts import Node, _replace_in_parent, set_child_list, set_value
+from refinery.lib.scripts import Node, _replace_in_parent, set_child, set_child_list, set_value
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.intrinsics import SpeculationRefuted
 from refinery.lib.scripts.js.model import (
     JsArrowFunctionExpression,
     JsBlockStatement,
+    JsCallExpression,
     JsExpressionStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
@@ -22,6 +23,7 @@ from refinery.lib.scripts.js.model import (
     JsMemberExpression,
     JsParenthesizedExpression,
     JsScript,
+    JsVariableDeclarator,
     JsWithStatement,
 )
 from refinery.lib.scripts.js.parser import JsParser
@@ -720,7 +722,64 @@ _EDITS_OF_A_FACT_ELSEWHERE = {
 }
 
 
+def _name_the_function_the_script_calls(root: JsScript) -> None:
+    function = _first(root, JsFunctionExpression)
+    _replace_statement(root, 0, 'var f = 0;')
+    set_child(_first(root, JsVariableDeclarator), 'init', function)
+
+
+def _call_the_function_the_script_names(root: JsScript) -> None:
+    function = _first(root, JsFunctionExpression)
+    _replace_statement(root, 0, '(0)();')
+    set_child(_first(root, JsCallExpression), 'callee', function)
+
+
+class _EditOfAStore(NamedTuple):
+    source: str
+    edit: Callable[[JsScript], None]
+    stored: bool
+
+
+_EDITS_ELSEWHERE_OF_A_STORE_ON_THE_GLOBAL_OBJECT = {
+    'a function that extends the object it runs on is no longer called where it is written': _EditOfAStore(
+        '(function () { Object.assign(this, {D: 1}); }());',
+        _name_the_function_the_script_calls,
+        False,
+    ),
+    'a function that extends the object it runs on comes to be called where it is written': _EditOfAStore(
+        'var f = function () { Object.assign(this, {D: 1}); };',
+        _call_the_function_the_script_names,
+        True,
+    ),
+    'a function another one hands the global object starts to extend it': _EditOfAStore(
+        'function use() { (function put(w) { return 0; }(globalThis)); }',
+        lambda root: _prepend(_body(root, 'put'), 'extend(w, {D: 1});'),
+        True,
+    ),
+    'a table a function extends the global object with gets another key': _EditOfAStore(
+        'var t = {A: 1}; function use() { extend(globalThis, t); }',
+        lambda root: _replace_statement(root, 0, 'var t = {D: 1};'),
+        True,
+    ),
+    'a name one function gives the global object is extended in another': _EditOfAStore(
+        'var w = 1; function use() { w = window; } function other() { return 0; }',
+        lambda root: _prepend(_body(root, 'other'), 'extend(w, {D: 1});'),
+        True,
+    ),
+}
+
+
 class TestTheScanAfterAnEditElsewhere(KeptAnalysisTest):
+
+    def test_each_edit_tells_the_names_stored_on_the_global_object_as_a_scan_built_from_scratch_does(self):
+        for label, case in _EDITS_ELSEWHERE_OF_A_STORE_ON_THE_GLOBAL_OBJECT.items():
+            with self.subTest(label):
+                ast = _parse(case.source)
+                cache = ModelCache(ast)
+                before = cache.intrinsic_writes.name_placed('D')
+                case.edit(ast)
+                after = cache.intrinsic_writes.name_placed('D')
+                self.assertEqual((before, after), (not case.stored, case.stored))
 
     def test_each_edit_of_a_fact_of_the_program_gives_the_scan_what_a_scan_built_from_scratch_says(self):
         for label, case in _EDITS_OF_A_FACT_ELSEWHERE.items():
@@ -916,6 +975,13 @@ class TestTheWorkOfTheScan(KeptAnalysisTest):
         work = self._work(
             lambda count: ' '.join(F'function f{index}() {{ Math.floor(1.5); }}' for index in range(count)),
             lambda ast: _prepend(_body(ast, 'f0'), 'x = 1;'),
+        )
+        self.assertLess(work(400) - work(100), 300)
+
+    def test_a_name_given_the_global_object_in_one_of_many_functions_costs_the_scan_work_not_growing_with_them(self):
+        work = self._work(
+            lambda count: ' '.join(F'function f{index}(a) {{ return use(a, x); }}' for index in range(count)),
+            lambda ast: _prepend(_body(ast, 'f0'), 'var w = window;'),
         )
         self.assertLess(work(400) - work(100), 300)
 

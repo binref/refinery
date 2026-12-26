@@ -1004,6 +1004,28 @@ THE_TEXT_GIVES_A_FUNCTION_OF_THE_HOST_A_VALUE = {
 }
 
 
+THE_TEXT_STORES_A_NAME_ON_THE_GLOBAL_OBJECT = {
+    'globalThis.D = f;': True,
+    '(function (w) { w.D = f; }(globalThis));': True,
+    '(function (w) { w.D = f; }(this));': True,
+    '(function () { var w = this; w.D = f; }());': True,
+    '(function () { (function (w) { w.D = f; }(this)); }());': True,
+    'extend(globalThis, {D: f});': True,
+    "put(globalThis, 'D');": True,
+    'Object.assign(this, {D: f});': True,
+    '(function () { Object.assign(this, {D: f}); }());': True,
+    "(function () { put(this, 'D'); })();": True,
+    'var self = this; extend(self, {D: f});': True,
+    'new (function () { Object.assign(this, {D: f}); })();': False,
+    'function P() { extend(this, {D: f}); } new P();': False,
+    'function P() { Object.assign(this, {D: f}); } new P();': False,
+    "function P() { put(this, 'D'); } new P();": False,
+    'function P() { var self = this; extend(self, {D: f}); } new P();': False,
+    'function P() { init(this); } function init(o) { extend(o, {D: f}); } new P();': False,
+    'extend({}, {D: f});': False,
+}
+
+
 class TestWhatTheTextStoresIsToldFromWhatItHandsOff(TestBase):
 
     def test_a_key_of_a_built_in_is_stored_only_where_the_text_may_write_it(self):
@@ -1031,6 +1053,15 @@ class TestWhatTheTextStoresIsToldFromWhatItHandsOff(TestBase):
                 {source: ModelCache(JsParser(source).parse()).intrinsic_writes.name_stored(name) for source in sources},
                 sources,
             )
+
+    def test_a_name_is_stored_on_the_global_object_but_not_by_an_object_that_extends_itself(self):
+        self.assertEqual(
+            {
+                source: ModelCache(JsParser(source).parse()).intrinsic_writes.name_placed('D')
+                for source in THE_TEXT_STORES_A_NAME_ON_THE_GLOBAL_OBJECT
+            },
+            THE_TEXT_STORES_A_NAME_ON_THE_GLOBAL_OBJECT,
+        )
 
     def test_a_key_without_a_text_is_the_one_a_reader_says_it_is(self):
         writes = ModelCache(JsParser('String.prototype[k()] = f;').parse()).intrinsic_writes
@@ -1080,3 +1111,12 @@ class TestTheScanCostsEachValueOfABindingOnce(TestBase):
             return lines_executed(lambda: build_intrinsic_writes(model))
 
         self.assertWorkGrowsLinearly(work, 100)
+
+    def test_the_work_for_constructors_extending_themselves_with_one_table_grows_linearly(self):
+        def work(count: int) -> int:
+            keys = ', '.join(F'k{k}: {k}' for k in range(count))
+            constructors = ' '.join(F'function C{k}() {{ extend(this, defaults); }}' for k in range(count))
+            model = build_semantic_model(JsParser(F'var defaults = {{{keys}}}; {constructors}').parse())
+            return lines_executed(lambda: build_intrinsic_writes(model))
+
+        self.assertWorkGrowsLinearly(work, 50)

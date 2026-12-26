@@ -8,6 +8,7 @@ import enum
 
 from typing import NamedTuple
 
+from refinery.lib.scripts.js.deobfuscation.interpreter import forgiving_base64_decode
 from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import EvaluationError
 from refinery.lib.scripts.js.utf16 import to_code_units
 
@@ -63,8 +64,14 @@ def _b64decode(s: str, form: Base64) -> bytes:
     """
     The bytes the base64 string *s* spells where it is read as *form* says. A string holding `=`
     anywhere the accessor does not take it off raises
-    `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError`.
+    `refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic.EvaluationError`, and so does one
+    the `atob` of a host throws on, where the accessor reads it through that
+    (`refinery.lib.scripts.js.deobfuscation.interpreter.forgiving_base64_decode`).
     """
+    if form == HOST_BASE64:
+        if (decoded := forgiving_base64_decode(s)) is None:
+            raise EvaluationError
+        return decoded.encode('latin-1')
     if form.padded:
         s = s.rstrip('=')
     if '=' in s:

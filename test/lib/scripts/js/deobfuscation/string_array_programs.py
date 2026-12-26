@@ -1,8 +1,8 @@
 """
-The parts of a string array an obfuscator adds to a program: the function or the variable `A` holding
-the strings, an accessor `D` in each of the forms it is written in, and the rotation. The code of the
-accessors is the obfuscator's own, with shorter names; the programs around it are written by hand,
-because Node runs each of them.
+The parts of a string array an obfuscator adds to a program: the function or the variable `A`
+holding the strings, an accessor `D` in each of the forms it is written in, and the rotation. The
+code of the accessors is the obfuscator's own, with shorter names; the programs around it are
+written by hand, because Node runs each of them.
 """
 from __future__ import annotations
 
@@ -408,6 +408,11 @@ _WAYS_TO_ATOB = {
 BASE64_THROUGH_THE_HOST = {way: _reading_through_atob(atob, *_READS_BASE64) for way, atob in _WAYS_TO_ATOB.items()}
 
 RC4_THROUGH_THE_HOST = {way: _reading_through_atob(atob, *_READS_RC4) for way, atob in _WAYS_TO_ATOB.items()}
+
+BASE64_THROUGH_THE_HOST_DEFENDING_ITSELF = ' '.join(
+    line.strip()
+    for line in _reading_through_atob(next(iter(_WAYS_TO_ATOB.values())), _DECODES_BASE64, _WATCH, "D['read'](v)").splitlines()
+) + '\n'
 
 BASE64_THROUGH_ITS_OWN_ATOB = _reading_through_atob(F'var atob = {_ATOB_OF_ITS_OWN};', *_READS_BASE64)
 

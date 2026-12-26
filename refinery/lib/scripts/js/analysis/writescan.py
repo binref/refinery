@@ -104,8 +104,8 @@ class _Counts:
     each name (*keys*) and those their text stores on it (*stored*); per key, the parts writing it
     for no owner (*ownerless*,
     `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); per name, the parts
-    whose text stores it on the global object (*placed*); and the parts that do
-    not follow every write (*unfollowed*).
+    whose text stores it on the global object (*placed*); and the parts that do not follow every
+    write (*unfollowed*).
     """
     bound: Counter[str] = field(default_factory=Counter)
     top: Counter[str] = field(default_factory=Counter)

@@ -21,6 +21,7 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import (
 from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
     AccessorFunction,
     KeptStrings,
+    StringTable,
     calls_with_nothing,
     decode_call,
     position_asked,
@@ -71,7 +72,7 @@ class RotationIIFE(NamedTuple):
 def find_rotation_iife(
     model: SemanticModel,
     body: Sequence[Node],
-    array_name: str,
+    table: StringTable,
 ) -> RotationIIFE | None:
     """
     Detect the rotation IIFE pattern:
@@ -81,8 +82,8 @@ def find_rotation_iife(
           while (true) { try { ... parseInt ... push(shift) } catch { push(shift) } }
         })(ARRAY_FN, TARGET_NUMBER);
 
-    where a table held by a variable is passed itself and may instead be turned as often as the
-    second argument says (`turns_as_often_as_told`).
+    where a table held by a variable is passed itself, so the function calls nothing to get it, and
+    may instead be turned as often as the second argument says (`turns_as_often_as_told`).
 
     A generator is refused and an `async` function is not, unless it holds an `await`, which is
     where the two kinds a call wraps the answer of part company: this IIFE is read for its effect
@@ -92,6 +93,7 @@ def find_rotation_iife(
     The rotation call may also be an element of a comma-separated sequence expression, which is then
     the node of the result (`RotationIIFE`).
     """
+    passed_itself = isinstance(table.node, JsVariableDeclarator)
     for stmt in body:
         if not isinstance(stmt, JsExpressionStatement):
             continue
@@ -117,7 +119,7 @@ def find_rotation_iife(
                 continue
             first_arg = call.arguments[0]
             second_arg = call.arguments[1]
-            if not (isinstance(first_arg, JsIdentifier) and first_arg.name == array_name):
+            if not (isinstance(first_arg, JsIdentifier) and first_arg.name == table.name):
                 continue
             try:
                 target = eval_arithmetic(second_arg)
@@ -126,12 +128,12 @@ def find_rotation_iife(
             fn_body = fn.body
             if fn_body is None:
                 continue
-            if turns_as_often_as_told(model, fn):
+            if passed_itself and turns_as_often_as_told(model, fn):
                 return RotationIIFE(removable, target, fn_body.body, None, True)
             loops = [s for s in fn_body.body if isinstance(s, JsWhileStatement)]
             if not loops or not all(_rotates_left(loop) for loop in loops):
                 continue
-            get = fn.params[0] if fn.params else None
+            get = fn.params[0] if fn.params and not passed_itself else None
             if not all(_only_prepares(s, get) for s in fn_body.body if s not in loops):
                 continue
             target_param = None
@@ -212,6 +214,23 @@ def _forms_of_counted_rotations() -> frozenset[Hashable]:
     return frozenset(forms)
 
 
+def counts_down_in_a_loop(function: Node) -> bool:
+    """
+    Whether all *function* does is run a loop while the number it is passed, less one each time, is
+    not zero, as
+
+        function (k) { while (--k) { a.push(a.shift()); } }
+
+    does. Every rotation that is told how often to turn the table (`turns_as_often_as_told`) holds a
+    function written so.
+    """
+    if not isinstance(function, JsFunctionExpression) or len(function.params) != 1:
+        return False
+    if not isinstance(loop := sole_statement(function.body), JsWhileStatement):
+        return False
+    return isinstance(counted := strip_parens(loop.test), JsUpdateExpression) and counted.operator == '--'
+
+
 def turns_as_often_as_told(model: SemanticModel, function: JsFunctionExpression) -> bool:
     """
     Whether *function* turns the array it is passed by one string as often as its second argument
@@ -219,7 +238,7 @@ def turns_as_often_as_told(model: SemanticModel, function: JsFunctionExpression)
     (`refinery.lib.scripts.js.deobfuscation.stringarray.templates.NormalForm`). Some of them check
     first whether their code was formatted, which that of the program as it was written passes.
     """
-    if len(function.params) != 2 or not any(isinstance(node, JsWhileStatement) for node in function.walk()):
+    if len(function.params) != 2 or not any(counts_down_in_a_loop(node) for node in function.walk()):
         return False
     try:
         return NormalForm(model, function).form in _forms_of_counted_rotations()

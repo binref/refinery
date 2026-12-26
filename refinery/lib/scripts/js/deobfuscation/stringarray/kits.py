@@ -4,11 +4,19 @@ answering a call with one of them, and the names a call reaches an accessor thro
 """
 from __future__ import annotations
 
+import re
+
 from typing import AbstractSet, Iterator, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
-from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
+from refinery.lib.scripts.js.analysis.model import (
+    Binding,
+    SemanticModel,
+    call_of,
+    enclosing_function,
+)
+from refinery.lib.scripts.js.analysis.texts import read_code
 from refinery.lib.scripts.js.deobfuscation.helpers import spells_the_name, string_value
 from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import (
     EvaluationError,
@@ -21,6 +29,7 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.templates import (
     function_held,
     recognized_accessor,
 )
+from refinery.lib.scripts.js.keys import UNHELD, code_texts
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
     JsArrayExpression,
@@ -29,6 +38,7 @@ from refinery.lib.scripts.js.model import (
     JsBinaryExpression,
     JsBlockStatement,
     JsCallExpression,
+    JsErrorNode,
     JsExpressionStatement,
     JsFunctionDeclaration,
     JsFunctionExpression,
@@ -131,8 +141,11 @@ def array_function(statement: Node) -> StringTable | None:
 
 def array_variable(node: Node | None) -> StringTable | None:
     """
-    The variable *node* declares with an array of strings, `var NAME = ['str0', 'str1', ...]`, or
-    `None` where it declares none.
+    The variable *node* declares with an array of strings,
+
+        var NAME = ['str0', 'str1', ...]
+
+    or `None` where it declares none.
     """
     if not isinstance(node, JsVariableDeclarator) or not isinstance(node.id, JsIdentifier) or node.init is None:
         return None
@@ -143,8 +156,12 @@ def array_variable(node: Node | None) -> StringTable | None:
 def table_read_at_a_shifted_index(function: Node) -> JsIdentifier | None:
     """
     The variable *function* reads an element of at its first parameter, once that has been shifted
-    in the first statement: `X` in `function (i, k) { i = i - 7; var v = X[i]; ... }`, the way every
-    accessor of a string array held by a variable starts. `None` where it starts in another way.
+    in the first statement, the way every accessor of a string array held by a variable starts: `X`
+    in
+
+        function (i, k) { i = i - 7; var v = X[i]; ... }
+
+    and `None` where it starts in another way.
     """
     if not isinstance(function, (JsFunctionDeclaration, JsFunctionExpression)) or function.body is None:
         return None
@@ -305,12 +322,19 @@ def _functions_stored_by(function: JsFunctionDeclaration | JsFunctionExpression)
                     yield stored
 
 
+def declared_by(model: SemanticModel, holder: Holder) -> Binding | None:
+    """
+    The name *holder* declares, or `None` where it declares those of a pattern.
+    """
+    return model.binding_of(holder.id) if isinstance(holder.id, JsIdentifier) else None
+
+
 def statements_naming(model: SemanticModel, table: StringTable, scope: Node) -> list[Node]:
     """
     The statements directly in *scope* that hold a reference to *table*, which every accessor of it
     and its rotation do.
     """
-    if not isinstance(table.node.id, JsIdentifier) or (binding := model.binding_of(table.node.id)) is None:
+    if (binding := declared_by(model, table.node)) is None:
         return []
     found: dict[int, Node] = {}
     for reference in model.references(binding):
@@ -352,32 +376,81 @@ def read_off_the_global_object(model: SemanticModel, binding: Binding) -> bool:
     )
 
 
-def stored_on_the_global_object(model: SemanticModel, writes: IntrinsicWrites, holder: Holder) -> bool:
+def said_in_a_text(model: SemanticModel, binding: Binding) -> bool:
     """
-    Whether the text of the program stores the name of *holder*, one a script gives the global
-    object, on that object
+    Whether code the tree holds as a text says the name of *binding*: a text the program runs, as
+    `eval('D(0)')` does, which the model reads
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.trusted_text_sites`) or which the call
+    running it spells, where the model takes every such call for one that may do anything; or source
+    the parser could not read.
+    """
+    if binding.name in model.trusted_text_sites().named:
+        return True
+    return any(_says(text, binding.name) for site in model.opaque_reflection_sites() for text in _texts_at(site))
+
+
+def _texts_at(site: Node) -> Iterator[str]:
+    """
+    The code *site*, a place at which the program may run code the model does not read, holds as a
+    text: the source the parser could not read, or what a call that runs a text spells of it.
+    """
+    if isinstance(site, JsErrorNode):
+        yield site.text
+    elif (call := site if isinstance(site, JsCallExpression) else call_of(site)) is not None:
+        for argument in call.arguments:
+            yield from code_texts(argument, UNHELD)
+
+
+def _says(text: str, name: str) -> bool:
+    """
+    Whether the code *text* says *name*, in code the parser does not read whole wherever the name
+    stands as a word of its own.
+    """
+    if name not in text:
+        return False
+    if (reading := read_code(text)) is not None:
+        return name in reading.names
+    return re.search(F'(?<![\\w$]){re.escape(name)}(?![\\w$])', text) is not None
+
+
+def _reached_through_the_global_object(
+    model: SemanticModel,
+    writes: IntrinsicWrites,
+    binding: Binding,
+    trusted: bool,
+) -> bool:
+    """
+    Whether code may reach *binding* through the global object: code the program hands the object,
+    which in a string array *trusted* to be an obfuscator's (`is_unmistakable`) would have to say
+    the name the obfuscator chose, or a store of that name the text makes on the object, where the
+    binding is a property of it
     (`refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.name_placed`).
     """
-    if not isinstance(holder.id, JsIdentifier) or (binding := model.binding_of(holder.id)) is None:
-        return False
-    return binding.scope is model.root_scope and writes.name_placed(binding.name)
+    if binding.reachable_through_a_handed_object and not trusted:
+        return True
+    return model.reaches_global_object(binding) and writes.name_placed(binding.name)
 
 
-def reached_only_from(model: SemanticModel, table: StringTable, inside: AbstractSet[int], trusted: bool) -> bool:
+def reached_only_from(
+    model: SemanticModel,
+    writes: IntrinsicWrites,
+    table: StringTable,
+    inside: AbstractSet[int],
+    trusted: bool,
+) -> bool:
     """
     Whether what holds *table* is reached only from the nodes *inside*, the parts of the string
     array: then nothing but the rotation among them moves the strings. A name exported is reached
-    from code this module does not read, and a second declaration of the name gives it another
-    value. A name carried by an object a call is handed is reached from such code as well, unless
-    the string array is *trusted* to be an obfuscator's (`is_unmistakable`): code handed the object
-    would have to say the name the obfuscator chose. So would code handed an object that carries the
-    copy Annex B makes of a function declared in a block.
+    from code this module does not read, and so may be one the global object carries
+    (`_reached_through_the_global_object`); a second declaration of the name gives it another value.
+    Code handed an object that carries the copy Annex B makes of a function declared in a block
+    would have to say the name the obfuscator chose.
     """
-    if not isinstance(table.node.id, JsIdentifier) or (binding := model.binding_of(table.node.id)) is None:
+    if (binding := declared_by(model, table.node)) is None:
         return False
     if len(binding.declarations) != 1:
         return False
-    if binding.exported or binding.reachable_through_a_handed_object and not trusted:
+    if binding.exported or _reached_through_the_global_object(model, writes, binding, trusted):
         return False
     if any(copy.var.exported for copy in binding.copies_made):
         return False
@@ -432,12 +505,13 @@ class KeptStrings:
     """
     The strings the accessors of a string array keep
     (`refinery.lib.scripts.js.deobfuscation.stringarray.templates.Cache`), as the table holds each,
-    by the key it is found again under: the position asked for and the text of the first element the
-    table held then. Since the table turns, two strings may come under one key: the strings at one
-    position in two states that begin with the same text, and, for an accessor that writes the two
-    parts of the key one after the other, the string at `1` before `5x` and the one at `15` before
-    `x`. An accessor asked for the second answers with the first. All accessors are taken to keep
-    their strings in one place and to forget none, which only brings more strings under one key.
+    by the key it is found again under: the position asked for, alone or with the text of the first
+    element the table held then. Since the table turns, two strings may come under one key: the
+    strings at one position in two states, where the key holds the position alone or both states
+    begin with the same text, and, for an accessor that writes the two parts of the key one after
+    the other, the string at `1` before `5x` and the one at `15` before `x`. An accessor asked for
+    the second answers with the first. All accessors are taken to keep their strings in one place
+    and to forget none, which only brings more strings under one key.
     """
 
     def __init__(self):
@@ -447,9 +521,10 @@ class KeptStrings:
     def _key(self, accessor: AccessorFunction, position: int, first: str) -> tuple[int | str, str]:
         """
         The key *accessor* keeps the string at *position* under while *first* is the text of the
-        first element. Where it writes the two one after the other, the digits the text starts with
-        are moved behind the position: two keys are still equal exactly where the written ones are,
-        and a long text is not copied for every call.
+        first element, which is no part of the key where it keeps its strings under the position
+        alone (`Cache.POSITION`). Where it writes the two one after the other, the digits the text
+        starts with are moved behind the position: two keys are still equal exactly where the
+        written ones are, and a long text is not copied for every call.
         """
         if accessor.cache is Cache.POSITION:
             return position, ''
@@ -512,16 +587,47 @@ class Decoders(NamedTuple):
         """
         Every call the program makes through one of these bindings, with the accessor it reaches.
         """
-        return [
-            (call, accessor)
-            for binding, accessor in self.accessors.items()
-            for reference in model.references(binding)
-            if isinstance(call := reference.parent, JsCallExpression) and call.callee is reference
-        ]
+        return [(call, accessor) for name, accessor in self.accessors.items() for call in calls_naming(model, name)]
+
+
+def _names_of(model: SemanticModel, binding: Binding) -> Iterator[JsIdentifier]:
+    """
+    The references of *binding* that are its name. The model lists beside them each property of that
+    name read off what may be the global object, as `this.D` is in any function: such a read keeps
+    a declaration, but it may well be a method of an object of the program, so nothing is decided
+    about what it calls or copies.
+    """
+    return (reference for reference in model.references(binding) if isinstance(reference, JsIdentifier))
+
+
+def calls_naming(model: SemanticModel, binding: Binding) -> Iterator[JsCallExpression]:
+    """
+    The calls of what *binding* holds that say its name (`_names_of`).
+    """
+    for name in _names_of(model, binding):
+        if isinstance(call := name.parent, JsCallExpression) and call.callee is name:
+            yield call
+
+
+def _copies_of(model: SemanticModel, binding: Binding) -> Iterator[tuple[Binding, JsVariableDeclarator]]:
+    """
+    Each variable declared with the value of *binding*, as `var d = D` declares one, with the
+    declarator giving it that value.
+    """
+    for name in _names_of(model, binding):
+        declarator = name.parent
+        if (
+            isinstance(declarator, JsVariableDeclarator)
+            and declarator.init is name
+            and isinstance(declarator.id, JsIdentifier)
+            and (alias := model.binding_of(declarator.id)) is not None
+        ):
+            yield alias, declarator
 
 
 def _is_written_only_by_itself(
     model: SemanticModel,
+    writes: IntrinsicWrites,
     binding: Binding,
     holder: Holder,
     trusted: bool,
@@ -533,53 +639,76 @@ def _is_written_only_by_itself(
     same name. A second declaration of the name is such a store: a later function declaration of it
     is the one the name holds, and a `var` of it with a value replaces the decoder where it runs.
     Where the string array is *trusted* to be an obfuscator's (`is_unmistakable`), only a store
-    whose text says the name counts
-    (`refinery.lib.scripts.js.deobfuscation.helpers.spells_the_name`).
+    whose text says the name counts, where it stands
+    (`refinery.lib.scripts.js.deobfuscation.helpers.spells_the_name`) or on the global object, as
+    *writes* tells (`_reached_through_the_global_object`).
     """
-    if binding.exported or binding.reachable_through_a_handed_object and not trusted:
+    if binding.exported or _reached_through_the_global_object(model, writes, binding, trusted):
         return False
     if len(binding.declarations) != 1 or binding.declarations[0] is not holder.id:
         return False
-    writes = [
+    stores = [
         *binding.writes,
         *binding.indefinite_writes,
         *(ref for ref in model.dynamic_references(binding) if model.dynamic_reference_may_store(ref)),
     ]
     return all(
-        write.is_descendant_of(holder) or trusted and not spells_the_name(write, binding.name)
-        for write in writes
+        store.is_descendant_of(holder) or trusted and not spells_the_name(store, binding.name)
+        for store in stores
     )
 
 
-def is_unmistakable(model: SemanticModel, accessors: Sequence[AccessorFunction], rotated: bool) -> bool:
+def is_unmistakable(
+    model: SemanticModel,
+    accessors: Sequence[AccessorFunction],
+    rotated: bool,
+    inside: AbstractSet[int],
+) -> bool:
     """
-    Whether a string array with these *accessors* can only be an obfuscator's: it is *rotated*, one
-    of them decodes what it reads, or the program asks each for its strings under hexadecimal
-    numbers spelled as strings, as `D('0x1f')` does. Any other may be a table and a lookup written
-    by hand.
+    Whether a string array with these *accessors* and parts made of the nodes *inside* can only be
+    an obfuscator's: it is *rotated*, one of the accessors decodes what it reads, or the program
+    asks them for strings and does so in hexadecimal alone (`_asked_in_hexadecimal`). Any other may
+    be a table and a lookup written by hand.
     """
-    return rotated or any(
-        accessor.encoding is not Encoding.NONE or _asked_in_hexadecimal(model, accessor) for accessor in accessors
+    return (
+        rotated
+        or any(accessor.encoding is not Encoding.NONE for accessor in accessors)
+        or _asked_in_hexadecimal(model, accessors, inside)
     )
 
 
-def _asked_in_hexadecimal(model: SemanticModel, accessor: AccessorFunction) -> bool:
+def _asked_in_hexadecimal(
+    model: SemanticModel,
+    accessors: Sequence[AccessorFunction],
+    inside: AbstractSet[int],
+) -> bool:
     """
-    Whether the program calls *accessor*, and always with a hexadecimal number spelled as a string.
+    Whether the program calls the *accessors*, each under its own name or a copy of it, at nodes
+    that are none of *inside*, and passes each such call a hexadecimal number spelled as a string,
+    as `D('0x1f')` does. An accessor that replaces itself hands its own call on at a node *inside*.
     """
-    assert isinstance(accessor.node.id, JsIdentifier)
-    if (binding := model.binding_of(accessor.node.id)) is None:
-        return False
-    asked = [
-        string_value(call.arguments[0]) if call.arguments else None
-        for reference in model.references(binding)
-        if isinstance(call := reference.parent, JsCallExpression) and call.callee is reference
-    ]
-    return bool(asked) and all(text is not None and text.startswith('0x') for text in asked)
+    pending = [name for accessor in accessors if (name := declared_by(model, accessor.node)) is not None]
+    seen = set(pending)
+    asked = False
+    while pending:
+        name = pending.pop()
+        for call in calls_naming(model, name):
+            if id(call) in inside:
+                continue
+            index = string_value(call.arguments[0]) if call.arguments else None
+            if index is None or not index.startswith('0x'):
+                return False
+            asked = True
+        for alias, _ in _copies_of(model, name):
+            if alias not in seen:
+                seen.add(alias)
+                pending.append(alias)
+    return asked
 
 
 def find_decoders(
     model: SemanticModel,
+    writes: IntrinsicWrites,
     accessors: Sequence[AccessorFunction],
     trusted: bool,
 ) -> Decoders:
@@ -594,27 +723,19 @@ def find_decoders(
     """
     found: dict[Binding, AccessorFunction] = {}
     for accessor in accessors:
-        assert isinstance(accessor.node.id, JsIdentifier)
-        binding = model.binding_of(accessor.node.id)
-        if binding is not None and _is_written_only_by_itself(model, binding, accessor.node, trusted):
+        binding = declared_by(model, accessor.node)
+        if binding is not None and _is_written_only_by_itself(model, writes, binding, accessor.node, trusted):
             found[binding] = accessor
     aliases: list[JsVariableDeclarator] = []
     pending = list(found)
     while pending:
         source = pending.pop()
-        for reference in model.references(source):
-            declarator = reference.parent
-            if (
-                not isinstance(declarator, JsVariableDeclarator)
-                or declarator.init is not reference
-                or not isinstance(declarator.id, JsIdentifier)
-                or (alias := model.binding_of(declarator.id)) is None
-                or alias in found
-            ):
+        for alias, declarator in _copies_of(model, source):
+            if alias in found:
                 continue
             if (
                 model.singular_value(alias) is not declarator.init
-                and not (trusted and _is_written_only_by_itself(model, alias, declarator, trusted))
+                and not (trusted and _is_written_only_by_itself(model, writes, alias, declarator, trusted))
             ):
                 continue
             found[alias] = found[source]
@@ -627,13 +748,13 @@ def unused_forwarders(model: SemanticModel, decoders: Decoders, inside: Abstract
     """
     The functions that only hand their parameters on to one of the *decoders* or to another of them
     (`_forwarded_callee`), and that nothing names but the nodes *inside*, the parts of the string
-    array, and one another. An obfuscator writes some of them for no call at all.
+    array, and one another, nor the host. An obfuscator writes some of them for no call at all.
     """
     forwarders: dict[JsFunctionDeclaration, Binding] = {}
     pending = list(decoders.accessors)
     while pending:
         for reference in model.references(pending.pop()):
-            function = next(iter(_functions_around(reference)), None)
+            function = enclosing_function(reference)
             if (
                 isinstance(function, JsFunctionDeclaration)
                 and function not in forwarders
@@ -647,7 +768,7 @@ def unused_forwarders(model: SemanticModel, decoders: Decoders, inside: Abstract
     named_by: dict[JsFunctionDeclaration, list[JsFunctionDeclaration]] = {}
     used: list[JsFunctionDeclaration] = []
     for function, binding in forwarders.items():
-        if binding.exported or read_off_the_global_object(model, binding):
+        if binding.exported or read_off_the_global_object(model, binding) or model.named_by_the_host(binding):
             used.append(function)
         for reference in spelled_outside(model, binding, inside):
             if (reader := holding.get(id(reference))) is None:
@@ -662,17 +783,6 @@ def unused_forwarders(model: SemanticModel, decoders: Decoders, inside: Abstract
     return [function for function in forwarders if function not in kept]
 
 
-def _functions_around(node: Node) -> Iterator[Node]:
-    """
-    The functions around *node*, the innermost first.
-    """
-    parent = node.parent
-    while parent is not None:
-        if isinstance(parent, FUNCTION_NODES):
-            yield parent
-        parent = parent.parent
-
-
 _FORWARDED_FORMS = (
     JsBinaryExpression,
     JsNumericLiteral,
@@ -685,7 +795,10 @@ _FORWARDED_FORMS = (
 def _forwarded_callee(function: JsFunctionDeclaration) -> JsIdentifier | None:
     """
     The name *function* calls where all it does is return what that call answers for arguments
-    computed from its own parameters and literals, as `function f(a, b) { return D(b - 7, a); }`
+    computed from its own parameters and literals, as
+
+        function f(a, b) { return D(b - 7, a); }
+
     does, or `None`.
     """
     if function.body is None or len(function.body.body) != 1 or wraps_return(function):

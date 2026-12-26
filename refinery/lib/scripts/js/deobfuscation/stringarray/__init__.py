@@ -23,8 +23,9 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.effects import side_effect_free
+from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
-from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel
+from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel, enclosing_function
 from refinery.lib.scripts.js.analysis.reads import ReadKind
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     make_string_literal,
@@ -39,6 +40,8 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
     StringTable,
     array_function,
     array_variable,
+    calls_naming,
+    declared_by,
     decode_call,
     find_accessor_functions,
     find_decoders,
@@ -46,9 +49,9 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
     position_asked,
     reached_only_from,
     read_off_the_global_object,
+    said_in_a_text,
     spelled_outside,
     statements_naming,
-    stored_on_the_global_object,
     table_read_at_a_shifted_index,
     unused_forwarders,
 )
@@ -56,23 +59,21 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.rotation import (
     RotatedStrings,
     RotationIIFE,
     counted_turns,
+    counts_down_in_a_loop,
     extract_checksum_expression,
     find_rotation_iife,
     simulate_rotation,
-    turns_as_often_as_told,
 )
 from refinery.lib.scripts.js.deobfuscation.stringarray.templates import Cache, Holder
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.keys import UNHELD
 from refinery.lib.scripts.js.model import (
-    FUNCTION_NODES,
     JsBlockStatement,
     JsCallExpression,
     JsFunctionDeclaration,
     JsFunctionExpression,
     JsIdentifier,
     JsParenthesizedExpression,
-    JsPropertyDefinition,
     JsScript,
     JsVariableDeclarator,
     strip_parens,
@@ -177,7 +178,7 @@ def _replace_accessor_calls(
     decoders: Decoders,
     table: RotatedStrings,
     inside: AbstractSet[int],
-    too_early: Callable[[Node], bool],
+    too_early: Callable[[Node, AccessorFunction], bool],
 ) -> int:
     """
     Replace every call to a decoder below *root* with the string it answers (`_string_answered`). A
@@ -185,18 +186,32 @@ def _replace_accessor_calls(
     the nodes *inside* the infrastructure stays: the rotation reads the array it is still turning,
     and answering those reads with the strings the turning ends on stops the loop before it turns,
     so a call the pass leaves standing would read the array unturned. A call that runs *too_early*,
-    before the string array is in place, stays as well. Returns the number of replaced calls.
+    before the string array is in place, stays as well, and so does every other call of an accessor
+    that keeps its strings, which may answer with one it kept then. Such an accessor asked for one
+    position with two keys answers both calls with what the first of them decoded, so where the two
+    keys give two strings, all calls for that position stay. Returns the number of replaced calls.
     """
-    replacements: list[tuple[Node, Node]] = []
-    for call, accessor in decoders.calls(model):
-        if id(call) in inside or too_early(call) or not call.is_descendant_of(root):
+    calls = [(call, accessor) for call, accessor in decoders.calls(model) if id(call) not in inside]
+    early = [(call, accessor) for call, accessor in calls if too_early(call, accessor)]
+    staying = {id(call) for call, _ in early}
+    keeping = {id(accessor) for _, accessor in early if accessor.cache is not Cache.NONE}
+    answered: list[tuple[JsCallExpression, tuple[int, int], str]] = []
+    kept: dict[tuple[int, int], set[str]] = {}
+    for call, accessor in calls:
+        if id(call) in staying or id(accessor) in keeping:
             continue
         try:
             value = _string_answered(call, accessor, table)
+            place = id(accessor), position_asked(call, accessor)
         except EvaluationError:
             continue
-        replacements.append((call, make_string_literal(value)))
-    return _replace_each_in_parent(replacements)
+        answered.append((call, place, value))
+        if accessor.cache is not Cache.NONE:
+            kept.setdefault(place, set()).add(value)
+    return _replace_each_in_parent([
+        (call, make_string_literal(value)) for call, place, value in answered
+        if len(kept.get(place, ())) <= 1 and call.is_descendant_of(root)
+    ])
 
 
 class _Order:
@@ -207,23 +222,26 @@ class _Order:
     def __init__(self, scope: JsScript | JsBlockStatement):
         self._places: dict[Node, int] = {statement: place for place, statement in enumerate(scope.body)}
 
-    def _place(self, node: Node | None) -> int | None:
+    def _place(self, node: Node) -> int | None:
         """
-        The place of the statement that runs *node*, or `None` where a function or a field of a
-        class holds it, whose code runs at a time of its own.
+        The place of the statement that evaluates *node* where it runs, or `None` where no statement
+        of the list does: the code of a function and the initializer of a field run at a time of
+        their own (`refinery.lib.scripts.js.analysis.evaluation.evaluated_later`).
         """
-        while node is not None and node not in self._places:
-            if isinstance(node, (*FUNCTION_NODES, JsPropertyDefinition)):
+        while (place := self._places.get(node)) is None:
+            if (holder := node.parent) is None or evaluated_later(holder, node):
                 return None
-            node = node.parent
-        return None if node is None else self._places[node]
+            node = holder
+        return place
 
-    def runs_before(self, first: Node, second: Node) -> bool:
+    def runs_before_one_of(self, node: Node, others: Sequence[Node]) -> bool:
         """
-        Whether *first* is part of a statement that runs before the one *second* is part of.
+        Whether *node* is evaluated by a statement that runs before the one evaluating a node of
+        *others*.
         """
-        places = self._place(first), self._place(second)
-        return places[0] is not None and places[1] is not None and places[0] < places[1]
+        if (place := self._place(node)) is None:
+            return False
+        return any((other := self._place(part)) is not None and place < other for part in others)
 
 
 def _nodes_of(parts: Sequence[Node]) -> set[int]:
@@ -265,8 +283,10 @@ def _nothing_outside_spells(models: ModelCache, removed: Sequence[Node], inside:
     Whether deleting *removed*, the parts of a string array whose nodes are *inside*, takes no value
     from a use of a name they declare
     (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.spelled_outside`,
-    `refinery.lib.scripts.js.deobfuscation.stringarray.kits.read_off_the_global_object`) and no
-    export with it. A function another declaration of its name replaces before every such use
+    `refinery.lib.scripts.js.deobfuscation.stringarray.kits.read_off_the_global_object`), nothing
+    from code held as a text or from a host that says one of them
+    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.said_in_a_text`), and no export with
+    it. A function another declaration of its name replaces before every such use
     (`_replaced_before`) gives them none.
     """
     model = models.model
@@ -274,7 +294,9 @@ def _nothing_outside_spells(models: ModelCache, removed: Sequence[Node], inside:
         if not isinstance(part, (JsFunctionDeclaration, JsVariableDeclarator)) or not isinstance(part.id, JsIdentifier):
             continue
         binding = model.binding_of(part.id)
-        if binding is None or binding.exported or read_off_the_global_object(model, binding):
+        if binding is None or binding.exported or model.named_by_the_host(binding):
+            return False
+        if read_off_the_global_object(model, binding) or said_in_a_text(model, binding):
             return False
         uses = spelled_outside(model, binding, inside)
         if not uses or isinstance(part, JsFunctionDeclaration) and _replaced_before(models, part, binding, uses):
@@ -334,9 +356,9 @@ class JsStringArrayResolver(UnitTransformer):
     at a function that shows there may be one: the function holding it
     (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.array_function`), or, where a variable
     holds it, an accessor reading that variable
-    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.table_read_at_a_shifted_index`) or a
-    rotation told how often to turn it
-    (`refinery.lib.scripts.js.deobfuscation.stringarray.rotation.turns_as_often_as_told`). Any other
+    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.table_read_at_a_shifted_index`) or the
+    loop of a rotation told how often to turn it
+    (`refinery.lib.scripts.js.deobfuscation.stringarray.rotation.counts_down_in_a_loop`). Any other
     function is decided reading its code alone; the table, the parts of the string array beside it,
     the resolution and its edits read the whole program
     (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`). A string
@@ -347,10 +369,10 @@ class JsStringArrayResolver(UnitTransformer):
     kinds = frozenset({ReadKind.RESOLUTION})
     looks_at = (JsFunctionDeclaration, JsFunctionExpression)
 
-    def visit_JsScript(self, node: JsScript):
+    def run(self, program: Node) -> None:
         self._decided: set[Node] = set()
         self._orders: dict[Node, _Order] = {}
-        return super().visit_JsScript(node)
+        super().run(program)
 
     def look(self, program: Node, unit: Node) -> None:
         if not isinstance(program, JsScript) or not isinstance(unit, (JsFunctionDeclaration, JsFunctionExpression)):
@@ -363,14 +385,16 @@ class JsStringArrayResolver(UnitTransformer):
         read = model.reading_the_code_below(unit, functools.partial(table_read_at_a_shifted_index, unit))
         if read is not None:
             model.reading_the_whole_program(functools.partial(self._resolve_the_variable, program, read))
-        elif isinstance(unit, JsFunctionExpression):
-            if model.reading_the_code_below(unit, functools.partial(turns_as_often_as_told, model, unit)):
-                model.reading_the_whole_program(functools.partial(self._resolve_the_variable_turned_by, program, unit))
+        elif model.reading_the_code_below(unit, functools.partial(counts_down_in_a_loop, unit)):
+            model.reading_the_whole_program(functools.partial(self._resolve_the_variable_turned_by, program, unit))
 
-    def _resolve_the_variable_turned_by(self, root: JsScript, rotation: JsFunctionExpression) -> None:
+    def _resolve_the_variable_turned_by(self, root: JsScript, loop: Node) -> None:
         """
-        Resolve the string array held by the variable that the call of *rotation* passes it.
+        Resolve the string array held by the variable that the function holding *loop*, one that
+        counts the turns of a rotation down, is passed first where it is called.
         """
+        if (rotation := enclosing_function(loop)) is None:
+            return
         call = rotation.parent
         while isinstance(call, JsParenthesizedExpression):
             call = call.parent
@@ -424,24 +448,34 @@ class JsStringArrayResolver(UnitTransformer):
         }
         return simulate_rotation(array.strings, checksum, decoder_calls, parse_int_calls, rotation.target)
 
-    def _is_too_early(self, scope: JsScript | JsBlockStatement, table: StringTable, rotation: RotationIIFE | None, call: Node) -> bool:
+    def _is_too_early(
+        self,
+        scope: JsScript | JsBlockStatement,
+        table: StringTable,
+        rotation: RotationIIFE | None,
+        call: Node,
+        accessor: AccessorFunction,
+    ) -> bool:
         """
-        Whether *call*, which calls an accessor of *table*, runs before the statement of *scope*
-        that gives the variable holding the table its strings, or turns them.
+        Whether *call*, which calls *accessor*, runs before a statement of *scope* that gives a
+        variable holding it or the *table* its value, or that turns the strings of such a variable.
         """
-        if not isinstance(table.node, JsVariableDeclarator):
+        needed: list[Node] = [part for part in (table.node, accessor.node) if isinstance(part, JsVariableDeclarator)]
+        if rotation is not None and isinstance(table.node, JsVariableDeclarator):
+            needed.append(rotation.node)
+        if not needed:
             return False
         if (order := self._orders.get(scope)) is None:
             order = self._orders[scope] = _Order(scope)
-        return order.runs_before(call, table.node if rotation is None else rotation.node)
+        return order.runs_before_one_of(call, needed)
 
     def _resolve(self, root: JsScript, array: StringTable) -> None:
         """
         Resolve the accessor calls of the string array *array* holds, among the statements its
         holder stands in, and remove what nothing names any longer. A string array in the body of a
         `with` statement stays, since the object may supply any name its parts read. One that may
-        have been written by hand stays unless every call of its accessors runs after they and the
-        variable holding its strings are in place.
+        have been written by hand stays unless every call of its accessors is sure to find the
+        string the text gives it (`_every_call_finds_its_string`).
         """
         if array.node in self._decided:
             return
@@ -453,25 +487,23 @@ class JsStringArrayResolver(UnitTransformer):
             return
         beside = statements_naming(model, array, scope)
         accessors = find_accessor_functions(model, beside, array)
-        rotation = find_rotation_iife(model, beside, array.name)
+        rotation = find_rotation_iife(model, beside, array)
         if not accessors and (rotation is None or not rotation.counted):
             return
         signature = _accessor_signature(accessors)
         cache: _CachedResolution | None = getattr(array.node, _CACHE_ATTR, None)
         known = cache.table if cache is not None and cache.accessors == signature else None
-        trusted = known is not None or is_unmistakable(model, accessors, rotation is not None)
         machinery: list[Node] = [array.node, *(accessor.node for accessor in accessors)]
         if rotation is not None:
             machinery.append(rotation.node)
-        if not reached_only_from(model, array, _nodes_of(machinery), trusted):
-            return
+        inside = _nodes_of(machinery)
+        trusted = known is not None or is_unmistakable(model, accessors, rotation is not None, inside)
         writes = models.intrinsic_writes
-        if any(stored_on_the_global_object(model, writes, part) for part in (array.node, *(it.node for it in accessors))):
+        if not reached_only_from(model, writes, array, inside, trusted):
             return
-        decoders = find_decoders(model, accessors, trusted)
-        if not trusted and isinstance(array.node, JsVariableDeclarator):
-            if not self._every_call_finds_its_string(models, array, decoders):
-                return
+        decoders = find_decoders(model, writes, accessors, trusted)
+        if not trusted and not self._every_call_finds_its_string(models, array, decoders, inside):
+            return
         table = known or self._table_as_read(models, array, accessors, decoders, rotation)
         if table is None:
             return
@@ -495,15 +527,39 @@ class JsStringArrayResolver(UnitTransformer):
             self.mark_changed()
 
     @staticmethod
-    def _every_call_finds_its_string(models: ModelCache, array: StringTable, decoders: Decoders) -> bool:
+    def _every_call_finds_its_string(
+        models: ModelCache,
+        array: StringTable,
+        decoders: Decoders,
+        inside: AbstractSet[int],
+    ) -> bool:
         """
-        Whether the variable holding *array* and the name each call of the *decoders* reads have the
-        value the text gives them before that call runs.
+        Whether each call of the *decoders* that is none of the nodes *inside* runs after every
+        variable it reads its string through has the value the text gives it: the ones holding
+        *array* and the accessor, and, beside an *array* held by a variable, the copy of the
+        accessor the call names. What a function declaration holds is in place from the start. The
+        names beside such an *array* may be the program's own, so none may be one that code
+        computing a name can reach
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.seen_without_its_name`): it may
+        store another value there, or read what is gone once the string array is.
         """
-        assert isinstance(array.node.id, JsIdentifier)
-        holder = models.model.binding_of(array.node.id)
-        return all(
-            models.dominance.binding_established_before(holder, call)
-            and models.dominance.callee_established_before(call)
-            for call, _ in decoders.calls(models.model)
-        )
+        model = models.model
+        held_by_a_variable = isinstance(array.node, JsVariableDeclarator)
+        if held_by_a_variable and any(
+            name is None or model.seen_without_its_name(name)
+            for name in (declared_by(model, array.node), *decoders.accessors)
+        ):
+            return False
+        for name, accessor in decoders.accessors.items():
+            needed = [
+                declared_by(model, part) for part in (array.node, accessor.node)
+                if isinstance(part, JsVariableDeclarator)
+            ]
+            if held_by_a_variable and name is not declared_by(model, accessor.node):
+                needed.append(name)
+            for call in calls_naming(model, name):
+                if id(call) not in inside and not all(
+                    models.dominance.binding_established_before(binding, call) for binding in needed
+                ):
+                    return False
+        return True
