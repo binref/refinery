@@ -447,7 +447,10 @@ class IntrinsicWrites:
     `constructor` on `Object.prototype` through a chain rooted at `Array`, and
     `var o = {}; o.__proto__.x = 1` writes `x` through no root at all. Every such write is one
     *followable* says the scan does not follow; a write under a key not known is left to that
-    answer alone, so `a[i][j] = v` records no key here.
+    answer alone, so `a[i][j] = v` records no key here. *stored* is *keys* without what a hand-off
+    leaves open: the properties the text itself writes on each of the watched names, or `None` for
+    one it binds or writes under a key the scan does not know. A call of a method whose name is not
+    known hands its receiver and its arguments off.
 
     The two are produced together because they are read off the same nodes and must not disagree:
     a name recorded in one for a reason the other cannot express is a name one caller refuses and
@@ -463,6 +466,7 @@ class IntrinsicWrites:
     aliases: _IntrinsicAliases
     followable: bool
     ownerless: frozenset[str]
+    stored: Mapping[str, frozenset[str] | None]
     state: ScanState | None = None
 
     @read_path(ReadKind.WRITTEN, subject='name')
@@ -481,6 +485,29 @@ class IntrinsicWrites:
             return True
         keys = self.keys.get(name, frozenset())
         return keys is None or key in keys
+
+    @read_path(ReadKind.WRITTEN, subject='name')
+    def key_stored(self, name: str, key: str) -> bool:
+        """
+        Whether the text of the program writes the property *key* on a built-in object of the global
+        *name*, one of `KEYED_WRITE_ROOTS`, or may write it: under a key the scan does not know,
+        through a value that may be any built-in object (`ownerless`), or on what the program binds
+        to the name. Unlike `key_written`, it leaves aside what code handed the object may do: a
+        reader asks it that trusts such code to leave *key* alone.
+        """
+        if key in self.ownerless:
+            return True
+        keys = self.stored.get(name, frozenset())
+        return keys is None or key in keys
+
+    @read_path(ReadKind.WRITTEN, subject='name')
+    def name_stored(self, name: str) -> bool:
+        """
+        Whether the text of the program gives the global *name*, one of `KEYED_WRITE_ROOTS`, a value
+        of its own: it binds the name in some scope, or writes it on the global object. As with
+        `key_stored`, what code handed an object may do is left aside.
+        """
+        return self.stored.get(name, frozenset()) is None
 
     @property
     def binding_records(self) -> BindingRecords:
@@ -800,24 +827,28 @@ def composed_writes(model: SemanticModel, parts: Iterable[WrittenPart], aliases:
     write it makes.
     """
     names: set[str] = set(bound_names(model))
-    keys: dict[str, set[str] | None] = {name: None for name in names & KEYED_WRITE_ROOTS}
+    stored: dict[str, set[str] | None] = {name: None for name in names & KEYED_WRITE_ROOTS}
+    handed: set[str] = set()
     followable = True
     ownerless: set[str] = set()
     for part in parts:
         names.update(part.names)
         followable = followable and part.followable
         ownerless.update(part.ownerless)
+        handed.update(part.handed)
         for name, written in part.keys.items():
             if written is None:
-                keys[name] = None
-            elif (known := keys.setdefault(name, set())) is not None:
+                stored[name] = None
+            elif (known := stored.setdefault(name, set())) is not None:
                 known.update(written)
+    known_keys = {name: None if written is None else frozenset(written) for name, written in stored.items()}
     return IntrinsicWrites(
         frozenset(names),
-        {name: None if written is None else frozenset(written) for name, written in keys.items()},
+        {**known_keys, **dict.fromkeys(handed)},
         aliases,
         followable,
         frozenset(ownerless),
+        known_keys,
     )
 
 
@@ -825,7 +856,8 @@ class WrittenPart(NamedTuple):
     """
     What the code of one unit contributes to the write scan of its program
     (`build_intrinsic_writes`): the names it writes, the keys it writes on each watched name, or
-    `None` for a name whose keys it cannot bound, whether the scan follows every write it makes on
+    `None` for a name it writes under a key the scan does not know, the watched names it hands to
+    code that may write any key on them (*handed*), whether the scan follows every write it makes on
     a built-in object, the keys it certainly writes through a value that may be a built-in object
     no name leads to (`IntrinsicWrites.ownerless`), and what its computation read outside the unit
     (`refinery.lib.scripts.js.analysis.reads.ReadNotes`), or `None` where it read nothing beyond the
@@ -838,6 +870,7 @@ class WrittenPart(NamedTuple):
     """
     names: frozenset[str]
     keys: Mapping[str, frozenset[str] | None]
+    handed: frozenset[str]
     followable: bool
     ownerless: frozenset[str]
     notes: ReadNotes | None
@@ -848,7 +881,7 @@ _NO_NAMES: frozenset[str] = frozenset()
 
 _NO_KEYS: Mapping[str, frozenset[str] | None] = MappingProxyType({})
 
-_UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, True, _NO_NAMES, None, ())
+_UNWRITTEN = WrittenPart(_NO_NAMES, _NO_KEYS, _NO_NAMES, True, _NO_NAMES, None, ())
 
 INDEXED_KINDS = frozenset({ReadKind.NAMES, ReadKind.UNATTRIBUTED})
 """
@@ -908,10 +941,11 @@ def _written_part(
 
     followable = True
     ownerless: set[str] = set()
+    handed: set[str] = set()
 
     def record_escape(watched: frozenset[str]) -> None:
         nonlocal followable
-        record_keys(watched, None)
+        handed.update(watched & KEYED_WRITE_ROOTS)
         names.update(watched & ESCAPE_RECORDED_ROOTS)
         if watched & _KEY_RECORDED_ROOTS:
             followable = False
@@ -955,17 +989,23 @@ def _written_part(
                 if install.target is None:
                     followable = False
                     continue
-                record(aliases.names_at(install.target, assumed), install.key)
+                installed = aliases.names_at(install.target, assumed)
+                if install.named:
+                    record(installed, install.key)
+                else:
+                    names.update(installed)
+                    handed.update(installed & KEYED_WRITE_ROOTS)
                 if install.key is not None and reach.unattributed(install.target):
                     ownerless.add(install.key)
                 if install.key is not None and model.may_be_the_global_object(install.target):
                     record(frozenset({install.key}), None)
     held = assumed.items()
-    if not names and not keys and followable and not ownerless and not held:
+    if not names and not keys and not handed and followable and not ownerless and not held:
         return _UNWRITTEN
     return WrittenPart(
         frozenset(names) if names else _NO_NAMES,
         {name: None if written is None else frozenset(written) for name, written in keys.items()} if keys else _NO_KEYS,
+        frozenset(handed) if handed else _NO_NAMES,
         followable,
         frozenset(ownerless) if ownerless else _NO_NAMES,
         None,

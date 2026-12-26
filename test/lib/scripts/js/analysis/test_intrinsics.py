@@ -926,6 +926,55 @@ class TestAWriteThroughAValueNoNameOwnsIsAWriteOfItsKeyOnEveryOwner(TestBase):
         )
 
 
+THE_TEXT_STORES_PUSH_ON_AN_ARRAY = {
+    'Array.prototype.push = f;': True,
+    'Array.prototype[k()] = f;': True,
+    '[].__proto__.push = f;': True,
+    'Object.getPrototypeOf(o).push = f;': True,
+    "Object.defineProperty(Array.prototype, 'push', {value: f});": True,
+    'Object.defineProperties(Array.prototype, d);': True,
+    'var Array = g();': True,
+    'globalThis.Array = f;': True,
+    'Array.prototype.indexOf = f;': False,
+    'p(Array);': False,
+    'Array.prototype.indexOf = f; p(Array);': False,
+    'Array.prototype.push = f; p(Array);': True,
+    'Array[k()](Array, d);': False,
+}
+
+
+THE_TEXT_GIVES_PARSE_INT_A_VALUE = {
+    'parseInt = f;': True,
+    'function parseInt() {}': True,
+    'globalThis.parseInt = f;': True,
+    "Object.defineProperty(globalThis, 'parseInt', {value: f});": True,
+    'p(parseInt);': False,
+    'o.f(parseInt, 1);': False,
+    'q(globalThis);': False,
+}
+
+
+class TestWhatTheTextStoresIsToldFromWhatItHandsOff(TestBase):
+
+    def test_a_key_of_a_built_in_is_stored_only_where_the_text_may_write_it(self):
+        self.assertEqual(
+            {
+                source: ModelCache(JsParser(source).parse()).intrinsic_writes.key_stored('Array', 'push')
+                for source in THE_TEXT_STORES_PUSH_ON_AN_ARRAY
+            },
+            THE_TEXT_STORES_PUSH_ON_AN_ARRAY,
+        )
+
+    def test_a_global_name_is_stored_only_where_the_text_gives_it_a_value(self):
+        self.assertEqual(
+            {
+                source: ModelCache(JsParser(source).parse()).intrinsic_writes.name_stored('parseInt')
+                for source in THE_TEXT_GIVES_PARSE_INT_A_VALUE
+            },
+            THE_TEXT_GIVES_PARSE_INT_A_VALUE,
+        )
+
+
 A_BINDING_STORED_INTO_INSIDE_A_SPELLING_AND_WRITTEN_THROUGH = [
     'var p; var q = Object.getPrototypeOf(p = []); p.x = 1;',
     'var p; var q = (p = []).__proto__; p.x = 1;',

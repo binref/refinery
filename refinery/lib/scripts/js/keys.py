@@ -771,10 +771,12 @@ class AccessorInstall(NamedTuple):
     """
     An install a call may make: *target* is the expression naming the object it installs on,
     `None` where the call names it nowhere, as a spread of its arguments does, and *key* the
-    property it installs, `None` where the install is not bounded to one key.
+    property it installs, `None` where the install is not bounded to one key. *named* is whether
+    the text names the installer: a call of a method under a key without a text may call one.
     """
     target: Node | None
     key: str | None
+    named: bool
 
 
 def installers_read(call: JsCallExpression | JsNewExpression) -> list[tuple[JsMemberExpression, bool]]:
@@ -849,7 +851,8 @@ def installs_read_off(call: JsCallExpression, callee: JsMemberExpression, receiv
     method = key_text(callee)
     if receiver and (method is None or method in RECEIVER_INSTALL_METHODS):
         if _may_be_callable(call_argument(call, 1)):
-            yield AccessorInstall(callee.object, None if method is None else _argument_key(call, 0))
+            key = None if method is None else _argument_key(call, 0)
+            yield AccessorInstall(callee.object, key, method is not None)
     if method is None:
         descriptors = (call_argument(call, 1), call_argument(call, 2))
         key = None
@@ -866,9 +869,9 @@ def installs_read_off(call: JsCallExpression, callee: JsMemberExpression, receiv
         return
     if any(_may_be_object(descriptor) for descriptor in descriptors):
         if isinstance(target, JsSpreadElement):
-            yield AccessorInstall(None, None)
+            yield AccessorInstall(None, None, method is not None)
         else:
-            yield AccessorInstall(target, key)
+            yield AccessorInstall(target, key, method is not None)
 
 
 def call_argument(call: JsCallExpression, index: int) -> Node | None:

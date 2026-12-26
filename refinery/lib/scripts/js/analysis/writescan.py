@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping
+from typing import Mapping, NamedTuple
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.changes import (
@@ -61,8 +61,9 @@ class _Counts:
     """
     What the scan is composed from, counted so that a part computed again takes its old counts out
     and puts its new ones in: per name, the bindings of that name (*bound*) and the parts writing it
-    (*written*); per name and key, the parts writing the key (*keys*); per name, the parts leaving
-    its keys unbounded (*unbounded*); per key, the parts writing it for no owner (*ownerless*,
+    (*written*); per name and key, the parts writing the key (*keys*); per name, the parts writing
+    it under a key the scan does not know (*unbounded*) and the parts handing it off (*handed*); per
+    key, the parts writing it for no owner (*ownerless*,
     `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites.ownerless`); and the parts that do
     not follow every write (*unfollowed*).
     """
@@ -70,6 +71,7 @@ class _Counts:
     written: Counter[str] = field(default_factory=Counter)
     keys: dict[str, Counter[str]] = field(default_factory=dict)
     unbounded: Counter[str] = field(default_factory=Counter)
+    handed: Counter[str] = field(default_factory=Counter)
     ownerless: Counter[str] = field(default_factory=Counter)
     unfollowed: int = 0
 
@@ -90,6 +92,8 @@ class _Counts:
                 _move(counts, key, sign, touched, name)
             if not counts:
                 del self.keys[name]
+        for name in part.handed:
+            _move(self.handed, name, sign, touched)
         crossed: set[str] = set()
         for key in part.ownerless:
             _move(self.ownerless, key, sign, crossed)
@@ -110,20 +114,21 @@ class _Counts:
         """
         return frozenset(self.bound.keys() | self.written.keys())
 
-    def keys_of(self, name: str) -> frozenset[str] | None:
+    def stored_on(self, name: str) -> frozenset[str] | None:
         """
-        The keys written on *name*, `None` where they are not bounded.
+        The keys the text writes on *name*, `None` where it binds the name or writes it under a key
+        the scan does not know.
         """
         if self.unbounded.get(name) or name in KEYED_WRITE_ROOTS and self.bound.get(name):
             return None
         return frozenset(self.keys.get(name, ()))
 
-    def keyed(self) -> dict[str, frozenset[str] | None]:
+    def stored(self) -> dict[str, frozenset[str] | None]:
         """
-        The keys of every name a part or a binding says something about the keys of.
+        The keys of every name a part writes keys on or a binding binds (`stored_on`).
         """
         names = self.keys.keys() | self.unbounded.keys() | (self.bound.keys() & KEYED_WRITE_ROOTS)
-        return {name: self.keys_of(name) for name in names}
+        return {name: self.stored_on(name) for name in names}
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -132,6 +137,7 @@ class _Counts:
             and self.written == other.written
             and self.keys == other.keys
             and self.unbounded == other.unbounded
+            and self.handed == other.handed
             and self.ownerless == other.ownerless
             and self.unfollowed == other.unfollowed
         )
@@ -155,6 +161,18 @@ def _move(counts: Counter[str], item: str, sign: int, touched: set[str], name: s
         touched.add(item if name is None else name)
 
 
+class _Composed(NamedTuple):
+    """
+    What the counts of a scan (`_Counts`) come to: the fields of
+    `refinery.lib.scripts.js.analysis.intrinsics.IntrinsicWrites` of the same names.
+    """
+    names: frozenset[str]
+    keys: Mapping[str, frozenset[str] | None]
+    followable: bool
+    ownerless: frozenset[str]
+    stored: Mapping[str, frozenset[str] | None]
+
+
 @dataclass(eq=False)
 class ScanState:
     """
@@ -171,13 +189,20 @@ class ScanState:
     parts: dict[Node, WrittenPart]
     index: NoteIndex
     counts: _Counts
-    composed: tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, frozenset[str]]
+    composed: _Composed
     change: ScanChange
     recorded: bool
 
 
-def _composed(counts: _Counts) -> tuple[frozenset[str], Mapping[str, frozenset[str] | None], bool, frozenset[str]]:
-    return counts.names(), MappingProxyType(counts.keyed()), counts.unfollowed == 0, frozenset(counts.ownerless)
+def _composed(counts: _Counts) -> _Composed:
+    stored = counts.stored()
+    return _Composed(
+        counts.names(),
+        MappingProxyType({**stored, **dict.fromkeys(counts.handed)}),
+        counts.unfollowed == 0,
+        frozenset(counts.ownerless),
+        MappingProxyType(stored),
+    )
 
 
 def build_scan(records: RecordState) -> ScanState:
@@ -250,26 +275,27 @@ def update_scan(state: ScanState, changes: ChangeSet) -> ScanState:
         for unit in due:
             part = written_part(model, aliases, model.pieces[unit])
             settle_every_standing(part.notes, model.unit_of)
-            old = state.parts.get(unit)
-            if old is not None:
-                counts.add(old, -1, touched)
-                state.index.drop((Holder.PART, unit), old.notes)
+            before = state.parts.get(unit)
+            if before is not None:
+                counts.add(before, -1, touched)
+                state.index.drop((Holder.PART, unit), before.notes)
             state.parts[unit] = part
             state.index.take((Holder.PART, unit), part.notes)
             counts.add(part, 1, touched)
         if state.recorded:
             record_assumptions(model, (state.parts[unit] for unit in due))
-    names, keys, followable, ownerless = state.composed
-    if touched or followable != (counts.unfollowed == 0):
+    old = state.composed
+    if touched or old.followable != (counts.unfollowed == 0):
         state.composed = _composed(counts)
-    new_names, new_keys, new_followable, new_ownerless = state.composed
+    new = state.composed
     changed_names = {
         name for name in touched
-        if (name in names) != (name in new_names)
-        or keys.get(name, ()) != new_keys.get(name, ())
-        or ownerless != new_ownerless and name in KEYED_WRITE_ROOTS
+        if (name in old.names) != (name in new.names)
+        or old.keys.get(name, ()) != new.keys.get(name, ())
+        or old.stored.get(name, ()) != new.stored.get(name, ())
+        or old.ownerless != new.ownerless and name in KEYED_WRITE_ROOTS
     }
-    change = ScanChange(frozenset(changed_names), followable != new_followable)
+    change = ScanChange(frozenset(changed_names), old.followable != new.followable)
     state.change.later = change
     state.change = change
     state.standing = now
@@ -289,16 +315,18 @@ def scans_agree(kept: ScanState, fresh: ScanState) -> bool:
     record = kept.records.model.assumed_keys
     for unit, part in kept.parts.items():
         other = fresh.parts[unit]
-        if (part.names, part.keys, part.followable, part.ownerless) != (other.names, other.keys, other.followable, other.ownerless):
+        if part._replace(notes=None, assumed=()) != other._replace(notes=None, assumed=()):
             return False
         if (part.notes or ReadNotes()) != (other.notes or ReadNotes()):
             return False
         if kept.recorded and not record.holds(other.assumed):
             return False
+    a, b = kept.composed, fresh.composed
     return (
-        kept.composed[:1] == fresh.composed[:1]
-        and dict(kept.composed[1]) == dict(fresh.composed[1])
-        and kept.composed[3] == fresh.composed[3]
+        a.names == b.names
+        and dict(a.keys) == dict(b.keys)
+        and a.ownerless == b.ownerless
+        and dict(a.stored) == dict(b.stored)
     )
 
 
@@ -313,5 +341,13 @@ def served_scan(state: ScanState, records: BindingRecords) -> IntrinsicWrites:
     if not state.recorded:
         record_assumptions(state.records.model, state.parts.values())
         state.recorded = True
-    names, keys, followable, ownerless = state.composed
-    return IntrinsicWrites(names, dict(keys), _IntrinsicAliases(records.model, records), followable, ownerless, state)
+    composed = state.composed
+    return IntrinsicWrites(
+        composed.names,
+        dict(composed.keys),
+        _IntrinsicAliases(records.model, records),
+        composed.followable,
+        composed.ownerless,
+        composed.stored,
+        state,
+    )
