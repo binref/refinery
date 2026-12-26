@@ -5,7 +5,7 @@ from inspect import cleandoc
 from test import backlog, lines_executed, skipped_without_pin, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
-from refinery.lib.scripts.ps1.deobfuscation import Ps1WildcardResolution
+from refinery.lib.scripts.ps1.deobfuscation import Ps1WildcardResolution, wildcards
 from refinery.lib.scripts.ps1.options import Ps1DeobfuscationOptions
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
@@ -1485,6 +1485,47 @@ class TestPs1AVariableCommandStaysBelowARewriteThatShowsItMayBeRedefined(TestPs1
             """),
         )
 
+    def test_a_variable_listing_stays_below_a_looked_up_variable_that_is_stored_into(self):
+        for store in ('# = 2', '#++', '#, $y = 2, 3'):
+            with self.subTest(store):
+                self.assertEqual(
+                    self._fold(cleandoc(F"""
+                        $ErrorView = 1
+                        Write-Host (Get-Variable Error*w).Value
+                        & 'stage2.ps1'
+                        {store.replace('#', '(Get-Variable VerXe).Value')}
+                        Write-Host (Get-Variable Ver*e).Value
+                    """)),
+                    cleandoc(F"""
+                        $ErrorView = 1
+                        Write-Host (Get-Variable Error*w).Value
+                        & 'stage2.ps1'
+                        {store.replace('#', '$VerXe')}
+                        Write-Host (Get-Variable Ver*e).Value
+                    """),
+                )
+
+    def test_a_variable_listing_stays_behind_a_variable_command_of_the_same_statement(self):
+        for statement in (
+            'Write-Host $(#) (Get-Variable Ver*e).Value',
+            '$z = @(#), (Get-Variable Ver*e).Value',
+            '"$(#)$((Get-Item Variable:Ver*e).Value)"',
+        ):
+            for command in ('Set-Variable VerXe 1', 'Set-Item Variable:VerXe 1'):
+                with self.subTest(statement=statement, command=command):
+                    self.assertEqual(
+                        self._fold(cleandoc(F"""
+                            $ErrorView = 1
+                            Write-Host (Get-Variable Error*w).Value
+                            {statement.replace('#', command)}
+                        """)),
+                        cleandoc(F"""
+                            $ErrorView = 1
+                            Write-Host (Get-Variable Error*w).Value
+                            {statement.replace('#', '$VerXe = 1')}
+                        """),
+                    )
+
     def test_a_variable_lookup_below_an_alias_no_call_uses_any_more_is_resolved(self):
         for trust_eval in (False, True):
             with self.subTest(trust_eval=trust_eval):
@@ -1526,6 +1567,18 @@ class TestPs1ResolvingLookupsCostsWorkLinearInTheirNumber(TestPs1):
             "Set-Variable a@ @; $n = (Get-Command 'wr?te').Name",
             above='Set-Item $q {1}',
         )
+
+    def test_the_work_grows_linearly_in_the_number_of_lookups_in_one_list(self):
+        for lookup in (
+            '(Get-Variable a@).Name',
+            '(Get-Variable PSHome).Value',
+        ):
+            def work(count: int) -> int:
+                elements = ', '.join(lookup.replace('@', str(k)) for k in range(count))
+                ast = Ps1Parser(F'$x = @({elements})').parse()
+                return lines_executed(lambda: Ps1WildcardResolution().visit(ast), wildcards)
+            with self.subTest(lookup):
+                self.assertWorkGrowsLinearly(work, 100)
 
     @backlog
     def test_the_work_grows_linearly_in_the_number_of_lookups_of_a_variable_name(self):

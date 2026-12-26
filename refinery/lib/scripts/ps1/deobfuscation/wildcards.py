@@ -148,50 +148,64 @@ _COMMAND_MODELS = frozenset({'_world_reach'})
 _VARIABLE_MODELS = frozenset({'_variable_flow', '_variable_table_writes'})
 
 
-def _may_reveal(replacement: Node) -> bool:
+def _models_told_more_by(replacement: Node) -> frozenset[str]:
     """
-    Whether the analyses may read in *replacement* what they could not read in the lookup it stands
-    in for: a name written out, or a variable of the engine. A variable of the script, read or
-    assigned, tells them nothing that makes a command less trusted.
+    The models that may read in *replacement*, where it stands in the tree, what they could not read
+    in the lookup it stands in for. A name written out and a variable of the engine may tell all of
+    them something. A variable of the script, read or assigned, tells the models of a command
+    nothing that makes it less trusted. Those of the variable table read every occurrence of a
+    variable, and they order a write within its statement by the node that makes it, which a command
+    replaced by an assignment no longer is.
     """
+    variable = replacement
     if isinstance(replacement, Ps1AssignmentExpression):
-        replacement = replacement.target or replacement
-    return not isinstance(replacement, Ps1Variable) or replacement.name.lower() in _ENGINE_VARIABLES
+        variable = replacement.target
+    if isinstance(variable, Ps1Variable) and variable.name.lower() not in _ENGINE_VARIABLES:
+        return _VARIABLE_MODELS
+    return _COMMAND_MODELS | _VARIABLE_MODELS
 
 
 class _HeldModels:
     """
     The models of a pinned cache that one walk of `Ps1WildcardResolution` reads across its own
-    rewrites. They are renewed once a rewrite that may reveal something (`_may_reveal`) stands in the
-    tree. A held answer is therefore never more permissive than that of a model built anew, though
-    it may be less so: a rewrite can take away the last call of a name an alias rebinds.
+    rewrites. A model is renewed once a rewrite that may tell it more (`_models_told_more_by`)
+    stands in the tree. A held answer is therefore meant to be no more permissive than that of a
+    model built anew, though it may be less so: a rewrite can take away the last call of a name an
+    alias rebinds.
     """
 
     def __init__(self, cache: Ps1ModelCache):
         self._cache = cache
         self._held: frozenset[str] = frozenset()
-        self._revealing: list[Node] = []
+        self._rewrites: list[Node] = []
 
     def note(self, replacement: Node) -> None:
         """
         Take note of a rewrite. What a `visit_X` method returns is installed only after it returned,
         so *replacement* need not stand in the tree yet.
         """
-        if _may_reveal(replacement):
-            self._revealing.append(replacement)
+        self._release()
+        self._rewrites.append(replacement)
 
     def read(self, models: frozenset[str]) -> Ps1ModelCache:
         """
-        The cache, holding *models* of a tree in which nothing was revealed since.
+        The cache, holding *models* of a tree in which no rewrite told them more since.
         """
-        waiting = [node for node in self._revealing if node.parent is None]
-        if len(waiting) < len(self._revealing):
-            self._revealing = waiting
-            self._held = frozenset()
+        self._release()
         if not models <= self._held:
             self._held |= models
             self._cache.renew(*sorted(self._held))
         return self._cache
+
+    def _release(self) -> None:
+        """
+        Let go of every model that a rewrite installed since the last call may tell more. The walk
+        installs the rewrites of an inner list before those of the list around it, so every rewrite
+        noted before one that still waits is waiting as well.
+        """
+        rewrites = self._rewrites
+        while rewrites and rewrites[-1].parent is not None:
+            self._held -= _models_told_more_by(rewrites.pop())
 
 
 def _expresses_every_effect(cmd: Ps1CommandInvocation, command: str) -> bool:
