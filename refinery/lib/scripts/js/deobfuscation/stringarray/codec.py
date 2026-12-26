@@ -6,6 +6,8 @@ from __future__ import annotations
 import base64
 import enum
 
+from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import EvaluationError
+
 B64_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/='
 _B64_STANDARD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/='
 _B64_TRANSLATE = str.maketrans(B64_ALPHABET, _B64_STANDARD)
@@ -17,16 +19,10 @@ class Encoding(enum.Enum):
     RC4 = 'rc4'
 
 
-class EvaluationError(Exception):
-    """
-    Raised where the text alone does not say what an expression, a call or a string comes to.
-    """
-
-
 def decode_string(raw: str, encoding: Encoding, key: str | None = None) -> str:
     """
     Decode a raw string from the array according to the encoding mode. For RC4, a key must be
-    supplied. Raises EvaluationError when decoding is not possible.
+    supplied. Raises `EvaluationError` when decoding is not possible.
     """
     if encoding == Encoding.NONE:
         return raw
@@ -34,7 +30,7 @@ def decode_string(raw: str, encoding: Encoding, key: str | None = None) -> str:
         if encoding == Encoding.B64:
             return _decode_base64(raw)
         if encoding == Encoding.RC4:
-            if key is None:
+            if not key:
                 raise EvaluationError
             return _decrypt_rc4(raw, key)
     except ValueError:

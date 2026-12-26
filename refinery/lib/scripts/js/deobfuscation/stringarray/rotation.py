@@ -10,11 +10,15 @@ from typing import Callable, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.deobfuscation.helpers import access_key
-from refinery.lib.scripts.js.deobfuscation.stringarray.codec import EvaluationError
+from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import (
+    EvaluationError,
+    eval_arithmetic,
+)
 from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
     AccessorFunction,
+    KeptStrings,
     decode_call,
-    eval_arithmetic,
+    position_asked,
 )
 from refinery.lib.scripts.js.model import (
     JsBinaryExpression,
@@ -269,24 +273,49 @@ def _checksum_radix(
     return radix
 
 
+class RotatedStrings(NamedTuple):
+    """
+    A table as its rotation leaves it, and where the accessors found the strings they kept while the
+    rotation read it.
+    """
+    strings: list[str]
+    kept: KeptStrings
+
+
 def simulate_rotation(
     strings: list[str],
     checksum_node: Node,
     decoder_calls: dict[int, AccessorFunction],
     parse_int_calls: set[int],
     target: int,
-) -> list[str] | None:
+) -> RotatedStrings | None:
     """
     Simulate the array rotation loop. For each rotation position, evaluate the checksum
     expression against the current array state (`_eval_checksum`). Stop when the checksum matches
-    the target, or bail after len(strings) attempts.
+    the target, or bail after len(strings) attempts. The rotation is not simulated either where an
+    accessor that keeps its strings may answer it with one it kept (`KeptStrings`). Every call of
+    the checksum counts as run in every state: a string that spells no number makes the checksum
+    `NaN` and does not stop it.
     """
     array = list(strings)
-    n = len(array)
-    for _ in range(n):
+    kept = KeptStrings()
+    calls = [
+        (node, decoder_calls[id(node)]) for node in checksum_node.walk()
+        if isinstance(node, JsCallExpression) and id(node) in decoder_calls
+    ]
+    try:
+        asked = [(accessor, position_asked(call, accessor)) for call, accessor in calls]
+    except EvaluationError:
+        return None
+    for _ in range(len(array)):
+        try:
+            for accessor, position in asked:
+                kept.keep(accessor, position, array[0])
+        except EvaluationError:
+            return None
         try:
             if _as_position(_eval_checksum(checksum_node, array, decoder_calls, parse_int_calls)) == target:
-                return array
+                return RotatedStrings(array, kept)
         except EvaluationError:
             pass
         array.append(array.pop(0))

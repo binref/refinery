@@ -3045,6 +3045,23 @@ def held_constant(effects: EffectModel, binding: Binding, value: Value) -> tuple
     return True, value
 
 
+def spells_the_name(reference: Node, name: str) -> bool:
+    """
+    Whether *reference*, a node the model takes for a use of a binding named *name*
+    (`refinery.lib.scripts.js.analysis.model.ReferenceNode`), says that name in the text. A property
+    of the global object read under a key no text gives does not, and neither does the global object
+    where a call is handed it.
+    """
+    if isinstance(reference, JsIdentifier):
+        return reference.name == name
+    if isinstance(reference, JsMemberExpression):
+        return access_key(reference) == name
+    if isinstance(reference, JsFunctionDeclaration):
+        return True
+    access = reference.parent
+    return isinstance(access, JsMemberExpression) and access_key(access) == name
+
+
 def nothing_still_names(model: SemanticModel, removed: Sequence[Node]) -> bool:
     """
     Whether deleting the nodes of *removed* would leave nothing naming what it takes away. A binding

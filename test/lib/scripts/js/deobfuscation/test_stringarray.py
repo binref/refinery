@@ -6,9 +6,27 @@ import re
 from test import TestBase, opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
-from test.lib.scripts.js.differential import each_program_still_prints
+from test.lib.scripts.js.deobfuscation.string_array_programs import (
+    BASE64,
+    BASE64_CACHING_IN_AN_OBJECT,
+    BASE64_CACHING_IN_ITS_ARGUMENTS,
+    BASE64_CALLED_BEFORE_IT_FORWARDS,
+    PLAIN,
+    RC4,
+    a_rotation,
+    a_table,
+)
+from test.lib.scripts.js.differential import (
+    BOTH_MODELS,
+    each_program_still_prints,
+    prints,
+    what_each_deobfuscated_script_pins,
+    what_each_deobfuscated_script_prints,
+    what_each_script_pins,
+    what_each_script_prints,
+)
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import deobfuscate_source
+from test.lib.scripts.js.run import deobfuscate_source, folded
 
 from refinery.lib.scripts import _replace_in_parent
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
@@ -16,7 +34,6 @@ from refinery.lib.scripts.js.deobfuscation.stringarray import JsStringArrayResol
 from refinery.lib.scripts.js.deobfuscation.stringarray.codec import Encoding
 from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
     array_function,
-    detect_encoding,
     find_accessor_functions,
 )
 from refinery.lib.scripts.js.model import JsIdentifier, JsNumericLiteral
@@ -525,39 +542,26 @@ class TestStringArray(TestJsDeobfuscator):
         self.assertEqual("console.log('test string');", result)
 
     def test_string_array_self_overwriting_accessor_detected(self):
-        source = (
-            r"function V(){var a=['str0','str1','str2'];V=function(){return a;};return V();}"
-            r"function N(B,I){const Y=V();N=function(Z,o){Z=Z-(0x1*0xb2e+-0x126+0x1*-0x8eb);"
-            r"let R=Y[Z];if(N['\x6f\x76\x46\x70\x6f\x4a']===undefined){"
-            r"var u=function(C){const F='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            r"0123456789+/=';return C;};var d=function(s,k){return s;};N['\x63\x61\x74\x55\x4d"
-            r"\x4f']=u;N['\x6f\x76\x46\x70\x6f\x4a']=!![];}return R;};return N(B,I);}"
-        )
-        ast = JsParser(source).parse()
+        accessor = RC4['rc4 caching in its arguments'].replace('i - 0x0;', 'i - (0x1*0xb2e+-0x126+0x1*-0x8eb);')
+        ast = JsParser(a_table('str0', 'str1', 'str2') + accessor).parse()
         arr = array_function(ast.body[0])
-        self.assertIsNotNone(arr)
-        accs = find_accessor_functions(build_semantic_model(ast), ast.body, arr.name)
+        assert arr is not None
+        accs = find_accessor_functions(build_semantic_model(ast), ast.body, arr)
         self.assertEqual(len(accs), 1)
-        self.assertEqual(accs[0].name, 'N')
+        self.assertEqual(accs[0].name, 'D')
         self.assertEqual(accs[0].base_offset, 0xb2e - 0x126 - 0x8eb)
-        self.assertEqual(detect_encoding(accs[0].node), Encoding.RC4)
+        self.assertEqual(accs[0].encoding, Encoding.RC4)
 
     def test_string_array_self_overwriting_accessor_b64(self):
-        source = (
-            r"function V(){var a=['str0','str1'];V=function(){return a;};return V();}"
-            r"function N(B,I){const Y=V();N=function(Z,o){Z=Z-0x14c;"
-            r"let R=Y[Z];if(N['init']===undefined){"
-            r"var u=function(C){const F='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-            r"0123456789+/=';return C;};N['decode']=u;N['init']=!![];}return R;};return N(B,I);}"
-        )
-        ast = JsParser(source).parse()
+        accessor = BASE64_CACHING_IN_ITS_ARGUMENTS.replace('i - 0x0;', 'i - 0x14c;')
+        ast = JsParser(a_table('str0', 'str1') + accessor).parse()
         arr = array_function(ast.body[0])
-        self.assertIsNotNone(arr)
-        accs = find_accessor_functions(build_semantic_model(ast), ast.body, arr.name)
+        assert arr is not None
+        accs = find_accessor_functions(build_semantic_model(ast), ast.body, arr)
         self.assertEqual(len(accs), 1)
-        self.assertEqual(accs[0].name, 'N')
+        self.assertEqual(accs[0].name, 'D')
         self.assertEqual(accs[0].base_offset, 0x14c)
-        self.assertEqual(detect_encoding(accs[0].node), Encoding.B64)
+        self.assertEqual(accs[0].encoding, Encoding.B64)
 
     def test_string_array_prop_map_accessor_calls(self):
         source = (
@@ -766,7 +770,6 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
         }
         each_program_still_prints(self, rows)
 
-    @wontfix('the obfuscation writes the decoder from its template, which returns the element it reads')
     def test_a_decoder_that_changes_the_element_it_reads(self):
         rows = {
             _AN_ARRAY_OF_THREE_STRINGS + a_program(
@@ -791,7 +794,6 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
         }
         each_program_still_prints(self, rows)
 
-    @wontfix('the obfuscation writes the decoder from its template, which counts no calls')
     def test_a_decoder_that_counts_its_first_call(self):
         rows = {
             _AN_ARRAY_OF_THREE_STRINGS + a_program(
@@ -819,7 +821,6 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
         }
         each_program_still_prints(self, rows)
 
-    @wontfix('the obfuscation writes the decoder from its template, which prints nothing')
     def test_a_decoder_that_prints_what_it_reads(self):
         rows = {
             _AN_ARRAY_OF_THREE_STRINGS + a_program(
@@ -843,3 +844,247 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
             ): 'read 0\nread 1\nhello world\n',
         }
         each_program_still_prints(self, rows)
+
+
+_A_TURNED_TABLE = a_table('5', 'x', '7', 'y')
+
+_A_ROTATED_STRING_ARRAY = _A_TURNED_TABLE + PLAIN + a_rotation('parseInt(D(0x0))', 7)
+
+_DECODED = {
+    **{
+        label: (
+            a_table('AgvSBg8', 'nW', 'D29YBgq') + accessor + a_rotation('parseInt(D(0x0))', 7)
+            + 'console.log(D(0x1), D(0x2));\n',
+            "console.log('world', 'hello');",
+            'world hello',
+        )
+        for label, accessor in BASE64.items()
+    },
+    **{
+        label: (
+            a_table('W4pcUMBdQ8oi', 'W4a', 'W5NdJvRdOSoQ') + accessor + a_rotation("parseInt(D(0x0, 'k3'))", 7)
+            + "console.log(D(0x1, 'k2'), D(0x2, 'k1'));\n",
+            "console.log('world', 'hello');",
+            'world hello',
+        )
+        for label, accessor in RC4.items()
+    },
+    'a read of the global object under a key no text gives before the rotation': (
+        "console.log(typeof globalThis['x' + Math.random()]);\n" + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n',
+        "console.log(typeof globalThis['x' + Math.random()]);\nconsole.log('y');",
+        'undefined\ny',
+    ),
+    'a built-in constructor handed to a call before the rotation': (
+        'console.log(typeof [Array].concat(String));\n' + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n',
+        "console.log(typeof [Array].concat(String));\nconsole.log('y');",
+        'object\ny',
+    ),
+}
+
+_IN_A_BLOCK = 'if (typeof ready === "undefined") {\nvar ready = true;\n'
+
+_AN_INDEX_OF_POLYFILL = a_program("""
+    Array.prototype.indexOf || (Array.prototype.indexOf = function (v) {
+      for (var i = 0; i < this.length; i++) if (this[i] === v) return i;
+      return -1;
+    });
+""")
+
+_DECODED_IN_PART = {
+    'in a block': (
+        _IN_A_BLOCK + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n}\n', 'y'),
+    'in a block, after a call handed the global object': (
+        '(function (w) { w.library = 1; }(globalThis));\n' + _IN_A_BLOCK + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n}\n',
+        'y',
+    ),
+    'in a block, beside a call after the block': (
+        _IN_A_BLOCK + a_table('hello', 'y') + PLAIN + 'console.log(D(0x1));\n}\nconsole.log(D(0x0));\n', 'y\nhello'),
+    'after a polyfill': (
+        _AN_INDEX_OF_POLYFILL + _A_ROTATED_STRING_ARRAY + 'console.log(D(0x1));\n', 'y'),
+}
+
+_STRINGS_WHOSE_CACHE_KEYS_MEET = (
+    '5Ea', 'Ea', 'nW', 'ytm', 'ytq', 'ytu', 'yty', 'ytC', 'ytG', 'ytK', 'yteW', 'yteX', 'yteY', 'yteZ', 'yte0', 'yte1',
+    'CMLNAhq',
+)
+
+_STRINGS_WHOSE_CACHE_KEYS_MEET_AFTER_A_NAN = (
+    '5Ea', 'Ea', 'na', 'ENO', 'mW', *_STRINGS_WHOSE_CACHE_KEYS_MEET[5:]
+)
+
+_HANDS_OUT_A_READER = 'later = function () { return D(0x1); };\n'
+
+_PRINTS_THE_SAME = {
+    'the accessor calls its replacement before it forwards': (
+        a_table('AgvSBg8', 'D29YBgq', 'zM9V') + BASE64_CALLED_BEFORE_IT_FORWARDS
+        + 'try { console.log(D(0x1)); } catch (e) { console.log(e.constructor.name); }\nconsole.log(D(0x2));\n',
+        'TypeError\nfoo',
+    ),
+    'the first string is empty and the accessor caches in its arguments': (
+        a_table('', 'Ea', 'Eq') + BASE64_CACHING_IN_ITS_ARGUMENTS + "console.log(D(0x2), D(0x1), D(0x0) === '');\n",
+        'y x false',
+    ),
+    'the first string is empty and the accessor caches in an object': (
+        a_table('', 'Ea', 'Eq') + BASE64_CACHING_IN_AN_OBJECT + "console.log(D(0x2), D(0x1), D(0x0) === '');\n",
+        'y x true',
+    ),
+    **{
+        F'a string is kept under the key of another since the rotation, {label}': (
+            a_table(*_STRINGS_WHOSE_CACHE_KEYS_MEET) + accessor + a_rotation('parseInt(D(0x1))', 7)
+            + 'console.log(D(0xf), D(0x2));\n',
+            'right a3' if label == 'base64 caching until the table turns' else 'x a3',
+        )
+        for label, accessor in BASE64.items()
+    },
+    'a string is kept by a read after one that answers no number': (
+        a_table(*_STRINGS_WHOSE_CACHE_KEYS_MEET_AFTER_A_NAN) + BASE64_CACHING_IN_ITS_ARGUMENTS
+        + a_rotation('parseInt(D(0x3)) + parseInt(D(0x1))', 7) + 'console.log(D(0xf), D(0x5));\n',
+        'x a6',
+    ),
+    'a call passes an empty rc4 key': (
+        a_table('W4pcUMBdQ8oi', 'W5NdJvRdOSoQ') + RC4['rc4 caching in an object']
+        + "console.log(D(0x0, '').length, D(0x1, 'k2'));\n",
+        '5 world',
+    ),
+    'the prototype of arrays written through a parameter': (
+        'function f(o) { var p = Object.getPrototypeOf(o); p.shift = p.pop; p.push = p.unshift; }\nf([]);\n'
+        + a_table('5', 'x', '7', 'y', '7') + PLAIN + a_rotation('parseInt(D(0x0))', 7) + 'console.log(D(0x1));\n',
+        '5',
+    ),
+    'the prototype of arrays written under keys no text gives': (
+        "var from = {shift: 'pop', push: 'unshift'};\n"
+        'for (var key in from) Array.prototype[key] = Array.prototype[from[key]];\n'
+        + a_table('5', 'x', '7', 'y', '7') + PLAIN + a_rotation('parseInt(D(0x0))', 7) + 'console.log(D(0x1));\n',
+        '5',
+    ),
+    'decodeURIComponent assigned before the accessor runs': (
+        "decodeURIComponent = function () { return 'evil'; };\n"
+        + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_ITS_ARGUMENTS + 'console.log(D(0x1));\n',
+        'evil',
+    ),
+    'decodeURIComponent written on the global object': (
+        "globalThis.decodeURIComponent = function () { return 'evil'; };\n"
+        + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_ITS_ARGUMENTS + 'console.log(D(0x1));\n',
+        'evil',
+    ),
+    'charAt written on the prototype of strings': (
+        "String.prototype.charAt = function (k) { return k ? '' : 'a'; };\n"
+        + a_table('AgvSBg8', 'D29YBgq') + BASE64_CACHING_IN_AN_OBJECT + "console.log(D(0x1) === '');\n",
+        'true',
+    ),
+    'the table called through another name after the rotation': (
+        'var keep = A;\n' + a_table('5', 'x', '7', 'y', '7') + PLAIN + a_rotation('parseInt(D(0x0))', 7)
+        + 'keep();\nconsole.log(D(0x1));\n',
+        'x',
+    ),
+    'the table of a block called after the block': (
+        'var later;\n' + _IN_A_BLOCK + a_table('5', 'x', '7', 'y', '7') + PLAIN + a_rotation('parseInt(D(0x0))', 7)
+        + _HANDS_OUT_A_READER + '}\nA();\nconsole.log(later());\n',
+        'x',
+    ),
+    'the table of a block turned after the block': (
+        'var later;\n' + _IN_A_BLOCK + a_table('5', 'x', '7', 'y', '7') + PLAIN + _HANDS_OUT_A_READER + '}\n'
+        + a_rotation('parseInt(D(0x0))', 7) + 'console.log(later());\n',
+        'y',
+    ),
+    'an accessor in a block takes the name of a function of the program': (
+        "function D(x) { return 'mine ' + x; }\nvar later = function () { return D(0x0); };\n"
+        + _IN_A_BLOCK + a_table('hello', 'world') + PLAIN + 'console.log(D(0x1));\n}\nconsole.log(later());\n',
+        'world\nhello',
+    ),
+    'an accessor in a block takes the name of a variable of the program': (
+        "var D = function (x) { return 'mine ' + x; };\nvar later = function () { return D(0x0); };\n"
+        + _IN_A_BLOCK + a_table('hello', 'world') + PLAIN + 'console.log(D(0x1));\n}\nconsole.log(later());\n',
+        'world\nhello',
+    ),
+    'the accessor stored on the global object': (
+        a_table('hello', 'world') + PLAIN + "globalThis.D = function () { return 'mine'; };\nconsole.log(D(0x1));\n",
+        'mine',
+    ),
+    'the accessor redefined on the global object': (
+        a_table('hello', 'world') + PLAIN
+        + "Object.defineProperty(globalThis, 'D', {value: function () { return 'mine'; }});\nconsole.log(D(0x1));\n",
+        'mine',
+    ),
+    'the table stored on the global object': (
+        a_table('hello', 'world') + PLAIN
+        + "globalThis.A = function () { return ['mine', 'mine']; };\nconsole.log(D(0x1));\n",
+        'mine',
+    ),
+    'an accessor of the program reads the alphabet from the other end': (
+        a_table('AgvSBg8', 'D29YBgq')
+        + BASE64_CACHING_IN_AN_OBJECT.replace("c['indexOf'](e);", "c['length'] - 0x2 - c['indexOf'](e);").replace(
+            'return decodeURIComponent(r);', "return r['length'];")
+        + 'console.log(D(0x1));\n',
+        '15',
+    ),
+    'an accessor of the program says what it decoded backwards': (
+        a_table('AgvSBg8', 'D29YBgq')
+        + BASE64_CACHING_IN_AN_OBJECT.replace(
+            'return decodeURIComponent(r);', "return decodeURIComponent(r)['split']('')['reverse']()['join']('');")
+        + 'console.log(D(0x1));\n',
+        'dlrow',
+    ),
+    'an accessor of the program counts its position before the loop reads it': (
+        a_table('AgvSBg8', 'D29YBgq')
+        + BASE64_CACHING_IN_AN_OBJECT.replace("s['charAt'](p++)", "s['charAt'](++p)").replace('return decodeURIComponent(r);', 'return r;')
+        + "console.log(D(0x1) !== '');\n",
+        'true',
+    ),
+}
+
+
+def _as_scripts(rows):
+    return {label: (source, prints(*printed.splitlines())) for label, (source, *_, printed) in rows.items()}
+
+
+_A_READER_HANDED_OUT_BEFORE_THE_ROTATION = (
+    a_table('5', 'x', '7', 'y', '7') + PLAIN + _HANDS_OUT_A_READER + 'if (typeof left === "undefined") LEAVE;\n'
+    + a_rotation('parseInt(D(0x0))', 7)
+)
+
+
+class TestEveryAccessorAnObfuscatorWrites(TestBase):
+
+    maxDiff = None
+
+    def test_what_node_prints(self):
+        for rows in (_DECODED, _DECODED_IN_PART, _PRINTS_THE_SAME):
+            rows = _as_scripts(rows)
+            self.assertEqual(what_each_script_prints(rows), what_each_script_pins(rows))
+
+    def test_the_strings_replace_the_calls_and_nothing_of_the_string_array_is_left(self):
+        self.assertEqual(
+            {(label, strict): folded(source, strict=strict) for label, (source, *_) in _DECODED.items() for strict in BOTH_MODELS},
+            {(label, strict): expected for label, (_, expected, _) in _DECODED.items() for strict in BOTH_MODELS},
+        )
+
+    def test_the_strings_replace_the_calls_in_the_block_of_the_string_array(self):
+        for label, (source, _) in _DECODED_IN_PART.items():
+            for strict in BOTH_MODELS:
+                with self.subTest(label=label, strict=strict):
+                    self.assertIn("console.log('y');", [line.strip() for line in folded(source, strict=strict).splitlines()])
+
+    def test_every_script_still_prints_what_it_printed(self):
+        for rows in (_DECODED, _DECODED_IN_PART, _PRINTS_THE_SAME):
+            for label, row in _as_scripts(rows).items():
+                with self.subTest(label=label):
+                    self.assertEqual(
+                        what_each_deobfuscated_script_prints({label: row}),
+                        what_each_deobfuscated_script_pins({label: row}),
+                    )
+
+    @wontfix('the obfuscation rotates its strings before the program calls the decoder')
+    def test_a_call_before_the_rotation(self):
+        each_program_still_prints(self, {
+            _A_TURNED_TABLE + PLAIN + 'console.log(D(0x1));\n' + a_rotation('parseInt(D(0x0))', 7) + 'console.log(D(0x1));\n':
+                'x\ny\n',
+        })
+
+    @wontfix('the obfuscation puts the rotation before any statement of the program that leaves the block')
+    def test_a_block_or_function_left_before_the_rotation(self):
+        left = _A_READER_HANDED_OUT_BEFORE_THE_ROTATION
+        each_program_still_prints(self, {
+            F"var later;\nL: {{\n{left.replace('LEAVE', 'break L')}}}\nconsole.log(later());\n": 'x\n',
+            F"var later;\nfunction f() {{\n{left.replace('LEAVE', 'return')}}}\nf();\nconsole.log(later());\n": 'x\n',
+        })
