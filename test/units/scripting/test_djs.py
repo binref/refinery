@@ -198,9 +198,7 @@ class TestJsDeobfuscator(TestUnitBase):
                   }
                   if (D === '--setup') {
                     try {
-                      (function(I, S) {
-                        return I(S);
-                      }(runSetupOnly, process.argv.includes('--start')));
+                      runSetupOnly(process.argv.includes('--start'));
                     } catch {
                       process.exit(0x1);
                     }

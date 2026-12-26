@@ -23,28 +23,34 @@ invocation:
 - Structurally, by the run-once `apply`-payload factory template together with a positive
   anti-analysis marker in the guard's payload, which covers payloads that do not carry the ReDoS
   string: the console-disable payload writes `console` members, and the debug-protection payload
-  tests function source text with a regular expression.
+  and older self-defending ones test function source text with a regular expression.
 
-Both detectors feed the same shared removal executor.
+Both detectors feed the same shared removal executor. An obfuscator chose the names of the guards
+and of the factory, so only code that says one of them uses it
+(`refinery.lib.scripts.js.deobfuscation.chosennames`): handing the global object to a call, as every
+guard does with `this`, uses none.
 """
 from __future__ import annotations
 
 from functools import partial
 
 from refinery.lib.scripts import Node, _remove_from_parent, is_attached
-from refinery.lib.scripts.js.analysis.cache import model_cache
+from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.environment import SAME_REALM_GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.model import (
+    Binding,
     SemanticModel,
     call_of,
     enclosing_operator,
+    function_given_by,
 )
 from refinery.lib.scripts.js.analysis.reads import ReadKind
-from refinery.lib.scripts.js.deobfuscation.helpers import (
-    binding_has_references,
-    get_body,
-    remove_declarator,
+from refinery.lib.scripts.js.deobfuscation.chosennames import (
+    is_written_only_by_itself,
+    spelled_outside,
+    used_where_no_node_shows,
 )
+from refinery.lib.scripts.js.deobfuscation.helpers import remove_declarator
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
@@ -62,7 +68,6 @@ from refinery.lib.scripts.js.model import (
     JsSequenceExpression,
     JsStringLiteral,
     JsThisExpression,
-    JsVariableDeclaration,
     JsVariableDeclarator,
     strip_parens,
     value_is_discarded,
@@ -162,7 +167,16 @@ def _matches_self_defending_factory(model, fn) -> bool:
     return False
 
 
-_SOURCE_SHAPE_REGEX = 'function *\\('
+_SOURCE_SHAPES = (
+    _REDOS_SIGNATURE,
+    'function *\\(',
+    '\\w+ *\\(\\) *{\\w+ *',
+    '^([^ ]+( +[^ ]+)+)+[^ ]}',
+)
+"""
+What the regular expressions a payload tests the source text of a function with hold. A function
+whose code was formatted fails the last two.
+"""
 
 
 def _payload_carries_anti_analysis_marker(payload) -> bool:
@@ -172,17 +186,17 @@ def _payload_carries_anti_analysis_marker(payload) -> bool:
     debug-protection features of versions 0.28.5, 2.19.1, and 5.6.0 — each carry at least one
     of: the ReDoS signature string; an assignment through a `console` member, which the
     console-disable payload uses to overwrite every log method; or a string literal spelling a
-    regular expression over function source text, which the debug-protection payload tests its
-    callers with. A benign run-once wrapper's payload carries none, so the structural remover
-    demands one before it deletes a guard. Reading a `console` member is not a marker: a benign
-    payload logs, only an anti-analysis one overwrites.
+    regular expression over function source text (`_SOURCE_SHAPES`), which the debug-protection
+    payload tests its callers with and a self-defending one its own code. A benign run-once wrapper's
+    payload carries none, so the structural remover demands one before it deletes a guard. Reading a
+    `console` member is not a marker: a benign payload logs, only an anti-analysis one overwrites.
     """
     payload = strip_parens(payload)
     if payload is None:
         return False
     for n in payload.walk():
         if isinstance(n, JsStringLiteral) and n.value is not None:
-            if _REDOS_SIGNATURE in n.value or _SOURCE_SHAPE_REGEX in n.value:
+            if any(shape in n.value for shape in _SOURCE_SHAPES):
                 return True
         if isinstance(n, JsAssignmentExpression):
             target = strip_parens(n.left)
@@ -233,32 +247,72 @@ def _remove_expr(node) -> None:
         _remove_from_parent(cur)
 
 
-def _discardable_guard_invocations(model, binding, declarator) -> list[JsCallExpression] | None:
+def _guard_invocations_to_excise(
+    models: ModelCache,
+    binding: Binding | None,
+    declarator: JsVariableDeclarator,
+) -> list[JsCallExpression] | None:
     """
     The guard invocations to excise when the guard binding stored in `declarator` can be removed
-    whole, or `None` when it cannot. Every reference outside the declarator must be a call whose
-    result is discarded, so `_remove_expr` can excise it and leave the program running the same; a
-    binding with any other outside reference cannot go, since removing its declaration would leave
-    that reference naming an undeclared name. A reference inside the declarator is the payload
-    closing over its own guard — the self-defending payload reads its guard's source through it —
-    and vanishes with the declaration, so it neither blocks the removal nor needs excising. A
-    binding no invocation reaches is left alone. So is one the model also reads through a member
-    access standing in for its name: `w.guard()` for a `w` that may be the global object calls
-    whatever `w` holds, which excising would mute and keeping would leave without its target.
+    whole, or `None` when it cannot. Every use outside the declarator that says the name of the
+    guard must be a call whose result is discarded, so `_remove_expr` can excise it and leave the
+    program running the same; a binding with any other use outside cannot go, since removing its
+    declaration would leave that use naming an undeclared name. A reference inside the declarator is
+    the payload closing over its own guard — the self-defending payload reads its guard's source
+    through it — and vanishes with the declaration, so it neither blocks the removal nor needs
+    excising. A binding no invocation reaches is left alone. So is one that a store gives another
+    value, and one the model also reads through a member access standing in for its name: `w.guard()`
+    for a `w` that may be the global object calls whatever `w` holds, which excising would mute and
+    keeping would leave without its target.
     """
-    if binding is None or binding.dynamic_refs or binding.exported:
+    model = models.model
+    if binding is None or binding.dynamic_refs or used_where_no_node_shows(model, binding):
+        return None
+    if not is_written_only_by_itself(model, models.intrinsic_writes, binding, declarator, True):
         return None
     calls: list[JsCallExpression] = []
-    for reference in model.references(binding):
-        if reference.is_descendant_of(declarator):
+    for use in spelled_outside(model, binding, frozenset()):
+        if use.is_descendant_of(declarator):
             continue
-        if not isinstance(reference, JsIdentifier):
+        if not isinstance(use, JsIdentifier):
             return None
-        call = call_of(reference)
+        call = call_of(use)
         if not isinstance(call, JsCallExpression) or not value_is_discarded(call):
             return None
         calls.append(call)
     return calls if calls else None
+
+
+def _factory_declarator(model: SemanticModel, name: Node | None) -> JsVariableDeclarator | None:
+    """
+    The one declarator that gives *name* its value, where that is a function or what a function
+    written in place answers with (`refinery.lib.scripts.js.analysis.model.function_given_by`), the
+    ways a factory is written, or `None`.
+    """
+    if not isinstance(name := strip_parens(name), JsIdentifier):
+        return None
+    binding = model.resolve(name)
+    if binding is None or function_given_by(model.declared_value(binding)) is None:
+        return None
+    declarator = binding.declarations[0].parent
+    return declarator if isinstance(declarator, JsVariableDeclarator) else None
+
+
+def _factory_called(models: ModelCache, call: JsCallExpression) -> Node | None:
+    """
+    The function *call* runs, where its callee is a function, or a name that holds one and that
+    nothing but its declaration stores into
+    (`refinery.lib.scripts.js.deobfuscation.chosennames.is_written_only_by_itself`), or `None`.
+    """
+    model = models.model
+    if (function := model.target_function_of_call(call)) is not None:
+        return function
+    if (declarator := _factory_declarator(model, call.callee)) is None or not isinstance(declarator.id, JsIdentifier):
+        return None
+    binding = model.binding_of(declarator.id)
+    if binding is None or not is_written_only_by_itself(model, models.intrinsic_writes, binding, declarator, True):
+        return None
+    return function_given_by(declarator.init)
 
 
 class JsRemoveSelfDefending(UnitTransformer):
@@ -296,6 +350,20 @@ class JsRemoveSelfDefending(UnitTransformer):
             elif isinstance(node, JsCallExpression) and _the_payload_carries_a_marker(model, node):
                 model.reading_the_whole_program(partial(self._remove_structural, node, program))
 
+    def _remove_unused_factories(self, factories: list[JsVariableDeclarator], root: JsScript) -> None:
+        """
+        Remove each of *factories* nothing uses any longer.
+        """
+        for factory in factories:
+            if not is_attached(factory) or not isinstance(factory.id, JsIdentifier):
+                continue
+            model = model_cache(self, root).model
+            binding = model.declarator_store_binding(factory.id)
+            if binding is None or used_where_no_node_shows(model, binding):
+                continue
+            if all(use.is_descendant_of(factory) for use in spelled_outside(model, binding, frozenset())):
+                remove_declarator(factory)
+
     def _remove_redos(self, redos_literal: JsStringLiteral, root: JsScript) -> None:
         guard_decl = redos_literal.parent
         while guard_decl is not None and not isinstance(guard_decl, JsVariableDeclarator):
@@ -306,38 +374,21 @@ class JsRemoveSelfDefending(UnitTransformer):
             return
         callee = guard_decl.init.callee
         if isinstance(callee, JsIdentifier):
-            cleanup_names = {callee.name}
+            named: list[Node] = [callee]
         elif isinstance(callee, JsFunctionExpression):
-            cleanup_names = {arg.name for arg in guard_decl.init.arguments if isinstance(arg, JsIdentifier)}
+            named = list(guard_decl.init.arguments)
         else:
             return
-        var_decl = guard_decl.parent
-        if not isinstance(var_decl, JsVariableDeclaration):
-            return
-        if var_decl.parent is None or (body := get_body(var_decl.parent)) is None:
-            return
-        model = model_cache(self, root).model
-        binding = model.declarator_store_binding(guard_decl.id)
-        calls = _discardable_guard_invocations(model, binding, guard_decl)
+        models = model_cache(self, root)
+        binding = models.model.declarator_store_binding(guard_decl.id)
+        calls = _guard_invocations_to_excise(models, binding, guard_decl)
         if calls is None:
             return
+        factories = [it for name in named if (it := _factory_declarator(models.model, name)) is not None]
         for call in calls:
             _remove_expr(call)
         remove_declarator(guard_decl)
-        for name in cleanup_names:
-            model = model_cache(self, root).model
-            for stmt in list(body):
-                if not isinstance(stmt, JsVariableDeclaration):
-                    continue
-                for d in list(stmt.declarations):
-                    if (
-                        isinstance(d, JsVariableDeclarator)
-                        and isinstance(d.id, JsIdentifier)
-                        and d.id.name == name
-                    ):
-                        binding = model.declarator_store_binding(d.id)
-                        if not binding_has_references(model, binding):
-                            remove_declarator(d)
+        self._remove_unused_factories(factories, root)
         self.mark_changed()
 
     def _remove_structural(self, node: JsCallExpression, root: JsScript) -> None:
@@ -346,14 +397,12 @@ class JsRemoveSelfDefending(UnitTransformer):
         receiver and a payload carrying an anti-analysis marker, with its invocations, and the
         factory where nothing references it any longer.
         """
-        model = model_cache(self, root).model
-        fn = model.target_function_of_call(node)
+        models = model_cache(self, root)
+        model = models.model
+        fn = _factory_called(models, node)
         if fn is None or not _matches_self_defending_factory(model, fn):
             return
-        factory_names: set[str] = set()
-        callee = strip_parens(node.callee)
-        if isinstance(callee, JsIdentifier):
-            factory_names.add(callee.name)
+        factory = _factory_declarator(model, node.callee)
         parent = enclosing_operator(node)
         if isinstance(parent, JsCallExpression) and strip_parens(parent.callee) is node:
             unit = _removal_unit(parent)
@@ -362,7 +411,7 @@ class JsRemoveSelfDefending(UnitTransformer):
             _remove_expr(unit)
         elif isinstance(parent, JsVariableDeclarator) and isinstance(parent.id, JsIdentifier):
             binding = model.declarator_store_binding(parent.id)
-            calls = _discardable_guard_invocations(model, binding, parent)
+            calls = _guard_invocations_to_excise(models, binding, parent)
             if calls is None:
                 return
             for call in calls:
@@ -370,15 +419,8 @@ class JsRemoveSelfDefending(UnitTransformer):
             remove_declarator(parent)
         else:
             return
-        model = model_cache(self, root).model
-        for binding in list(model.root_scope.bindings.values()):
-            if binding.name not in factory_names:
-                continue
-            if not binding_has_references(model, binding):
-                for decl_site in list(binding.declarations):
-                    d = decl_site.parent
-                    if isinstance(d, JsVariableDeclarator):
-                        remove_declarator(d)
+        if factory is not None:
+            self._remove_unused_factories([factory], root)
         self.mark_changed()
 
 

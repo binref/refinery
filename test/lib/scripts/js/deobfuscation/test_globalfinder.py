@@ -767,6 +767,23 @@ class TestGlobalFinderInlining(TestJsDeobfuscator):
         )
         self.assertEqual(source, self._find(source))
 
+    def test_a_handler_reading_a_host_alias_that_never_runs_does_not_block_substitution(self):
+        for finder in (
+            'function g() { var r; try { r = globalThis; } catch (e) { r = window; } return r; }',
+            'function g() { let r; try { r = globalThis; } catch (e) { r = window; } return r; }',
+            'function g() { try { return globalThis; } catch (e) { return window; } }',
+        ):
+            with self.subTest(finder):
+                self.assertEqual(self._find(F'{finder} g();'), self._run_transformers(F'{finder} globalThis;'))
+
+    def test_a_handler_reading_a_host_alias_that_a_throwing_store_reaches_is_not_substituted(self):
+        for finder in (
+            'function g() { const r = 0; try { r = globalThis; } catch (e) { return window; } return globalThis; }',
+            'function g() { try { r = globalThis; } catch (e) { return window; } let r = globalThis; return r; }',
+        ):
+            with self.subTest(finder):
+                self.assertEqual(self._find(F'{finder} g();'), self._run_transformers(F'{finder} g();'))
+
     def test_a_catch_parameter_default_reading_a_host_alias_is_not_substituted(self):
         source = inspect.cleandoc(
             '''

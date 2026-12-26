@@ -4318,6 +4318,21 @@ def _sole_returned_function(function: Node) -> JsFunctionNode | None:
     return returned[0] if len(returned) == 1 else None
 
 
+def function_given_by(value: Node | None) -> JsFunctionNode | None:
+    """
+    The function *value* gives a name that holds it, read off its text: itself, or the one function
+    returned where it calls a function written in place with no arguments (`_sole_returned_function`).
+    """
+    value = strip_parens(value)
+    if isinstance(value, FUNCTION_NODES):
+        return value
+    if isinstance(value, JsCallExpression) and not value.arguments:
+        inner = strip_parens(value.callee)
+        if isinstance(inner, FUNCTION_NODES):
+            return _sole_returned_function(inner)
+    return None
+
+
 _HANDED_OBJECT_OBSERVATION_DEPTH = 4
 """
 How far `SemanticModel.global_object_argument_is_observed` follows a handed object through nested
@@ -11819,17 +11834,7 @@ class SemanticModel:
             return callee
         if not isinstance(callee, JsIdentifier):
             return None
-        value = self.singular_value(self.resolve(callee))
-        if value is None:
-            return None
-        value = strip_parens(value)
-        if isinstance(value, FUNCTION_NODES):
-            return value
-        if isinstance(value, JsCallExpression) and not value.arguments:
-            inner = strip_parens(value.callee)
-            if isinstance(inner, FUNCTION_NODES):
-                return _sole_returned_function(inner)
-        return None
+        return function_given_by(self.singular_value(self.resolve(callee)))
 
     @read_path(ReadKind.CALLEE)
     def _argument_parameter_map(

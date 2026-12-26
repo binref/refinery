@@ -64,7 +64,6 @@ from refinery.lib.scripts.js.analysis.model import (
     Role,
     Scope,
     SemanticModel,
-    call_whose_argument_may_be,
     enclosing_operator,
     is_binding_site,
     is_invocation_target,
@@ -85,7 +84,7 @@ from refinery.lib.scripts.js.builtins import (
     PROTOTYPE_METHODS,
 )
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
-from refinery.lib.scripts.js.keys import UNHELD, installers_read, key_text, keys_spelled_by
+from refinery.lib.scripts.js.keys import UNHELD, installers_read, key_text
 from refinery.lib.scripts.js.lexer import is_identifier_name
 from refinery.lib.scripts.js.model import (
     ACCESSOR_INSTALL_METHODS,
@@ -1758,10 +1757,10 @@ def is_closed_expression(node: Node, allowed_names: set[str]) -> bool:
 
 def _parts_evaluated_in_order(node: Node) -> list[Node | None] | None:
     """
-    The parts of *node* that `_collect_unconditional_evaluation` walks into with *into_calls*, in
-    the order they are evaluated, each operation that may run code marked by `None`, or `None`
-    where *node* is no such form: a call or a `new` that no optional link may cut short, an array,
-    an object, a template and a parenthesis.
+    The parts of *node* that `_collect_unconditional_evaluation` walks into, in the order they are
+    evaluated, each operation that may run code marked by `None`, or `None` where *node* is no such
+    form: a call or a `new` that no optional link may cut short, an array, an object, a template and
+    a parenthesis.
     """
     parts: list[Node | None] = []
     if isinstance(node, (JsCallExpression, JsNewExpression)):
@@ -1804,21 +1803,20 @@ def _parts_evaluated_in_order(node: Node) -> list[Node | None] | None:
     return None
 
 
-def _collect_unconditional_evaluation(expr: Node, into_calls: bool = False) -> list[str | None]:
+def _collect_unconditional_evaluation(expr: Node) -> list[str | None]:
     """
     Walk *expr* in evaluation order, descending only into children that are unconditionally
     evaluated — not short-circuit branches, not ternary arms, not a logical assignment's right
     side, and not the positions past an optional link's short-circuit. Return the identifier names
-    encountered, in evaluation order,
-    interleaved with `None` for every operation that can run code or raise where it applies: a call,
-    a `new`, a tagged template, a member access (its getter or setter), and an operator's coercion
-    of its operands. An argument substituted at a name after such a marker no longer evaluates
-    before the body's operations the way it did at the call site. With *into_calls*, the callee and
-    the arguments of a call or a `new` that no optional link may cut short are walked before the
-    marker of the call, which runs once they are evaluated, and so are the parts of the literals
-    that hold values: the elements of an array, the keys and values of an object, each followed by
-    the conversion a computed key takes, and the values of a template, each followed by its
-    conversion to a string; spreading a value runs code of its own.
+    encountered, in evaluation order, interleaved with `None` for every operation that can run code
+    or raise where it applies: a call, a `new`, a tagged template, a member access (its getter or
+    setter), and an operator's coercion of its operands. An argument substituted at a name after
+    such a marker no longer evaluates before the body's operations the way it did at the call site.
+    The callee and the arguments of a call or a `new` that no optional link may cut short stand
+    before the marker of the call, which runs once they are evaluated, and so do the parts of the
+    literals that hold values: the elements of an array, the keys and values of an object, each
+    followed by the conversion a computed key takes, and the values of a template, each followed by
+    its conversion to a string; spreading a value runs code of its own.
     """
     events: list[str | None] = []
     stack: list[Node | None] = [expr]
@@ -1830,7 +1828,7 @@ def _collect_unconditional_evaluation(expr: Node, into_calls: bool = False) -> l
         if isinstance(node, JsIdentifier):
             events.append(node.name)
             continue
-        if into_calls and (parts := _parts_evaluated_in_order(node)) is not None:
+        if (parts := _parts_evaluated_in_order(node)) is not None:
             stack.extend(reversed(parts))
             continue
         children: list[Node | None]
@@ -2048,8 +2046,9 @@ def is_safe_iife_inline(
     with a body of `b + a`). And every effectful argument must evaluate before the body's first own
     operation — a call, a member access, an operator's coercion — because at the call site all
     arguments ran before the body did, and a body operation is code the substitution cannot see
-    across (`o.m(f, g())` with a body of `a() + b` would run `f` before `g`). When *call_pure* is
-    given (an
+    across (`o.m(f, g())` with a body of `a() + b` would run `f` before `g`). A call the body makes
+    runs only once its callee and its arguments are evaluated, so an argument it hands straight on,
+    as a body of `a(b)` does, still evaluates before it. When *call_pure* is given (an
     `refinery.lib.scripts.js.analysis.effects.EffectModel.is_pure_call`), a call argument it proves pure
     counts as side-effect-free for the ordering rules — but only when *call_established* also certifies
     its callee is in place before the call runs, and, being a call, it is not simple, so it is still not
@@ -2195,7 +2194,7 @@ def _read_after_the_body_runs_code(parts: Sequence[Node], names: set[str], use_c
     seen: Counter[str] = Counter()
     ran = False
     for part in parts:
-        for event in _collect_unconditional_evaluation(part, into_calls=True):
+        for event in _collect_unconditional_evaluation(part):
             if event is None:
                 ran = True
             elif event in names:
@@ -3044,26 +3043,6 @@ def held_constant(effects: EffectModel, binding: Binding, value: Value) -> tuple
     if model.reflection_can_reach(binding):
         return False, None
     return True, value
-
-
-def spells_the_name(reference: Node, name: str) -> bool:
-    """
-    Whether *reference*, a node the model takes for a use of a binding named *name*
-    (`refinery.lib.scripts.js.analysis.model.ReferenceNode`), says that name in the text: it is the
-    name, it is the property of that name of the global object, or it is that object where a call is
-    passed the name beside it. A property under a key no text gives does not say it, and neither
-    does the object where a call is passed nothing else. The names the program reads off the object
-    in another way are the model's to tell
-    (`refinery.lib.scripts.js.analysis.model.SemanticModel.lands_where_the_program_reads`).
-    """
-    if isinstance(reference, JsFunctionDeclaration):
-        return True
-    if isinstance(reference, JsIdentifier) and reference.name == name:
-        return True
-    if isinstance(reference, JsMemberExpression):
-        return key_text(reference) == name
-    call = call_whose_argument_may_be(reference)
-    return call is not None and any(name in keys_spelled_by(argument) for argument in call.arguments)
 
 
 def nothing_still_names(model: SemanticModel, removed: Sequence[Node]) -> bool:

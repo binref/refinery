@@ -33,6 +33,7 @@ from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     Binding,
+    BindingKind,
     SemanticModel,
     call_of,
 )
@@ -627,8 +628,9 @@ class _FinderThrowFreedom:
 
     A `try` reaches its handler on any throw its block raises, not only a `ReferenceError`, and the walk
     proves only `ReferenceError`-freedom, never that the block cannot throw at all. So a present handler
-    may run, and its body is what must be `ReferenceError`-free; the block behind a handler is left
-    unwalked, since the handler catches whatever it raises.
+    may run, and its body is what must be `ReferenceError`-free, unless nothing in the block can
+    throw at all (`_never_leaves_for_a_handler`), as in `try { r = globalThis; }`; the block behind a
+    handler is left unwalked, since the handler catches whatever it raises.
 
     One host read it cannot see through is one a called closure makes inside its own catching `try`:
     `EffectSummary.throws` is flow-insensitive and reports that read, so a finder calling such a closure
@@ -687,7 +689,7 @@ class _FinderThrowFreedom:
             if handler is not None:
                 if handler.param is not None and not isinstance(handler.param, JsIdentifier):
                     return False
-                block_ok = self._stmt(handler.body)
+                block_ok = self._never_leaves_for_a_handler(stmt.block) or self._stmt(handler.body)
             else:
                 block_ok = self._stmt(stmt.block)
             return block_ok and self._stmt(stmt.finalizer)
@@ -707,6 +709,32 @@ class _FinderThrowFreedom:
         if isinstance(stmt, (JsWhileStatement, JsDoWhileStatement)):
             return self._expr(stmt.test) and self._stmt(stmt.body)
         return False
+
+    def _never_leaves_for_a_handler(self, block: Node | None) -> bool:
+        """
+        Whether no statement of *block* throws on any run
+        (`refinery.lib.scripts.js.analysis.model.SemanticModel.statement_cannot_throw`), so that a
+        handler of the block never runs.
+        """
+        return isinstance(block, JsBlockStatement) and all(
+            stmt.argument is None or self.model.evaluation_cannot_throw(stmt.argument)
+            if isinstance(stmt, JsReturnStatement)
+            else self.model.statement_cannot_throw(stmt, self._stores_past_the_dead_zone)
+            for stmt in block.body
+        )
+
+    def _stores_past_the_dead_zone(self, store: JsAssignmentExpression) -> bool:
+        """
+        Whether *store* gives a `let` a value where its dead zone has ended.
+        """
+        if not isinstance(name := strip_parens(store.left), JsIdentifier):
+            return False
+        binding = self.model.resolve(name)
+        return (
+            binding is not None
+            and binding.kind is BindingKind.LET
+            and self.dominance.past_dead_zone(binding, name)
+        )
 
     def _expr(self, expr: Node | None) -> bool:
         if expr is None:

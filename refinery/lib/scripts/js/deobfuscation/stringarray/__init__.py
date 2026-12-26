@@ -27,6 +27,10 @@ from refinery.lib.scripts.js.analysis.evaluation import evaluated_later
 from refinery.lib.scripts.js.analysis.intrinsics import IntrinsicWrites
 from refinery.lib.scripts.js.analysis.model import Binding, SemanticModel, enclosing_function
 from refinery.lib.scripts.js.analysis.reads import ReadKind
+from refinery.lib.scripts.js.deobfuscation.chosennames import (
+    spelled_outside,
+    used_where_no_node_shows,
+)
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     make_string_literal,
     remove_declarator,
@@ -48,9 +52,6 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
     is_unmistakable,
     position_asked,
     reached_only_from,
-    read_off_the_global_object,
-    said_in_a_text,
-    spelled_outside,
     statements_naming,
     table_read_at_a_shifted_index,
     unused_forwarders,
@@ -281,22 +282,18 @@ def _replaced_before(
 def _nothing_outside_spells(models: ModelCache, removed: Sequence[Node], inside: AbstractSet[int]) -> bool:
     """
     Whether deleting *removed*, the parts of a string array whose nodes are *inside*, takes no value
-    from a use of a name they declare
-    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.spelled_outside`,
-    `refinery.lib.scripts.js.deobfuscation.stringarray.kits.read_off_the_global_object`), nothing
-    from code held as a text or from a host that says one of them
-    (`refinery.lib.scripts.js.deobfuscation.stringarray.kits.said_in_a_text`), and no export with
-    it. A function another declaration of its name replaces before every such use
-    (`_replaced_before`) gives them none.
+    from a use of a name they declare, one the tree shows
+    (`refinery.lib.scripts.js.deobfuscation.chosennames.spelled_outside`) or not
+    (`refinery.lib.scripts.js.deobfuscation.chosennames.used_where_no_node_shows`). A function
+    another declaration of its name replaces before every use the tree shows (`_replaced_before`)
+    gives them none.
     """
     model = models.model
     for part in removed:
         if not isinstance(part, (JsFunctionDeclaration, JsVariableDeclarator)) or not isinstance(part.id, JsIdentifier):
             continue
         binding = model.binding_of(part.id)
-        if binding is None or binding.exported or model.named_by_the_host(binding):
-            return False
-        if read_off_the_global_object(model, binding) or said_in_a_text(model, binding):
+        if binding is None or used_where_no_node_shows(model, binding):
             return False
         uses = spelled_outside(model, binding, inside)
         if not uses or isinstance(part, JsFunctionDeclaration) and _replaced_before(models, part, binding, uses):

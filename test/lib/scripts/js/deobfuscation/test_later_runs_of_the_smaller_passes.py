@@ -12,6 +12,8 @@ from refinery.lib.scripts.js.deobfuscation import (
     antidbg,
     argwrap,
     b91strings,
+    chosennames,
+    debugtrap,
     flatfunctions,
     globalfinder,
     iifeaccessor,
@@ -31,7 +33,9 @@ from refinery.lib.scripts.js.deobfuscation import (
 from refinery.lib.scripts.js.deobfuscation.stringarray import arithmetic, codec, kits, rotation, templates
 
 _MODULES_BESIDE = {
-    stringarray: (arithmetic, codec, kits, rotation, templates),
+    stringarray: (arithmetic, codec, kits, rotation, templates, chosennames),
+    antidbg: (chosennames,),
+    debugtrap: (chosennames,),
 }
 
 
@@ -107,6 +111,11 @@ _DECLINED = (
         antidbg.JsRemoveSelfDefending,
         antidbg,
         lambda k: F'h{k}(this, function () {{ return {k}; }});',
+    ),
+    _Declined(
+        debugtrap.JsRemoveDebuggerTrap,
+        debugtrap,
+        lambda k: F'function t{k}(r) {{ function p(c) {{ use(c); p(++c); }} try {{ p(r); }} catch (e) {{}} }} t{k}({k});',
     ),
     _Declined(
         unshuffle.JsArrayUnshuffle,

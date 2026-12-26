@@ -34,6 +34,7 @@ from refinery.lib.scripts.js.deobfuscation.cff import (
 )
 from refinery.lib.scripts.js.deobfuscation.constants import JsConstantInlining
 from refinery.lib.scripts.js.deobfuscation.deadcode import JsDeadCodeElimination
+from refinery.lib.scripts.js.deobfuscation.debugtrap import JsRemoveDebuggerTrap
 from refinery.lib.scripts.js.deobfuscation.dispatcher import JsDispatcherUnwrapper
 from refinery.lib.scripts.js.deobfuscation.evaluator import JsFunctionEvaluator
 from refinery.lib.scripts.js.deobfuscation.flatfunctions import JsFunctionUnflattening
@@ -142,6 +143,7 @@ _pipeline = DeobfuscationPipeline(
         TransformerGroup(
             'cleanup',
             JsRemoveSelfDefending,
+            JsRemoveDebuggerTrap,
             JsUnusedCodeRemoval,
             JsSingleUseFunctionInliner,
         ),

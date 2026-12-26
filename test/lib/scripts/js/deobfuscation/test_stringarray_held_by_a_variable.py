@@ -337,6 +337,14 @@ _PRINTS_THE_SAME = {
         """),
         'qworld foo',
     ),
+    'a text run as code calls a function that hands on to the accessor': (
+        _TURNED_ONCE + a_program("""
+            function w(a, b) { return D(a - 0x1, b); }
+            function f(p) { 'use strict'; return eval('var z = p + w(0x1); z'); }
+            console.log(f('q'));
+        """),
+        'qworld',
+    ),
     'an alias stored on the global object by a function that was handed it': (
         F'{_TURNED_ONCE}var d = D;\n(function (w) {{ (function (v) {{ v.d = {_EVIL}; }}(w)); }}(globalThis));\n'
         "console.log(d('0x0'));\n",
