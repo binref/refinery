@@ -1,13 +1,18 @@
 """
 The rotation of a string array: a function called where it stands, which moves the first string to
-the end until a checksum computed from the strings matches its target.
+the end until a checksum computed from the strings matches its target, or as often as it is told.
 """
 from __future__ import annotations
 
-from typing import Callable, NamedTuple, Sequence
+import functools
+
+from string import Template
+from typing import Callable, Hashable, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
+from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.effects import side_effect_free
+from refinery.lib.scripts.js.analysis.model import SemanticModel
 from refinery.lib.scripts.js.deobfuscation.helpers import access_key
 from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import (
     EvaluationError,
@@ -20,6 +25,7 @@ from refinery.lib.scripts.js.deobfuscation.stringarray.kits import (
     decode_call,
     position_asked,
 )
+from refinery.lib.scripts.js.deobfuscation.stringarray.templates import NormalForm, function_held
 from refinery.lib.scripts.js.keys import UNHELD
 from refinery.lib.scripts.js.model import (
     JsAssignmentExpression,
@@ -46,18 +52,26 @@ from refinery.lib.scripts.js.model import (
     strip_parens,
 )
 from refinery.lib.scripts.js.numbers import ImplementationApproximated, exact_integer, js_parse_int
+from refinery.lib.scripts.js.parser import JsParser
 
 
 class RotationIIFE(NamedTuple):
+    """
+    A rotation: the *node* to remove with it, the number it is passed (*target*), which is the
+    checksum it turns the table until or, where it is *counted*, how often it turns it, and the
+    statements of its function (*body*), in which *target_param* names that number.
+    """
     node: Node
     target: float
     body: Sequence[Node]
     target_param: str | None
+    counted: bool = False
 
 
 def find_rotation_iife(
+    model: SemanticModel,
     body: Sequence[Node],
-    array_fn_name: str,
+    array_name: str,
 ) -> RotationIIFE | None:
     """
     Detect the rotation IIFE pattern:
@@ -66,6 +80,9 @@ def find_rotation_iife(
           var arr = getArray();
           while (true) { try { ... parseInt ... push(shift) } catch { push(shift) } }
         })(ARRAY_FN, TARGET_NUMBER);
+
+    where a table held by a variable is passed itself and may instead be turned as often as the
+    second argument says (`turns_as_often_as_told`).
 
     A generator is refused and an `async` function is not, unless it holds an `await`, which is
     where the two kinds a call wraps the answer of part company: this IIFE is read for its effect
@@ -100,7 +117,7 @@ def find_rotation_iife(
                 continue
             first_arg = call.arguments[0]
             second_arg = call.arguments[1]
-            if not (isinstance(first_arg, JsIdentifier) and first_arg.name == array_fn_name):
+            if not (isinstance(first_arg, JsIdentifier) and first_arg.name == array_name):
                 continue
             try:
                 target = eval_arithmetic(second_arg)
@@ -109,6 +126,8 @@ def find_rotation_iife(
             fn_body = fn.body
             if fn_body is None:
                 continue
+            if turns_as_often_as_told(model, fn):
+                return RotationIIFE(removable, target, fn_body.body, None, True)
             loops = [s for s in fn_body.body if isinstance(s, JsWhileStatement)]
             if not loops or not all(_rotates_left(loop) for loop in loops):
                 continue
@@ -120,6 +139,92 @@ def find_rotation_iife(
                 target_param = fn.params[1].name
             return RotationIIFE(removable, target, fn_body.body, target_param)
     return None
+
+
+_TURNS_WHERE_IT_WAS_NOT_FORMATTED = Template(r'''
+    function (a, n) {
+      var f = function (k) { while (--k) { a.push(a.shift()); } };
+      var g = function () {
+        var h = {
+          data: { key: 'cookie', value: 'timeout' },
+          setCookie: function (r, s, v, o) {
+            o = o || {};
+            var u = s + '=' + v;
+            var w = 0;
+            for (var $counter = 0, l = r.length; $counter < l; $counter++) {
+              var x = r[$counter];
+              u += '; ' + x;
+              var y = r[x];
+              r.push(y);
+              l = r.length;
+              if (y !== true) { u += '=' + y; }
+            }
+            o.cookie = u;
+          },
+          removeCookie: function () { return 'dev'; },
+          getCookie: function (p, q) {
+            p = p || function (z) { return z; };
+            var m = p(new RegExp('(?:^|; )' + q.replace(/([.$$?*|{}()[]\/+^])/g, '$$1') + '=([^;]*)'));
+            var c = function (e, t) { e(++t); };
+            c(f, n);
+            return m ? decodeURIComponent(m[1]) : undefined;
+          }
+        };
+        var i = function () {
+          var j = new RegExp('\\w+ *\\(\\) *{\\w+ *[\'|"].+[\'|"];? *}');
+          return j.test(h.removeCookie.toString());
+        };
+        h.updateCookie = i;
+        var b = '';
+        var d = h.updateCookie();
+        if (!d) {
+          h.setCookie(['*'], 'counter', 1);
+        } else if (d) {
+          b = h.getCookie(null, 'counter');
+        } else {
+          h.removeCookie();
+        }
+      };
+      g();
+    }
+''')
+
+_TURNS_BY_A_COUNT = (
+    'function (a, n) { var f = function (k) { while (--k) { a.push(a.shift()); } }; f(++n); }',
+    _TURNS_WHERE_IT_WAS_NOT_FORMATTED.substitute(counter='w'),
+    _TURNS_WHERE_IT_WAS_NOT_FORMATTED.substitute(counter='w1'),
+)
+
+
+@functools.lru_cache(maxsize=None)
+def _forms_of_counted_rotations() -> frozenset[Hashable]:
+    """
+    The normal forms of `_TURNS_BY_A_COUNT`.
+    """
+    forms: set[Hashable] = set()
+    for text in _TURNS_BY_A_COUNT:
+        root = JsParser(F'var R = {text};').parse()
+        declaration, = root.body
+        assert isinstance(declaration, JsVariableDeclaration)
+        function = function_held(declaration.declarations[0])
+        assert function is not None
+        forms.add(NormalForm(build_semantic_model(root), function).form)
+    return frozenset(forms)
+
+
+def turns_as_often_as_told(model: SemanticModel, function: JsFunctionExpression) -> bool:
+    """
+    Whether *function* turns the array it is passed by one string as often as its second argument
+    says and does nothing else: it equals one of the rotations an obfuscator writes
+    (`refinery.lib.scripts.js.deobfuscation.stringarray.templates.NormalForm`). Some of them check
+    first whether their code was formatted, which that of the program as it was written passes.
+    """
+    if len(function.params) != 2 or not any(isinstance(node, JsWhileStatement) for node in function.walk()):
+        return False
+    try:
+        return NormalForm(model, function).form in _forms_of_counted_rotations()
+    except RecursionError:
+        return False
 
 
 def _only_prepares(statement: Node, get: Node | None) -> bool:
@@ -313,6 +418,18 @@ class RotatedStrings(NamedTuple):
     """
     strings: list[str]
     kept: KeptStrings
+
+
+def counted_turns(strings: list[str], count: float) -> RotatedStrings | None:
+    """
+    The table *strings* once a rotation has turned it *count* times (`turns_as_often_as_told`), or
+    `None` where *count* is no whole number or a negative one, for which the rotation never ends.
+    """
+    turns = exact_integer(count)
+    if turns is None or turns < 0:
+        return None
+    turns %= len(strings)
+    return RotatedStrings(strings[turns:] + strings[:turns], KeptStrings())
 
 
 def simulate_rotation(

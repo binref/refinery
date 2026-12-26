@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 import re
 
-from test import TestBase, opportunity, todo, wontfix
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation import TestJsDeobfuscator
 from test.lib.scripts.js.deobfuscation.string_array_programs import (
@@ -743,7 +743,7 @@ class TestStringArrayShapesNoObfuscationEmits(TestBase):
         }
         each_program_still_prints(self, rows)
 
-    @wontfix('the obfuscation passes a decoder only literals: the index and, for RC4, the key')
+    @requires_node
     def test_a_decoder_call_passing_an_argument_with_an_effect(self):
         rows = {
             _A_HAND_WRITTEN_STRING_ARRAY + a_program(
@@ -1438,7 +1438,6 @@ class TestEveryAccessorAnObfuscatorWrites(TestBase):
         ast = deobfuscate_with_only(JsParser(source).parse(), JsStringArrayResolver)
         self.assertTrue(JsSynthesizer().convert(ast).endswith("console.log('world');"))
 
-    @todo
     @requires_node
     def test_the_global_object_handed_to_a_function_that_stores_what_a_string_array_calls(self):
         rows = _as_scripts({

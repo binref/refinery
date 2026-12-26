@@ -1,11 +1,12 @@
 """
-The accessor functions obfuscators read a string array with, written down as JavaScript.
+The accessor functions obfuscators read a string array with, written down as JavaScript, and the
+normal form in which a function of a program is compared with one written down.
 
 An obfuscator writes each accessor from a template and chooses the names of its variables, the names
 of the properties it keeps things in, and its offset. A function is an accessor only where it equals
 one of these templates in everything else: a function that merely resembles one, because it reads a
 table at a shifted index or spells an alphabet, may do anything with the string it reads. The
-comparison (`recognized_accessor`) is one of normal forms (`_NormalForm`), so that it answers the
+comparison (`recognized_accessor`) is one of normal forms (`NormalForm`), so that it answers the
 same whether or not the other passes have already folded the constants of the function, split its
 declarations or turned its expressions into statements. The normal form other passes compare helpers
 in (`refinery.lib.scripts.js.deobfuscation.templates.NormalForm`) keeps the names of properties and
@@ -31,13 +32,22 @@ from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.model import Binding, BindingKind, SemanticModel
 from refinery.lib.scripts.js.deobfuscation.helpers import access_key, property_key, string_value
 from refinery.lib.scripts.js.deobfuscation.stringarray.arithmetic import EvaluationError, arithmetic
-from refinery.lib.scripts.js.deobfuscation.stringarray.codec import B64_ALPHABET, Encoding
+from refinery.lib.scripts.js.deobfuscation.stringarray.codec import (
+    B64_ALPHABET,
+    B64_STANDARD,
+    HOST_BASE64,
+    OWN_BASE64,
+    OWN_BASE64_PADDED,
+    Base64,
+    Encoding,
+)
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
     JsAssignmentExpression,
     JsBinaryExpression,
     JsBlockStatement,
     JsBooleanLiteral,
+    JsCallExpression,
     JsConditionalExpression,
     JsEmptyStatement,
     JsExpressionStatement,
@@ -60,6 +70,24 @@ from refinery.lib.scripts.js.model import (
 )
 from refinery.lib.scripts.js.parser import JsParser
 
+Holder = JsFunctionDeclaration | JsVariableDeclarator
+"""
+What declares a part of a string array: a function declaration, or a variable with its value.
+"""
+
+
+def function_held(node: Node | None) -> JsFunctionDeclaration | JsFunctionExpression | None:
+    """
+    The function *node* gives a name: the declaration it is, or the function expression it declares
+    a variable with, or `None`.
+    """
+    if isinstance(node, JsFunctionDeclaration):
+        return node
+    if isinstance(node, JsVariableDeclarator) and isinstance(node.id, JsIdentifier):
+        value = strip_parens(node.init)
+        return value if isinstance(value, JsFunctionExpression) else None
+    return None
+
 
 class Cache(enum.Enum):
     """
@@ -68,12 +96,14 @@ class Cache(enum.Enum):
     text of the first element the table holds at that moment. The second is the `arguments` object
     of the first call, which holds the arguments of that call as well. `Cache.UNTIL_TURNED` is
     asked under the position alone, and is emptied where the text of the first element is another
-    one than before.
+    one than before. `Cache.POSITION` is asked under the position alone, or under the position
+    followed by the RC4 key, and is never emptied.
     """
     NONE = 'none'
     OBJECT = 'object'
     ARGUMENTS = 'arguments'
     UNTIL_TURNED = 'until turned'
+    POSITION = 'position'
 
 
 class RecognizedAccessor(NamedTuple):
@@ -82,24 +112,38 @@ class RecognizedAccessor(NamedTuple):
     from the index it is given.
     """
     encoding: Encoding
+    base64: Base64
     cache: Cache
     offset: Node
 
 
-_PLAIN = (
-    'function D(i, k) { i = i - OFFSET; var t = X(); var v = t[i]; return v; }',
-    'function D(i, k) { i = i - OFFSET; var t = X(); return t[i]; }',
-    'function D(a, b) { var t = X(); D = function (i, k) { i = i - OFFSET; var v = t[i]; return v; }; return D(a, b); }',
-    'function D(a, b) { var t = X(); D = function (i, k) { i = i - OFFSET; return t[i]; }; return D(a, b); }',
-)
+class _Table(NamedTuple):
+    """
+    How a template reads its table: what it runs first to hold the table (*held*), and what names
+    the table from then on (*table*).
+    """
+    held: str
+    table: str
+
+
+_IN_A_FUNCTION = _Table('var t = X();', 't')
+
+_IN_A_VARIABLE = _Table('', 'X')
+
+_PLAIN = tuple(Template(text) for text in (
+    'function D(i, k) { i = i - OFFSET; $held var v = $table[i]; return v; }',
+    'function D(i, k) { i = i - OFFSET; $held return $table[i]; }',
+    'function D(a, b) { $held D = function (i, k) { i = i - OFFSET; var v = $table[i]; return v; }; return D(a, b); }',
+    'function D(a, b) { $held D = function (i, k) { i = i - OFFSET; return $table[i]; }; return D(a, b); }',
+))
 
 _CACHING_IN_AN_OBJECT = Template('''
     function D(i, k) {
       i = i - OFFSET;
-      var t = X();
-      var v = t[i];
+      $held
+      var v = $table[i];
       if (D.ready === undefined) { $decode D.kept = {}; D.ready = true; }
-      var g = t[0];
+      var g = $table[0];
       var m = i + g;
       var h = D.kept[m];
       if (!h) { $watch v = $decoded; D.kept[m] = v; } else { v = h; }
@@ -110,10 +154,10 @@ _CACHING_IN_AN_OBJECT = Template('''
 _CACHING_UNTIL_THE_TABLE_TURNS = Template('''
     function D(i, k) {
       i = i - OFFSET;
-      var t = X();
-      var v = t[i];
+      $held
+      var v = $table[i];
       if (D.ready === undefined) { $decode D.kept = {}; D.ready = true; }
-      var g = t[0];
+      var g = $table[0];
       if (D.first !== g) { D.kept = {}; D.first = g; }
       var h = D.kept[i];
       if (h === undefined) { $watch v = $decoded; D.kept[i] = v; } else { v = h; }
@@ -123,18 +167,42 @@ _CACHING_UNTIL_THE_TABLE_TURNS = Template('''
 
 _CACHING_IN_ITS_ARGUMENTS = Template('''
     function D(a, b) {
-      var t = X();
+      $held
       D = function (i, k) {
         i = i - OFFSET;
-        var v = t[i];
+        var v = $table[i];
         if (D.ready === undefined) { $decode a = arguments; D.ready = true; }
-        var g = t[0];
+        var g = $table[0];
         var m = i + g;
         var h = a[m];
         if (!h) { $watch v = $decoded; a[m] = v; } else { v = h; }
         return v;
       };
       return D(a, b);
+    }
+''')
+
+_CACHING_BY_POSITION = Template('''
+    function D(i, k) {
+      i = i - OFFSET;
+      $held
+      var v = $table[i];
+      if (D.ready === undefined) { $decode D.kept = {}; D.ready = true; }
+      var h = D.kept[i];
+      if (h === undefined) { $watch v = $decoded; D.kept[i] = v; } else { v = h; }
+      return v;
+    }
+''')
+
+_CACHING_BY_POSITION_AND_KEY = Template('''
+    function D(i, k) {
+      i = i - OFFSET;
+      $held
+      var v = $table[i];
+      if (D.ready === undefined) { $decode D.kept = {}; D.ready = true; }
+      i += k;
+      if (D.kept[i] === undefined) { $watch v = $decoded; D.kept[i] = v; } else { v = D.kept[i]; }
+      return v;
     }
 ''')
 
@@ -158,8 +226,8 @@ _BASE64 = Template('''
 
 _RC4 = Template('''
     var c = function (s, k) {
-      var x = $state, j = 0, q, r = '';
-      s = f(s);
+      var x = $state, j = 0, q, r = ''$escaped;
+      $readable
       var i;
       for (i = 0; i < 256; i++) { x[i] = i; }
       for (i = 0; i < 256; i++) {
@@ -177,6 +245,41 @@ _RC4 = Template('''
       return r;
     };
 ''')
+
+_ATOB = Template('''
+    function (z) {
+      var s = String(z).replace(/=+$$/, '');
+      $before
+      for (
+        var b = 0, u, e, p = 0$within;
+        e = s.charAt(p++);
+        ~e && (u = b % 4 ? u * 64 + e : e, b++ % 4) ? o += String.fromCharCode(255 & u >> (-2 * b & 6)) : 0
+      ) {
+        e = '$alphabet'.indexOf(e);
+      }
+      return o;
+    }
+''')
+
+_OUTPUTS_OF_ATOB = (
+    ("var o = '';", ''),
+    ('', ", o = ''"),
+)
+
+_ESCAPED = "for (var d = 0, l = s.length; d < l; d++) { z += '%' + ('00' + s.charCodeAt(d).toString(16)).slice(-2); }"
+
+_BASE64_THROUGH_ATOB = (
+    F'D.decode = function (q) {{ var s = atob(q); var z = []; {_ESCAPED} return decodeURIComponent(z); }};'
+)
+
+_GLOBAL_OBJECTS = (
+    'var g = function () { var r; try { r = globalThis; } catch (e) { r = window; } return r; }; var w = g();',
+    'var g = function () { var r; try { r = globalThis; } catch (e) { r = window; } return r; }; var w = globalThis;',
+    'var w; try { w = globalThis; } catch (e) { w = window; }',
+    'var w = globalThis;',
+    "var w = typeof window !== 'undefined' ? window : typeof process === 'object' && typeof require === 'function'"
+    " && typeof global === 'object' ? global : this;",
+)
 
 _AN_ARRAY = '[]'
 
@@ -241,16 +344,48 @@ _WATCHES = tuple(
 _A_STRING_OF_THE_WATCH = 'newState'
 
 
-def _written_accessors(encoding: Encoding, watched: bool, in_arguments: bool) -> Iterator[tuple[str, Cache]]:
+class _Features(NamedTuple):
     """
-    The templates of the accessors undoing *encoding*, *watched* for being formatted or not, each
-    with where it keeps what it decoded, which is the `arguments` of its first call or not
-    (*in_arguments*).
+    What the code of an accessor shows of the template it may equal: how it reads its *table*, the
+    *alphabet* it spells, whether it decodes RC4 (*enciphered*), whether it is *watched* for being
+    formatted, and whether it names `arguments` (*in_arguments*).
     """
-    if encoding is Encoding.NONE:
-        yield from ((text, Cache.NONE) for text in _PLAIN)
+    table: _Table
+    alphabet: str | None
+    enciphered: bool
+    watched: bool
+    in_arguments: bool
+
+
+class _Written(NamedTuple):
+    """
+    An accessor as an obfuscator writes it (*text*), and what that says about it.
+    """
+    text: str
+    encoding: Encoding
+    base64: Base64
+    cache: Cache
+
+
+def _written_accessors(features: _Features) -> Iterator[_Written]:
+    """
+    The templates of the accessors showing *features*.
+    """
+    if features.alphabet is None:
+        yield from (_Written(text.substitute(features.table._asdict()), Encoding.NONE, OWN_BASE64, Cache.NONE) for text in _PLAIN)
         return
-    if in_arguments:
+    if features.alphabet == B64_ALPHABET:
+        yield from _accessors_reading_by_themselves(features)
+    if features.table is _IN_A_VARIABLE and not features.in_arguments:
+        yield from _accessors_reading_through_atob(features)
+
+
+def _accessors_reading_by_themselves(features: _Features) -> Iterator[_Written]:
+    """
+    The templates of the accessors showing *features* that read their base64 and keep what they
+    decoded under the text of the first element as well.
+    """
+    if features.in_arguments:
         shells = ((_CACHING_IN_ITS_ARGUMENTS, _AN_ARRAY, Cache.ARGUMENTS),)
     else:
         shells = (
@@ -258,22 +393,61 @@ def _written_accessors(encoding: Encoding, watched: bool, in_arguments: bool) ->
             (_CACHING_UNTIL_THE_TABLE_TURNS, _AN_ARRAY, Cache.UNTIL_TURNED),
             (_CACHING_UNTIL_THE_TABLE_TURNS, _AN_OBJECT_WITHOUT_A_PROTOTYPE, Cache.UNTIL_TURNED),
         )
-    checks = _CHARACTER_CHECKS[::-1] if watched else _CHARACTER_CHECKS
-    for (prepared, character), watch in itertools.product(checks, _WATCHES if watched else ('',)):
+    checks = _CHARACTER_CHECKS[::-1] if features.watched else _CHARACTER_CHECKS
+    for (prepared, character), watch in itertools.product(checks, _WATCHES if features.watched else ('',)):
         base64 = _BASE64.substitute(prepared=prepared, character=character, alphabet=B64_ALPHABET)
         for shell, state, cache in shells:
-            if encoding is Encoding.RC4:
-                yield shell.substitute(
-                    decode=F'{base64}{_RC4.substitute(state=state)}D.decode = c;',
-                    watch=F'if (D.once === undefined) {{ {watch} D.once = true; }}',
-                    decoded='D.decode(v, k)',
-                ), cache
+            if features.enciphered:
+                rc4 = _RC4.substitute(state=state, escaped='', readable='s = f(s);')
+                yield _written(features, shell, F'{base64}{rc4}D.decode = c;', watch, OWN_BASE64, cache)
             elif state is _AN_ARRAY:
-                yield shell.substitute(
-                    decode=F'{base64}D.decode = f;',
-                    watch=watch,
-                    decoded='D.decode(v)',
-                ), cache
+                yield _written(features, shell, F'{base64}D.decode = f;', watch, OWN_BASE64, cache)
+
+
+def _accessors_reading_through_atob(features: _Features) -> Iterator[_Written]:
+    """
+    The templates of the older accessors showing *features*: they read base64 through a function
+    named `atob`, which is that of the host where the alphabet is, and one they install there where
+    the host has none, and otherwise one of their own.
+    """
+    assert features.alphabet is not None
+    form = HOST_BASE64 if features.alphabet == B64_STANDARD else OWN_BASE64_PADDED
+    decode = _BASE64_THROUGH_ATOB
+    shells = [_CACHING_BY_POSITION]
+    if features.enciphered:
+        readable = F's = atob(s); {_ESCAPED} s = decodeURIComponent(z);'
+        rc4 = _RC4.substitute(state=_AN_ARRAY, escaped=", z = ''", readable=readable)
+        decode = F'{rc4}D.decode = c;'
+        shells.append(_CACHING_BY_POSITION_AND_KEY)
+    for before, within in _OUTPUTS_OF_ATOB:
+        atob = _ATOB.substitute(before=before, within=within, alphabet=features.alphabet)
+        if form is HOST_BASE64:
+            sources = [F'(function () {{ {found} w.atob || (w.atob = {atob}); }}());' for found in _GLOBAL_OBJECTS]
+        else:
+            sources = [F'var atob = {atob};']
+        for source, watch, shell in itertools.product(sources, _WATCHES if features.watched else ('',), shells):
+            yield _written(features, shell, F'{source}{decode}', watch, form, Cache.POSITION)
+
+
+def _written(
+    features: _Features,
+    shell: Template,
+    decode: str,
+    watch: str,
+    base64: Base64,
+    cache: Cache,
+) -> _Written:
+    """
+    The accessor *shell* makes of the code installing its decoder (*decode*) and the code watching
+    it for being formatted (*watch*), which an accessor decoding RC4 runs once.
+    """
+    text = shell.substitute(
+        features.table._asdict(),
+        decode=decode,
+        watch=F'if (D.once === undefined) {{ {watch} D.once = true; }}' if features.enciphered else watch,
+        decoded='D.decode(v, k)' if features.enciphered else 'D.decode(v)',
+    )
+    return _Written(text, Encoding.RC4 if features.enciphered else Encoding.B64, base64, cache)
 
 
 @functools.lru_cache(maxsize=None)
@@ -285,48 +459,45 @@ def _form_written(template: str) -> Hashable:
     table, accessor = root.body
     assert isinstance(table, JsFunctionDeclaration)
     assert isinstance(accessor, JsFunctionDeclaration)
-    return _NormalForm(build_semantic_model(root), accessor, table).form
+    return NormalForm(build_semantic_model(root), accessor, (accessor, table)).form
 
 
-def recognized_accessor(
-    model: SemanticModel,
-    accessor: JsFunctionDeclaration,
-    table: JsFunctionDeclaration,
-) -> RecognizedAccessor | None:
+def recognized_accessor(model: SemanticModel, accessor: Holder, table: Holder) -> RecognizedAccessor | None:
     """
-    What the template *accessor* equals says about it, or `None` where it equals none: a function
-    reading its strings from what *table* returns. A function nested too deep to be compared equals
-    none, since every template nests a few levels deep.
+    What the template the function *accessor* declares equals says about it, or `None` where it
+    equals none: a function reading its strings from what *table* holds, or returns where it is a
+    function. A function nested too deep to be compared equals none, since every template nests a
+    few levels deep.
     """
-    spells_the_alphabet = enciphers = watched = in_arguments = False
-    for node in accessor.walk():
+    if (function := function_held(accessor)) is None:
+        return None
+    alphabet = None
+    enciphered = watched = in_arguments = False
+    for node in function.walk():
         if isinstance(node, JsStringLiteral):
-            spells_the_alphabet = spells_the_alphabet or node.value == B64_ALPHABET
+            if node.value in (B64_ALPHABET, B64_STANDARD):
+                alphabet = node.value
             watched = watched or node.value == _A_STRING_OF_THE_WATCH
         elif isinstance(node, JsBinaryExpression):
-            enciphers = enciphers or node.operator == '^'
+            enciphered = enciphered or node.operator == '^'
         elif isinstance(node, JsIdentifier):
             in_arguments = in_arguments or node.name == 'arguments'
-    if not spells_the_alphabet:
-        encoding = Encoding.NONE
-    elif enciphers:
-        encoding = Encoding.RC4
-    else:
-        encoding = Encoding.B64
     try:
-        normal = _NormalForm(model, accessor, table)
+        normal = NormalForm(model, function, (accessor, table))
     except RecursionError:
         return None
     if normal.offset is None:
         return None
-    for template, cache in _written_accessors(encoding, watched, in_arguments):
-        if _form_written(template) == normal.form:
-            return RecognizedAccessor(encoding, cache, normal.offset)
+    held = _IN_A_FUNCTION if isinstance(table, JsFunctionDeclaration) else _IN_A_VARIABLE
+    for written in _written_accessors(_Features(held, alphabet, enciphered, watched, in_arguments)):
+        if _form_written(written.text) == normal.form:
+            return RecognizedAccessor(written.encoding, written.base64, written.cache, normal.offset)
     return None
 
 
 _LANGUAGE_KEYS = frozenset({
     '__proto__',
+    'atob',
     'charAt',
     'charCodeAt',
     'fromCharCode',
@@ -335,6 +506,7 @@ _LANGUAGE_KEYS = frozenset({
     'prototype',
     'push',
     'random',
+    'replace',
     'round',
     'slice',
     'test',
@@ -352,37 +524,52 @@ The operators whose operands may be written in either order where one of them is
 """
 
 
-class _NormalForm:
-    """
-    What *accessor*, a function reading its strings from what *table* returns, comes to when the
-    choices of an obfuscator and the work of other passes are taken out (`form`): two functions have
-    the same form where one becomes the other by renaming variables and chosen properties, reading a
-    property by a dot or in brackets, folding and unfolding numbers and booleans, writing `void 0`
-    for `undefined`, writing a constant string where a variable holding nothing else is read or a
-    function where the one that holds it is read once, splitting declarations, declaring a variable
-    by another keyword or where it is first stored to, writing a conditional or a sequence as
-    statements, swapping the branches of a negated test, writing a constant operand first, and
-    dropping braces and parentheses.
+_RETURNS_THE_GLOBAL_OBJECT = frozenset({
+    'return this',
+    'return (function() {}.constructor("return this")( ));',
+})
+"""
+The code obfuscators make a function of to find the global object.
+"""
 
-    Names are numbered in the order they appear, a variable by its binding. A variable *accessor*
-    does not declare is one of the program, which no template names, and stays under its own name:
-    what is stored in it outlives the call. Only where it stands for a name of the host does it
-    become that name (`_name_of_the_host`). The first subtraction from a variable is the one the
-    accessor shifts its index with, and what it subtracts stays out of the form (`offset`).
+
+class NormalForm:
+    """
+    What *function*, which may name what the *holders* declare, comes to when the choices of an
+    obfuscator and the work of other passes are taken out (`form`): two functions have the same form
+    where one becomes the other by renaming variables and chosen properties, reading a property by a
+    dot or in brackets, folding and unfolding numbers and booleans, writing `void 0` for `undefined`
+    and a function made of text for the global object it returns, writing a constant string where a
+    variable holding nothing else is read or a function where the one that holds it is read once,
+    splitting declarations, declaring a variable by another keyword or where it is first stored to,
+    writing a conditional or a sequence as statements, swapping the branches of a negated test,
+    writing a constant operand first, and dropping braces and parentheses.
+
+    Names are numbered, those of the *holders* first and any other in the order they appear, a
+    variable by its binding. A variable *function* does not declare is one of the program, which no
+    template names, and stays under its own name: what is stored in it outlives the call. Only where
+    it stands for a name of the host does it become that name (`_name_of_the_host`). The first
+    subtraction from a variable is the one an accessor shifts its index with, and what it subtracts
+    stays out of the form (`offset`).
     """
 
-    def __init__(self, model: SemanticModel, accessor: JsFunctionDeclaration, table: JsFunctionDeclaration):
+    def __init__(
+        self,
+        model: SemanticModel,
+        function: JsFunctionDeclaration | JsFunctionExpression,
+        holders: Iterable[Holder] = (),
+    ):
         self.offset: Node | None = None
         self._model = model
-        self._accessor = accessor
+        self._compared = function
         self._variables: dict[Binding, int] = {}
         self._named: set[Binding] = set()
         self._keys: dict[str, int] = {}
-        for function in (accessor, table):
-            if function.id is not None and (binding := model.binding_of(function.id)) is not None:
+        for holder in holders:
+            if isinstance(holder.id, JsIdentifier) and (binding := model.binding_of(holder.id)) is not None:
                 self._variables[binding] = len(self._variables)
         with RecursionDepth(TREE_RECURSION_DEPTH):
-            self.form: Hashable = self._function(accessor)
+            self.form: Hashable = self._function(function)
 
     def _function(self, function: JsFunctionDeclaration | JsFunctionExpression) -> Hashable:
         return (
@@ -500,6 +687,8 @@ class _NormalForm:
             return 'property', named, self._expression(node.value)
         if isinstance(node, JsFunctionExpression):
             return self._function(node)
+        if isinstance(node, JsCallExpression) and self._makes_the_global_object(node):
+            return 'global', 'globalThis'
         if (
             isinstance(node, JsAssignmentExpression)
             and node.operator == '='
@@ -509,6 +698,21 @@ class _NormalForm:
         ):
             return 'let', self._expression(node.left), self._expression(node.right)
         return self._fields(node)
+
+    def _makes_the_global_object(self, call: JsCallExpression) -> bool:
+        """
+        Whether *call* calls a function made of code that returns the global object
+        (`_RETURNS_THE_GLOBAL_OBJECT`), as `Function('return this')()` does.
+        """
+        made = strip_parens(call.callee)
+        if not isinstance(made, JsCallExpression) or call.arguments or len(made.arguments) != 1:
+            return False
+        if string_value(made.arguments[0]) not in _RETURNS_THE_GLOBAL_OBJECT:
+            return False
+        maker = strip_parens(made.callee)
+        if isinstance(maker, JsMemberExpression):
+            return access_key(maker) == 'constructor' and isinstance(strip_parens(maker.object), JsFunctionExpression)
+        return isinstance(maker, JsIdentifier) and self._variable(maker) == ('global', 'Function')
 
     def _unary(self, operator: str, operand: Hashable) -> Hashable:
         match operator, operand:
@@ -566,7 +770,7 @@ class _NormalForm:
             return 'global', node.name
         self._named.add(binding)
         if binding not in self._variables:
-            if not binding.declared_within(self._accessor):
+            if not binding.declared_within(self._compared):
                 if (name := self._name_of_the_host(binding)) is not None:
                     return 'global', name
                 return 'variable of the program', node.name
