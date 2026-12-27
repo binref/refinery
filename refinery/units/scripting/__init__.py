@@ -5,17 +5,29 @@ import codecs
 
 from refinery.lib.id import guess_text_encoding
 from refinery.lib.scripts import TREE_RECURSION_DEPTH, Node
-from refinery.lib.scripts.pipeline import DeobfuscationLimit
+from refinery.lib.scripts.pipeline import DeobfuscationLimit, DeobfuscationTimeout
 from refinery.lib.tools import RecursionDepth
 from refinery.lib.types import Param, buf
 from refinery.units import Arg, Chunk, RefineryPartialResult, Unit
 
 
-class AutoDeobfuscationTimeout(RefineryPartialResult):
+class AutoDeobfuscationLimit(RefineryPartialResult):
+    """
+    The partial result of a deobfuscation that ended before its output stabilized, for the given
+    reason.
+    """
+    lead = 'The deobfuscation ended before the data stabilized'
+
     def __init__(self, partial, reason: str | None = None):
-        message = 'The deobfuscation timeout was reached before the data stabilized'
-        message = F'{message}; {reason}.' if reason else F'{message}.'
+        message = F'{self.lead}; {reason}.' if reason else F'{self.lead}.'
         super().__init__(message, partial=partial)
+
+
+class AutoDeobfuscationTimeout(AutoDeobfuscationLimit):
+    """
+    The partial result of a deobfuscation that used up the iterations or the steps it was given.
+    """
+    lead = 'The deobfuscation timeout was reached before the data stabilized'
 
 
 class IterativeDeobfuscator(Unit, abstract=True):
@@ -71,8 +83,10 @@ class IterativeDeobfuscator(Unit, abstract=True):
             self.log_info(F'starting round {k}')
             try:
                 changed = self.transform(ast)
-            except DeobfuscationLimit as error:
+            except DeobfuscationTimeout as error:
                 raise AutoDeobfuscationTimeout(_result(), reason=str(error)) from error
+            except DeobfuscationLimit as error:
+                raise AutoDeobfuscationLimit(_result(), reason=str(error)) from error
             if changed:
                 continue
             return _result()

@@ -110,6 +110,29 @@ _TIMERS_RUN_BY_A_METHOD = {
     'bind': F"var k = 1; setTimeout.bind(null, 'k = 2', 0)(); {_printing_later('k')}",
 }
 
+_A_TEXT_LOOKED_UP_IN_AN_ARRAY = (
+    "function A() { var a = ['k = 2', 'x']; A = function () { return a; }; return A(); }"
+    ' function D(i, j) { var a = A(); D = function (i, j) { i = i - 5; return a[i]; }; return D(i, j); }'
+)
+
+_PRINTING_K_LATER = 'setTimeout(function () { console.log(k); }, 5);'
+
+_TEXTS_DECODED_AFTER_THE_NAME_HOLDING_THEIR_TIMER_IS_INLINED = {
+    'a text looked up where it is handed on': (
+        F'var k = 1; {_A_TEXT_LOOKED_UP_IN_AN_ARRAY} var s = setTimeout; s(D(5), 0); {_PRINTING_K_LATER}'
+    ),
+    'a text looked up into a name': (
+        F'var k = 1; {_A_TEXT_LOOKED_UP_IN_AN_ARRAY} var s = setTimeout; var c = D(5); s(c, 0); {_PRINTING_K_LATER}'
+    ),
+    'a text looked up into an object': (
+        F'var k = 1; {_A_TEXT_LOOKED_UP_IN_AN_ARRAY} var s = setTimeout; var n = {{}}; n.drain = D(5);'
+        F' s(n.drain, 0); {_PRINTING_K_LATER}'
+    ),
+    'a text looked up for a timer behind a comma': (
+        F'var k = 1; {_A_TEXT_LOOKED_UP_IN_AN_ARRAY} var s = setTimeout; (0, s)(D(5), 0); {_PRINTING_K_LATER}'
+    ),
+}
+
 #: Programs that hand a function to the global function whose name the program decodes.
 _HANDED_A_FUNCTION = {
     'held by a name': (
@@ -187,6 +210,10 @@ class TestANameDecodedLate(TestBase):
     def test_a_text_pushed_into_an_array_that_a_late_timer_runs_is_kept_by_the_suspecting_model(self):
         self._behaves({'a text pushed into an array': _A_TEXT_PUSHED_INTO_AN_ARRAY}, (True,))
 
+    @requires_node
+    def test_a_text_decoded_after_the_name_holding_its_timer_was_inlined_still_runs(self):
+        self._behaves(_TEXTS_DECODED_AFTER_THE_NAME_HOLDING_THEIR_TIMER_IS_INLINED, _EITHER_MODEL)
+
     @todo
     @requires_node
     def test_a_timer_that_no_name_shows_still_runs_its_text(self):
@@ -222,6 +249,16 @@ class TestANameDecodedLate(TestBase):
             with self.subTest(strict=strict), unittest.mock.patch.object(deobfuscation, '_RUNS', 1):
                 with self.assertRaises(DeobfuscationLimit):
                     deobfuscation.deobfuscate(JsParser(_A_TEXT_RUN_BY_A_LATE_TIMER).parse(), trust_eval=not strict)
+
+    def test_a_tree_left_by_a_last_run_that_still_learned_names_is_refused_by_the_next_call(self):
+        for strict in _EITHER_MODEL:
+            with self.subTest(strict=strict):
+                ast = JsParser(_A_TEXT_RUN_BY_A_LATE_TIMER).parse()
+                with unittest.mock.patch.object(deobfuscation, '_RUNS', 1):
+                    with self.assertRaises(DeobfuscationLimit):
+                        deobfuscation.deobfuscate(ast, trust_eval=not strict)
+                with self.assertRaises(DeobfuscationLimit):
+                    deobfuscation.deobfuscate(ast, trust_eval=not strict)
 
     def test_a_late_timer_handed_a_function_costs_what_any_other_late_function_does(self):
         for label, (program, timer, other) in _HANDED_A_FUNCTION.items():

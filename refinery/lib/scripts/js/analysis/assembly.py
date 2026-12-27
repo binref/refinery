@@ -69,9 +69,11 @@ class ModelAssembler:
         piece had, the pieces of the units *update* dropped go, and every other piece is kept. The
         keys the answers about the code of a piece built again or dropped assumed are forgotten,
         and the references and the facts that read the whole program are found again from what
-        each unit gives them. Answers what changed against the pieces, scopes and facts the model
-        had, which the edits after the epoch *since* changed; *since* is `None` for a model built
-        from scratch.
+        each unit gives them. Once the model stands for the tree, it looks at the checks of its
+        assumptions that wait for a text
+        (`refinery.lib.scripts.js.keys.KeyAssumptions.look_at_what_waits`). Answers what changed
+        against the pieces, scopes and facts the model had, which the edits after the epoch *since*
+        changed; *since* is `None` for a model built from scratch.
         """
         layers = model._layers
         model._built = False
@@ -99,6 +101,7 @@ class ModelAssembler:
         del model._growth
         model._drop_stored_answers()
         model._built = True
+        model.assumed_keys.look_at_what_waits(root, model.texts_an_argument_may_give, model.timers_a_callee_may_be)
         return ModelChange(
             rebuilt_units=frozenset(unit for unit in built if unit in gone),
             new_units=frozenset(unit for unit in built if unit not in gone),

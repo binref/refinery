@@ -4948,6 +4948,21 @@ class TestAStringTimerHeldWhereNoValueOfANameShowsItRunsItsText(TestBase):
 
 
 @requires_node
+class TestAStringTimerCalledThroughANameHoldingTheGlobalObjectRunsItsText(TestBase):
+
+    @todo
+    def test_the_deobfuscation_behaves_as_the_program_does(self):
+        source = (
+            "var w = globalThis; var k = 1; w.setTimeout('k = 2', 0);"
+            ' setTimeout(function () { console.log(k); }, 5);'
+        )
+        self.assertEqual(
+            [host_behavior(folded(source, strict=strict), prelude=STRING_TIMERS) for strict in (False, True)],
+            [host_behavior(source, prelude=STRING_TIMERS)] * 2,
+        )
+
+
+@requires_node
 class TestAnObjectWhoseMethodCodeRunFromATextCallsIsKept(TestBase):
 
     def test_a_packed_body_behaves_as_the_program_does_under_either_model(self):

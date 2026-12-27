@@ -69,6 +69,25 @@ class TestJsDeobfuscator(TestUnitBase):
                 self.load().process(data)
         self.assertIn(b'console.log', bytes(context.exception.partial))
 
+    def test_input_whose_names_are_still_decoded_in_the_last_run_is_reported_with_that_reason(self):
+        data = inspect.cleandoc(
+            """
+            var k = 1;
+            var s = globalThis[d('tuoemiTtes')];
+            s('k = 2', 0);
+            setTimeout(function () { console.log(k); }, 5);
+            function d(s) { return s.split('').reverse().join(''); }
+            """
+        ).encode('utf8')
+        with unittest.mock.patch.object(deobfuscation, '_RUNS', 1):
+            with self.assertRaises(RefineryPartialResult) as context:
+                data | self.load() | bytes
+        self.assertEqual(
+            str(context.exception),
+            'The deobfuscation ended before the data stabilized; names that may run code were still being'
+            ' decoded in run 1, so the result may not behave as the input does.',
+        )
+
     def test_host_entrypoint_survives_removal(self):
         """
         A JXA script exposes `run` for the host to invoke and never calls it itself, so reachability over

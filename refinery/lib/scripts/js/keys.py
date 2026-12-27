@@ -337,7 +337,10 @@ class KeyAssumptions:
     `sweep`) until the cache serving it takes them for the round of the call it serves (`drained`).
     The arguments of calls that run code read as no text are checked alike (`check_text`), and so
     are the callees read as no function that runs a text (`check_callee`). A check is kept as long
-    as the model is, since a rewrite may rest on an answer that was worked out again after it. The
+    as the model is, since a rewrite may rest on an answer that was worked out again after it. A
+    check that reveals a name only where a call is handed a text, and whose name was found, waits
+    for the text: a later pass may decode it and another may rewrite it into code, so the model
+    looks at the check again each time it is brought up to the tree (`look_at_what_waits`). The
     names the program declared where the arguments were read so are kept (*declared*, `share`).
     """
 
@@ -346,6 +349,7 @@ class KeyAssumptions:
         self._checked: dict[Node, dict[Node | None, tuple[Keyed, frozenset[str]]]] = {}
         self._texts: dict[Node, dict[tuple[Node, int], TextMatters]] = {}
         self._callees: dict[Node, dict[tuple[Node, bool], tuple[frozenset[str], CalleeNames]]] = {}
+        self._waiting: dict[Node, None] = {}
         self._revealed: dict[KeyPlace, frozenset[str]] = {}
         self.declared: set[str] = set()
         self.known = known
@@ -467,6 +471,22 @@ class KeyAssumptions:
         for node in {**self._checked, **self._texts, **self._callees}:
             self._look_at(node, root, texts_of, names_of)
 
+    def look_at_what_waits(
+        self,
+        root: Node,
+        texts_of: Callable[[Node], ArgumentTexts],
+        names_of: CalleeNames,
+    ) -> None:
+        """
+        Look as `sweep` does at every node with a check that waits for a text: one that reveals a
+        name only where a call is handed a text (`check`, `check_callee`), from the first look that
+        found its key or callee reading such a name. The model asks this each time it stands for
+        the tree at *root*, so that a text one pass decodes there is seen before another pass
+        rewrites it into code.
+        """
+        for node in tuple(self._waiting):
+            self._look_at(node, root, texts_of, names_of)
+
     def _look_at(
         self,
         node: Node,
@@ -480,19 +500,22 @@ class KeyAssumptions:
         argument may give are those *texts_of* lists, and what a callee may be is what *names_of*
         lists, or, where it is `None`, what the reader that checked the callee reads as spelled.
         """
-        for handed_text, (owner, names) in self._checked.get(node, {}).items():
-            self._reveal_where_read(node, owner, names, root, handed_text, texts_of)
-        for (call, index), matters in self._texts.get(node, {}).items():
-            self._reveal_text_where_read(node, call, index, matters, root, texts_of)
-        for (call, only_with_text), (names, spelled) in self._callees.get(node, {}).items():
-            self._reveal_callee_where_read(
-                node,
-                call,
-                names,
-                root,
-                names_of or spelled,
-                texts_of if only_with_text else None,
-            )
+        if (checked := self._checked.get(node)) is not None:
+            for handed_text, (owner, names) in checked.items():
+                self._reveal_where_read(node, owner, names, root, handed_text, texts_of)
+        if (texts := self._texts.get(node)) is not None:
+            for (call, index), matters in texts.items():
+                self._reveal_text_where_read(node, call, index, matters, root, texts_of)
+        if (callees := self._callees.get(node)) is not None:
+            for (call, only_with_text), (names, spelled) in callees.items():
+                self._reveal_callee_where_read(
+                    node,
+                    call,
+                    names,
+                    root,
+                    names_of or spelled,
+                    texts_of if only_with_text else None,
+                )
 
     def _is_handed_text(self, call: Node, texts_of: Callable[[Node], ArgumentTexts]) -> bool:
         """
@@ -524,14 +547,20 @@ class KeyAssumptions:
         """
         Reveal the checked key *key* of *owner* where the key of *owner* now reads one of *names*,
         *owner* stands in the tree at *root*, and *handed_text*, where it is a call, may be handed a
-        text (`_is_handed_text`). A key no parser placed is not revealed: no later round finds it
+        text (`_is_handed_text`); from then on such a check waits for a text
+        (`look_at_what_waits`). A key no parser placed is not revealed: no later round finds it
         again, and the round is kept as it is.
         """
         text = key_text(owner)
         if text is None or text not in names or (place := key_place(key)) is None:
             return
-        if tree_root(owner) is root and (handed_text is None or self._is_handed_text(handed_text, texts_of)):
-            self._revealed[place] = self._revealed.get(place, frozenset()) | {text}
+        if tree_root(owner) is not root:
+            return
+        if handed_text is not None:
+            self._waiting[key] = None
+            if not self._is_handed_text(handed_text, texts_of):
+                return
+        self._revealed[place] = self._revealed.get(place, frozenset()) | {text}
 
     def _reveal_text_where_read(
         self,
@@ -568,15 +597,19 @@ class KeyAssumptions:
         """
         Reveal those of *names* what stands as the callee of *call* now may be (*names_of*) under
         the place of the checked callee *callee*, where *call* stands in the tree at *root* and,
-        unless *texts_of* is `None`, may be handed a text (`_is_handed_text`, `check_callee`). A
-        callee no parser placed is not revealed.
+        unless *texts_of* is `None`, may be handed a text (`_is_handed_text`, `check_callee`); from
+        then on such a check waits for a text (`look_at_what_waits`). A callee no parser placed is
+        not revealed.
         """
         if (place := key_place(callee)) is None or (now := getattr(call, 'callee', None)) is None:
             return
         if not (found := names_of(now) & names) or tree_root(call) is not root:
             return
-        if texts_of is None or self._is_handed_text(call, texts_of):
-            self._revealed[place] = self._revealed.get(place, frozenset()) | found
+        if texts_of is not None:
+            self._waiting[callee] = None
+            if not self._is_handed_text(call, texts_of):
+                return
+        self._revealed[place] = self._revealed.get(place, frozenset()) | found
 
     def covers(self, other: KeyAssumptions) -> bool:
         """

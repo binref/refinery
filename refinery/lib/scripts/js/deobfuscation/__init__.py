@@ -222,7 +222,8 @@ def deobfuscate(
     key (`refinery.lib.scripts.js.keys.KeyReveals`), its edits are undone and the call runs again,
     knowing every key revealed so far; see `_Call`. The step budget bounds each of these runs. A
     call whose last run still reveals a key raises
-    `refinery.lib.scripts.pipeline.DeobfuscationLimit`.
+    `refinery.lib.scripts.pipeline.DeobfuscationLimit`, and so does every later call over the tree
+    it leaves.
     """
     options = DeobfuscationOptions(
         execution=execution,
@@ -249,11 +250,15 @@ How many runs of a call end at the first key they reveal (`_Call`).
 
 class KeysStillRevealed(DeobfuscationLimit):
     """
-    Raised when the last run a call makes still reveals a key its answers assumed away.
+    Raised when the last run a call makes still reveals a key its answers assumed away, and by every
+    later call over the tree that run left, whose rewrites rest on what the run assumed.
     """
 
     def __init__(self):
-        super().__init__(F'names that may run code were still being decoded in run {_RUNS}')
+        super().__init__(
+            F'names that may run code were still being decoded in run {_RUNS},'
+            ' so the result may not behave as the input does'
+        )
 
 
 class _Call(NamedTuple):
@@ -265,10 +270,12 @@ class _Call(NamedTuple):
     first runs (`_RUNS_ENDING_EARLY`) end at the first key they reveal, which is most often the only
     one; those after them run to their end, so that each learns all it can. The last run the call
     makes (`_RUNS`) keeps no journal, and one that still reveals a key raises `KeysStillRevealed`
-    over the tree it leaves. The undo gives back every node the same object, and a key is known by
-    its place in the source, which every copy keeps (`refinery.lib.scripts.js.keys.KnownKeys`). What
-    the call knows is kept with the tree, so a later call over it starts from it; what a run that is
-    undone kept with the tree is dropped with it.
+    over the tree it leaves. What it revealed is kept with that tree, and every later call over it
+    raises alike, since none can tell which of its rewrites rest on what the run assumed. The undo
+    gives back every node the same object, and a key is known by its place in the source, which
+    every copy keeps (`refinery.lib.scripts.js.keys.KnownKeys`). What the call knows is kept with
+    the tree, so a later call over it starts from it; what a run that is undone kept with the tree
+    is dropped with it.
     """
     ast: JsScript
     options: DeobfuscationOptions
@@ -281,6 +288,8 @@ class _Call(NamedTuple):
         for the run kept, and return the steps the run kept took.
         """
         kept = kept_results(self.ast)
+        if KeysStillRevealed in kept:
+            raise KeysStillRevealed
         known: KnownKeys = kept.get(KnownKeys, NO_KNOWN_KEYS)
         for number in range(1, _RUNS + 1):
             fork = None if observer is None else observer.fork()
@@ -288,7 +297,8 @@ class _Call(NamedTuple):
             run = _Run.over(self.ast, self.options, self.max_steps, self.pipeline, known, ends)
             if number == _RUNS:
                 steps = run.deobfuscated(fork)
-                if run.keys.learned() is not None:
+                if (learned := run.keys.learned()) is not None:
+                    kept[KeysStillRevealed] = learned
                     raise KeysStillRevealed
             else:
                 before = _KeptBy.now(kept)
