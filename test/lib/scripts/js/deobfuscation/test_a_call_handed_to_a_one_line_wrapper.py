@@ -20,6 +20,7 @@ _SAYS = a_program("""
     n = n - n + 1;
     var say = function (x, y) { console.log('say', typeof x, x - n, y); return say; };
     var tell = function (x) { console.log('tell', n); return x; };
+    var gone = n > 9 ? tell : undefined;
 """) + '\n'
 
 
@@ -116,6 +117,22 @@ _PRINTS_THE_SAME = {
         'try { (function (f, a) { return f(a); }(null, ++n)); } catch (e) { console.log(n); }',
         prints('2'),
     ),
+    'the callee is what a call of a function that may be missing answers': (
+        'try { (function (f, a) { return f(a); }(gone?.(), ++n)); } catch (e) { console.log(e.name, n); }',
+        prints('TypeError 2'),
+    ),
+    'the object read by key is what a function that may be missing answers': (
+        "try { (function (o, k) { return o[k]; }(gone?.(), 'x')); } catch (e) { console.log(e.name, n); }",
+        prints('TypeError 1'),
+    ),
+    'a key is read off what a wrapper answers of an object that may be missing': (
+        "try { (function (o, k) { return o?.[k]; })(gone, 'x').y; } catch (e) { console.log(e.name, n); }",
+        prints('TypeError 1'),
+    ),
+    'a key is read off what a declared wrapper answers of a function that may be missing': (
+        'function w(f, a) { return f?.(a); }\ntry { w(gone, 5).y; } catch (e) { console.log(e.name, n); }',
+        prints('TypeError 1'),
+    ),
     'the wrapper constructs what it is passed': (
         "function K(a, b) { console.log('made', a, b, n); }\n(function (f, a) { return new f(a, n); }(K, ++n));",
         prints('made 2 2 2'),
@@ -128,6 +145,36 @@ _PRINTS_THE_SAME = {
     'the arguments are spread': (
         '(function (f, a) { return f(...a); }(say, [++n, n]));',
         prints('say number 0 2'),
+    ),
+    'the callee is a name the object of a with statement has': (
+        'var o = {own: function (x) { console.log(this === o, x); }};\n'
+        'with (o) { (function (f, a) { return f(a); }(own, ++n)); }',
+        prints('false 2'),
+    ),
+    'the callee is a name the object of a with statement has, beside a function of the wrapper': (
+        'var o = {own: function (g) { console.log(this === o, g(3)); }};\n'
+        'with (o) { (function (f, a) { return f(function (a) { return a; }, a); }(own, 5)); }',
+        prints('false 3'),
+    ),
+    'code the wrapper runs on a condition changes what the argument reads': (
+        "String.prototype.run = function () { n = 7; return 1; };\n"
+        "(function (f, c, o, k, a) { return f(c && o[k](), a); }(say, n, 'text', 'run', ++n));",
+        prints('say number -6 2'),
+    ),
+    'code the wrapper runs for one of two values changes what the argument reads': (
+        "String.prototype.run = function () { n = 7; return 1; };\n"
+        "(function (f, c, o, k, a) { return f(c ? o[k]() : 2, a); }(say, n, 'text', 'run', ++n));",
+        prints('say number -6 2'),
+    ),
+    'code the wrapper runs to count a property up changes what the argument reads': (
+        "Object.defineProperty(String.prototype, 'count', {get: function () { n = 7; return 1; }, set: function () {}});\n"
+        "(function (f, o, k, a) { return f(o[k]++, a); }(say, 'text', 'count', ++n));",
+        prints('say number -6 2'),
+    ),
+    'a function the wrapper calls on a condition changes the name it is passed': (
+        'var set = function (x) { n = 7; return x; };\n'
+        '(function (f, c, g, a) { return f(c && g(1), a); }(say, n, set, n));',
+        prints('say number -6 1'),
     ),
 }
 

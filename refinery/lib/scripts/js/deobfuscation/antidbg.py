@@ -41,6 +41,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Binding,
     SemanticModel,
     call_of,
+    enclosing_function,
     enclosing_operator,
     function_given_by,
 )
@@ -50,7 +51,10 @@ from refinery.lib.scripts.js.deobfuscation.chosennames import (
     spelled_outside,
     used_where_no_node_shows,
 )
-from refinery.lib.scripts.js.deobfuscation.helpers import remove_declarator
+from refinery.lib.scripts.js.deobfuscation.helpers import (
+    remove_declarator,
+    remove_statement,
+)
 from refinery.lib.scripts.js.deobfuscation.unitpass import UnitTransformer
 from refinery.lib.scripts.js.model import (
     FUNCTION_NODES,
@@ -187,9 +191,10 @@ def _payload_carries_anti_analysis_marker(payload) -> bool:
     of: the ReDoS signature string; an assignment through a `console` member, which the
     console-disable payload uses to overwrite every log method; or a string literal spelling a
     regular expression over function source text (`_SOURCE_SHAPES`), which the debug-protection
-    payload tests its callers with and a self-defending one its own code. A benign run-once wrapper's
-    payload carries none, so the structural remover demands one before it deletes a guard. Reading a
-    `console` member is not a marker: a benign payload logs, only an anti-analysis one overwrites.
+    payload tests its callers with and a self-defending one its own code. The payload of a benign
+    run-once wrapper carries none, so the structural remover demands one before it deletes a guard.
+    Reading a `console` member is not a marker: a benign payload logs, only an anti-analysis one
+    overwrites.
     """
     payload = strip_parens(payload)
     if payload is None:
@@ -212,8 +217,10 @@ def _payload_carries_anti_analysis_marker(payload) -> bool:
 
 def _removal_unit(call: JsCallExpression) -> JsCallExpression:
     """
-    Return the IIFE call that wraps `call` when `call` is the sole statement of an immediately-invoked
-    function body, otherwise return `call` itself.
+    Return the IIFE call that wraps `call` when `call` is the sole statement of an
+    immediately-invoked function body, and the call of that function does nothing else: it passes no
+    argument, and nothing uses its value, as the `!` in `!function () { ... }()` does. Otherwise
+    return `call` itself.
     """
     es = call.parent
     if not isinstance(es, JsExpressionStatement):
@@ -225,7 +232,12 @@ def _removal_unit(call: JsCallExpression) -> JsCallExpression:
     if not isinstance(fn, FUNCTION_NODES):
         return call
     outer = enclosing_operator(fn)
-    if isinstance(outer, JsCallExpression) and strip_parens(outer.callee) is fn:
+    if (
+        isinstance(outer, JsCallExpression)
+        and strip_parens(outer.callee) is fn
+        and not outer.arguments
+        and value_is_discarded(outer)
+    ):
         return outer
     return call
 
@@ -242,9 +254,20 @@ def _remove_expr(node) -> None:
     if isinstance(p, JsSequenceExpression):
         _remove_from_parent(cur)
     elif isinstance(p, JsExpressionStatement):
-        _remove_from_parent(p)
+        remove_statement(p)
     else:
         _remove_from_parent(cur)
+
+
+def _passes_no_effect(models: ModelCache, call: Node | None) -> bool:
+    """
+    Whether nothing *call*, where it is a call, passes has an effect, so that the arguments can go
+    with it: the factory is passed the global object and the payload, and a guard is passed nothing.
+    """
+    return not isinstance(call, JsCallExpression) or all(
+        _is_global_receiver(argument) or models.effects.is_side_effect_free(argument)
+        for argument in call.arguments
+    )
 
 
 def _guard_invocations_to_excise(
@@ -255,20 +278,23 @@ def _guard_invocations_to_excise(
     """
     The guard invocations to excise when the guard binding stored in `declarator` can be removed
     whole, or `None` when it cannot. Every use outside the declarator that says the name of the
-    guard must be a call whose result is discarded, so `_remove_expr` can excise it and leave the
-    program running the same; a binding with any other use outside cannot go, since removing its
-    declaration would leave that use naming an undeclared name. A reference inside the declarator is
-    the payload closing over its own guard — the self-defending payload reads its guard's source
-    through it — and vanishes with the declaration, so it neither blocks the removal nor needs
-    excising. A binding no invocation reaches is left alone. So is one that a store gives another
-    value, and one the model also reads through a member access standing in for its name: `w.guard()`
-    for a `w` that may be the global object calls whatever `w` holds, which excising would mute and
-    keeping would leave without its target.
+    guard must be a call whose result is discarded and which passes nothing that has an effect
+    (`_passes_no_effect`), so `_remove_expr` can excise it and leave the program running the same; a
+    binding with any other use outside cannot go, since removing its declaration would leave that
+    use naming an undeclared name. A reference inside the declarator is the payload closing over its
+    own guard — the self-defending payload reads its guard's source through it — and vanishes with
+    the declaration, so it neither blocks the removal nor needs excising. A binding no invocation
+    reaches is left alone. So is one that a store gives another value, and one the model also reads
+    through a member access standing in for its name: `w.guard()` for a variable `w` that may hold
+    the global object calls whatever `w` holds, which excising would mute and keeping would leave
+    without its target.
     """
     model = models.model
-    if binding is None or binding.dynamic_refs or used_where_no_node_shows(model, binding):
+    if binding is None or binding.dynamic_refs or used_where_no_node_shows(model, binding, True):
         return None
     if not is_written_only_by_itself(model, models.intrinsic_writes, binding, declarator, True):
+        return None
+    if not _passes_no_effect(models, strip_parens(declarator.init)):
         return None
     calls: list[JsCallExpression] = []
     for use in spelled_outside(model, binding, frozenset()):
@@ -277,7 +303,7 @@ def _guard_invocations_to_excise(
         if not isinstance(use, JsIdentifier):
             return None
         call = call_of(use)
-        if not isinstance(call, JsCallExpression) or not value_is_discarded(call):
+        if not isinstance(call, JsCallExpression) or not value_is_discarded(call) or not _passes_no_effect(models, call):
             return None
         calls.append(call)
     return calls if calls else None
@@ -359,18 +385,23 @@ class JsRemoveSelfDefending(UnitTransformer):
                 continue
             model = model_cache(self, root).model
             binding = model.declarator_store_binding(factory.id)
-            if binding is None or used_where_no_node_shows(model, binding):
+            if binding is None or used_where_no_node_shows(model, binding, True):
                 continue
             if all(use.is_descendant_of(factory) for use in spelled_outside(model, binding, frozenset())):
                 remove_declarator(factory)
 
     def _remove_redos(self, redos_literal: JsStringLiteral, root: JsScript) -> None:
+        """
+        Remove the guard whose payload spells *redos_literal*, with its invocations, and the factory
+        where nothing references it any longer. A variable around the text holds that guard only
+        where the call it takes its value from hands the payload over (`_hands_over`).
+        """
         guard_decl = redos_literal.parent
         while guard_decl is not None and not isinstance(guard_decl, JsVariableDeclarator):
             guard_decl = guard_decl.parent
         if guard_decl is None or not isinstance(guard_decl.id, JsIdentifier):
             return
-        if not isinstance(guard_decl.init, JsCallExpression):
+        if not isinstance(guard_decl.init, JsCallExpression) or not _hands_over(guard_decl.init, redos_literal):
             return
         callee = guard_decl.init.callee
         if isinstance(callee, JsIdentifier):
@@ -408,6 +439,8 @@ class JsRemoveSelfDefending(UnitTransformer):
             unit = _removal_unit(parent)
             if not value_is_discarded(unit):
                 return
+            if not _passes_no_effect(models, node) or not _passes_no_effect(models, parent):
+                return
             _remove_expr(unit)
         elif isinstance(parent, JsVariableDeclarator) and isinstance(parent.id, JsIdentifier):
             binding = model.declarator_store_binding(parent.id)
@@ -422,6 +455,19 @@ class JsRemoveSelfDefending(UnitTransformer):
         if factory is not None:
             self._remove_unused_factories([factory], root)
         self.mark_changed()
+
+
+def _hands_over(call: JsCallExpression, marker: JsStringLiteral) -> bool:
+    """
+    Whether *call* is passed *marker*, or the function whose own code spells it, which is the
+    payload of a guard. A function of the program that makes a guard inside itself holds the text as
+    well, and is no payload.
+    """
+    payload = enclosing_function(marker)
+    return any(
+        (handed := strip_parens(argument)) is marker or handed is payload
+        for argument in call.arguments
+    )
 
 
 def _hands_over_a_payload(call: JsCallExpression) -> bool:

@@ -2770,6 +2770,19 @@ class TestANamedEntrypointIsKeptInTheEmittedText(TestBase):
             """),
         )
 
+    def test_a_file_of_only_functions_keeps_them_where_a_semicolon_stands_behind_each(self):
+        self.assertEqual(
+            deobfuscate_source("function first() { return 'one'; }; function second() { return 'two'; };"),
+            inspect.cleandoc("""
+                function first() {
+                  return 'one';
+                }
+                function second() {
+                  return 'two';
+                }
+            """),
+        )
+
     def test_a_helper_an_entrypoint_reaches_is_kept(self):
         source = (
             'function help() { console.log("hi!"); return 7; }'

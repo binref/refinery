@@ -279,21 +279,26 @@ def _replaced_before(
     return False
 
 
-def _nothing_outside_spells(models: ModelCache, removed: Sequence[Node], inside: AbstractSet[int]) -> bool:
+def _nothing_outside_spells(
+    models: ModelCache,
+    removed: Sequence[Node],
+    inside: AbstractSet[int],
+    trusted: bool,
+) -> bool:
     """
     Whether deleting *removed*, the parts of a string array whose nodes are *inside*, takes no value
     from a use of a name they declare, one the tree shows
     (`refinery.lib.scripts.js.deobfuscation.chosennames.spelled_outside`) or not
-    (`refinery.lib.scripts.js.deobfuscation.chosennames.used_where_no_node_shows`). A function
-    another declaration of its name replaces before every use the tree shows (`_replaced_before`)
-    gives them none.
+    (`refinery.lib.scripts.js.deobfuscation.chosennames.used_where_no_node_shows`), where *trusted*
+    says that an obfuscator chose the names. A function another declaration of its name replaces
+    before every use the tree shows (`_replaced_before`) gives them none.
     """
     model = models.model
     for part in removed:
         if not isinstance(part, (JsFunctionDeclaration, JsVariableDeclarator)) or not isinstance(part.id, JsIdentifier):
             continue
         binding = model.binding_of(part.id)
-        if binding is None or used_where_no_node_shows(model, binding):
+        if binding is None or used_where_no_node_shows(model, binding, trusted):
             return False
         uses = spelled_outside(model, binding, inside)
         if not uses or isinstance(part, JsFunctionDeclaration) and _replaced_before(models, part, binding, uses):
@@ -517,7 +522,7 @@ class JsStringArrayResolver(UnitTransformer):
         if trusted:
             infrastructure.extend(unused_forwarders(models.model, decoders, inside))
             inside = _nodes_of(infrastructure)
-        if _nothing_outside_spells(models, infrastructure, inside):
+        if _nothing_outside_spells(models, infrastructure, inside, trusted):
             _remove_infrastructure(infrastructure)
             self.mark_changed()
         elif replaced > 0:

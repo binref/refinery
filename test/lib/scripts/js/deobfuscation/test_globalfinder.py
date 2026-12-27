@@ -10,6 +10,7 @@ from test.lib.scripts.js.differential import (
     Program,
     Reading,
     before_and_after,
+    each_program_still_prints,
     each_program_still_prints_what_it_pins,
     node_prints_what_each_program_pins,
     prints,
@@ -783,6 +784,17 @@ class TestGlobalFinderInlining(TestJsDeobfuscator):
         ):
             with self.subTest(finder):
                 self.assertEqual(self._find(F'{finder} g();'), self._run_transformers(F'{finder} g();'))
+
+    @requires_node
+    def test_a_function_that_gets_the_global_object_only_in_a_handler_that_never_runs_keeps_its_answer(self):
+        each_program_still_prints(self, {
+            F"var o = {{name: 'mine'}}; {function} var r = g(); console.log(r === globalThis, r && r.name);": output
+            for function, output in {
+                'function g() { var r; try { r = o; } catch (e) { r = window; } return r; }': 'false mine\n',
+                'function g() { var r; try { r = o; } catch (e) { r = globalThis; } return r; }': 'false mine\n',
+                'function g() { try { o; } catch (e) { return window; } }': 'false undefined\n',
+            }.items()
+        })
 
     def test_a_catch_parameter_default_reading_a_host_alias_is_not_substituted(self):
         source = inspect.cleandoc(

@@ -33,7 +33,6 @@ from refinery.lib.scripts.js.analysis.intrinsics import GLOBAL_OBJECT
 from refinery.lib.scripts.js.analysis.model import (
     FUNCTION_NODES,
     Binding,
-    BindingKind,
     SemanticModel,
     call_of,
 )
@@ -45,6 +44,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     is_nullish,
     is_truthy,
     names_this_realms_global_object,
+    never_leaves_for_a_handler,
 )
 from refinery.lib.scripts.js.model import (
     JsArrayExpression,
@@ -55,6 +55,7 @@ from refinery.lib.scripts.js.model import (
     JsBooleanLiteral,
     JsBreakStatement,
     JsCallExpression,
+    JsCatchClause,
     JsConditionalExpression,
     JsContinueStatement,
     JsDoWhileStatement,
@@ -318,14 +319,10 @@ def _is_finder(func: Node, cache: ModelCache) -> bool:
             return False
         if isinstance(node, JsCallExpression) and not _root_is_local(node.callee, func, model):
             return False
-    returns = [node for node in walk_run(func) if isinstance(node, JsReturnStatement)]
-    if not returns:
-        return False
     if not _FinderThrowFreedom(func, model, effects, cache.dominance).certifies():
         return False
     this_is_global = _receiver_is_global(func, model, called_bare=True, lexical=False)
-    values = _GlobalValues(func, cache, this_is_global, set())
-    return all(ret.argument is not None and values.answers_it(ret.argument) for ret in returns)
+    return _GlobalValues(func, cache, this_is_global, set()).every_return_answers_it()
 
 
 def _receiver_is_global(
@@ -357,7 +354,10 @@ class _GlobalValues:
     to have run where the local is read, as it trusts the host to pass a test whose value nothing
     decides. What an operator falls back on where its first operand gives no value is no such trust:
     the code that spells a fallback says that the run may need it, so the fallback has to answer the
-    object as well, unless the first operand is one that is never without it.
+    object as well, unless the first operand is one that is never without it. Neither is what a
+    handler does, which runs only where the code of the `try` failed. Here, `r` holds what `o` does:
+
+        try { r = o; } catch (e) { r = window; }
     """
 
     def __init__(self, func: Node, cache: ModelCache, this_is_global: bool, visiting: set[int]):
@@ -367,8 +367,15 @@ class _GlobalValues:
         self.model = model
         self.this_is_global = this_is_global
         self.visiting = visiting
+        self.handled = {
+            node for clause in walk_run(func)
+            if isinstance(clause, JsCatchClause)
+            for node in clause.walk()
+        }
         stores: list[tuple[Binding, Node | None]] = []
         for node in walk_run(func):
+            if node in self.handled:
+                continue
             if isinstance(node, JsVariableDeclarator) and node.init is not None and isinstance(node.id, JsIdentifier):
                 binding = model.declarator_store_binding(node.id)
                 value = node.init
@@ -387,6 +394,17 @@ class _GlobalValues:
                 if binding not in self.holders and self.answers_it(value):
                     self.holders.add(binding)
                     changed = True
+
+    def every_return_answers_it(self) -> bool:
+        """
+        Whether every `return` of the code answers the global object (`answers_it`), and one of them
+        stands outside its handlers.
+        """
+        returns = [node for node in walk_run(self.func) if isinstance(node, JsReturnStatement)]
+        return any(node not in self.handled for node in returns) and all(
+            node.argument is not None and self.answers_it(node.argument)
+            for node in returns
+        )
 
     def answers_it(self, expr: Node | None) -> bool:
         """
@@ -545,8 +563,7 @@ def _closure_returns_global(
     body = getattr(closure, 'body', None)
     if isinstance(closure, JsArrowFunctionExpression) and not isinstance(body, JsBlockStatement):
         return values.answers_it(body)
-    returns = [node for node in walk_run(closure) if isinstance(node, JsReturnStatement)]
-    return bool(returns) and all(ret.argument is not None and values.answers_it(ret.argument) for ret in returns)
+    return values.every_return_answers_it()
 
 
 def _sole_value(binding: Binding | None, func: Node, model: SemanticModel) -> Node | None:
@@ -626,11 +643,13 @@ class _FinderThrowFreedom:
     defaulted parameter, declarator, or catch clause, whose defaults and computed keys evaluate reads a
     lacking host reaches — is one such refusal.
 
-    A `try` reaches its handler on any throw its block raises, not only a `ReferenceError`, and the walk
-    proves only `ReferenceError`-freedom, never that the block cannot throw at all. So a present handler
-    may run, and its body is what must be `ReferenceError`-free, unless nothing in the block can
-    throw at all (`_never_leaves_for_a_handler`), as in `try { r = globalThis; }`; the block behind a
-    handler is left unwalked, since the handler catches whatever it raises.
+    A `try` reaches its handler on any throw its block raises, not only a `ReferenceError`, and the
+    walk proves only `ReferenceError`-freedom, never that the block cannot throw at all. So a
+    present handler may run, and its body is what must be `ReferenceError`-free, unless nothing in
+    the block can throw at all
+    (`refinery.lib.scripts.js.deobfuscation.helpers.never_leaves_for_a_handler`), as in
+    `try { r = globalThis; }`; the block behind a handler is left unwalked, since the handler
+    catches whatever it raises.
 
     One host read it cannot see through is one a called closure makes inside its own catching `try`:
     `EffectSummary.throws` is flow-insensitive and reports that read, so a finder calling such a closure
@@ -689,7 +708,7 @@ class _FinderThrowFreedom:
             if handler is not None:
                 if handler.param is not None and not isinstance(handler.param, JsIdentifier):
                     return False
-                block_ok = self._never_leaves_for_a_handler(stmt.block) or self._stmt(handler.body)
+                block_ok = never_leaves_for_a_handler(self.dominance, stmt.block) or self._stmt(handler.body)
             else:
                 block_ok = self._stmt(stmt.block)
             return block_ok and self._stmt(stmt.finalizer)
@@ -709,32 +728,6 @@ class _FinderThrowFreedom:
         if isinstance(stmt, (JsWhileStatement, JsDoWhileStatement)):
             return self._expr(stmt.test) and self._stmt(stmt.body)
         return False
-
-    def _never_leaves_for_a_handler(self, block: Node | None) -> bool:
-        """
-        Whether no statement of *block* throws on any run
-        (`refinery.lib.scripts.js.analysis.model.SemanticModel.statement_cannot_throw`), so that a
-        handler of the block never runs.
-        """
-        return isinstance(block, JsBlockStatement) and all(
-            stmt.argument is None or self.model.evaluation_cannot_throw(stmt.argument)
-            if isinstance(stmt, JsReturnStatement)
-            else self.model.statement_cannot_throw(stmt, self._stores_past_the_dead_zone)
-            for stmt in block.body
-        )
-
-    def _stores_past_the_dead_zone(self, store: JsAssignmentExpression) -> bool:
-        """
-        Whether *store* gives a `let` a value where its dead zone has ended.
-        """
-        if not isinstance(name := strip_parens(store.left), JsIdentifier):
-            return False
-        binding = self.model.resolve(name)
-        return (
-            binding is not None
-            and binding.kind is BindingKind.LET
-            and self.dominance.past_dead_zone(binding, name)
-        )
 
     def _expr(self, expr: Node | None) -> bool:
         if expr is None:

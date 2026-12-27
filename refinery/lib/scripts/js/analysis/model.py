@@ -144,6 +144,7 @@ from refinery.lib.scripts.js.model import (
     JsConditionalExpression,
     JsContinueStatement,
     JsDoWhileStatement,
+    JsEmptyStatement,
     JsErrorNode,
     JsExportAllDeclaration,
     JsExportDefaultDeclaration,
@@ -1867,6 +1868,23 @@ def loop_head_assigns(declarator: JsVariableDeclarator) -> bool:
     return isinstance(head, (JsForInStatement, JsForOfStatement)) and head.left is declaration
 
 
+def declares_without_storing(declared: Node) -> bool:
+    """
+    Whether *declared* declares a `var` with no initializer outside a loop head, which is the one
+    further declaration of a name that says nothing about what the name holds.
+
+    An initializer is a declaration and not a write, and the store a `for-in` or `for-of` head makes
+    is neither, so the model reports no reference for either of them. A binding carrying one is a
+    binding something puts a value into that a reader of its writes would never have seen.
+    """
+    declarator = declared.parent
+    return (
+        isinstance(declarator, JsVariableDeclarator)
+        and declarator.init is None
+        and not loop_head_assigns(declarator)
+    )
+
+
 def enclosing_function(node: Node) -> JsFunctionNode | None:
     """
     The nearest function node — declaration, expression, or arrow — that lexically encloses *node*, or
@@ -3164,10 +3182,11 @@ class _Fact(enum.Enum):
     """
     A fact of the program (`ProgramFacts`) that holds wherever one unit gives it, or, for
     `NOT_A_FUNCTION`, that every unit giving it denies: a statement at the top of the file that is
-    no function declaration. `WRITES_A_TRUSTED_ROOT`, `INSTALLS` and `INSTALLS_UNBOUNDED` are what
-    a unit gives what the program writes of the built-ins and installs (`_writes_a_trusted_root`,
-    `SemanticModel._install_at`): it writes a trusted built-in by its name, it calls an installer
-    under keys it names, or it installs under keys it does not bound.
+    neither a function declaration nor empty. `WRITES_A_TRUSTED_ROOT`, `INSTALLS` and
+    `INSTALLS_UNBOUNDED` are what a unit gives what the program writes of the built-ins and
+    installs (`_writes_a_trusted_root`, `SemanticModel._install_at`): it writes a trusted built-in
+    by its name, it calls an installer under keys it names, or it installs under keys it does not
+    bound.
     """
     WITH_STATEMENT = 'with_statement'
     IMPORT_DECLARATION = 'import_declaration'
@@ -4321,7 +4340,8 @@ def _sole_returned_function(function: Node) -> JsFunctionNode | None:
 def function_given_by(value: Node | None) -> JsFunctionNode | None:
     """
     The function *value* gives a name that holds it, read off its text: itself, or the one function
-    returned where it calls a function written in place with no arguments (`_sole_returned_function`).
+    returned where it calls a function written in place with no arguments
+    (`_sole_returned_function`).
     """
     value = strip_parens(value)
     if isinstance(value, FUNCTION_NODES):
@@ -4648,12 +4668,12 @@ class TextSite(NamedTuple):
     A site running code the trusting model reads from texts the program spells
     (`SemanticModel._trusted_code_at`): its *node*; whether the code runs where the site stands
     (*runs_here*), as a direct `eval` and a function built and called on the spot do, rather than
-    whenever a function built there or a timer runs it; and whether it is a direct `eval`
+    whenever a function built there or a timer runs it; and, where it is a direct `eval`, the call
     (*direct*), whose code runs in the scope of its function.
     """
     node: Node
     runs_here: bool
-    direct: bool
+    direct: JsCallExpression | None
 
 
 @dataclass(frozen=True)
@@ -4763,7 +4783,7 @@ def _texts_read_differently(
     return frozenset()
 
 
-def _call_through_a_comma(node: Node) -> JsCallExpression | JsNewExpression | None:
+def call_through_a_comma(node: Node) -> JsCallExpression | JsNewExpression | None:
     """
     The call or `new` *node* is the callee of (`call_of`), or the one whose callee is a comma
     expression handing *node* on after literals, as `(0, Function)('return 1')` calls `Function`.
@@ -5060,7 +5080,8 @@ class ProgramFacts:
     - *constructors_escape*: whether a constructor may escape;
     - *constructs_unseen*: whether the program constructs a function without naming it;
     - *code_loads*: the calls by which `require` may load code the text does not hold;
-    - *declares_only_functions*: whether the top level holds function declarations and nothing else;
+    - *declares_only_functions*: whether the top level holds function declarations and nothing else
+      that does anything, as the semicolon behind one of them;
     - *trusted_roots_written*: whether the code writes a trusted built-in by its name
       (`SemanticModel.writes_a_trusted_root`);
     - *installs*: what the code installs (`SemanticModel.installs_in_code`);
@@ -7774,8 +7795,9 @@ class SemanticModel:
     @read_path(ReadKind.PROGRAM, facts=(ProgramFact.DECLARES_ONLY_FUNCTIONS,))
     def declares_only_functions(self) -> bool:
         """
-        Whether the top level of the file holds function declarations and nothing else. A fact of
-        the program (`ProgramFacts`).
+        Whether the top level of the file holds function declarations and nothing else that does
+        anything, as the semicolon behind one of them does nothing. A fact of the program
+        (`ProgramFacts`).
         """
         return self._facts().declares_only_functions
 
@@ -8053,10 +8075,8 @@ class SemanticModel:
         if owner is None or binding.kind is BindingKind.IMPLICIT_GLOBAL or self._global_code_may_name(binding):
             naming.extend(named)
         if owner is not None and self._named_by_code_of_its_function(binding):
-            naming.extend(
-                site for site in (*named, *sites.unread)
-                if site.direct and site.node.is_descendant_of(owner.node)
-            )
+            inside = {id(call) for call in self._filed_direct_eval_sites(owner.node)}
+            naming.extend(site for site in (*named, *sites.unread) if id(site.direct) in inside)
         return tuple(dict.fromkeys(naming))
 
     def reflection_can_reach_from_its_scope(self, binding: Binding) -> bool:
@@ -8156,12 +8176,12 @@ class SemanticModel:
         runner of the file, which is a surface of its own, and through the global object, which
         the reading counts. A site the model never read is opaque.
         """
+        self.read_around(site)
         if (code := self._code_run_at(site)) is None:
             return False
         call, scope, function, sources = code
         if scope is None or not self.knows(call):
             return False
-        read_the_code_of(self.unit_of(call))
         cursor = scope
         while cursor is not None:
             if cursor.is_dynamic:
@@ -8199,7 +8219,7 @@ class SemanticModel:
             else:
                 return None
         elif isinstance(site, JsIdentifier) and site.name in REFLECTIVE_INTRINSICS:
-            call = _call_through_a_comma(site)
+            call = call_through_a_comma(site)
             builds = site.name == 'Function'
         elif isinstance(site, JsMemberExpression) and key_is(site, REFLECTIVE_INTRINSICS, NO_IS_STRICTER):
             call = call_of(site)
@@ -8641,6 +8661,7 @@ class SemanticModel:
         """
         return bool(self._filed_direct_eval_sites(function))
 
+    @read_path(ReadKind.PROGRAM, facts=(ProgramFact.DIRECT_EVAL_SITES,))
     def _filed_direct_eval_sites(self, function: Node) -> Sequence[Node]:
         """
         The direct `eval` call sites within *function* as the model files them for a scope that owns
@@ -9323,7 +9344,7 @@ class SemanticModel:
         keys: set[str] = set()
         assumed = KeyAssumptions()
         unit = piece.unit
-        if piece.top is not None and not isinstance(unit, JsFunctionDeclaration):
+        if piece.top is not None and not isinstance(unit, (JsFunctionDeclaration, JsEmptyStatement)):
             facts.add(_Fact.NOT_A_FUNCTION)
         if piece.runs_another_module and isinstance(unit, _MODULE_DECLARATIONS) and self._declaration_loads_code(unit):
             facts.add(_Fact.IMPORTS_CODE)
@@ -9407,11 +9428,11 @@ class SemanticModel:
         if not self.trust_eval:
             return None
         assumed = self.assumed_keys
-        direct = False
+        direct: JsCallExpression | None = None
         if isinstance(node, JsIdentifier):
             if not self._reads_reflective_intrinsic(node) or not self._surface_is_trusted(node):
                 return None
-            if (call := _call_through_a_comma(node) if node.name == 'Function' else call_of(node)) is None:
+            if (call := call_through_a_comma(node) if node.name == 'Function' else call_of(node)) is None:
                 return None
             if not call.arguments:
                 return None
@@ -9420,7 +9441,8 @@ class SemanticModel:
                 immediate = call_of(call) is not None
             elif isinstance(call, JsCallExpression):
                 reading = self._read_evaluation(call, assumed)
-                immediate = direct = True
+                immediate = True
+                direct = call
             else:
                 return None
         elif isinstance(node, JsMemberExpression):

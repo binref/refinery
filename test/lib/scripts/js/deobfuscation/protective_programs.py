@@ -1,7 +1,7 @@
 """
 The protective code an obfuscator adds to a program: the factory `F` of the guards that run once,
 the guards of its versions, and the debugger trap `D`. The code is the obfuscator's own, with
-shorter names; the programs around it are written by hand, because Node runs each of them.
+shorter names; the programs around it are written by hand, because Node runs those that end.
 """
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def a_guard(payload: str, name: str = 'g') -> str:
 
 def a_trap(body: str) -> str:
     """
-    The debugger trap whose counting function runs *body*, one of `TRAPS`, before it calls itself.
+    The debugger trap whose counting function runs *body* before it calls itself.
     """
     return (
         F'function D(r) {{ function P(c) {{ {body} P(++c); }}'
@@ -83,6 +83,18 @@ _GETS_THE_GLOBAL_OBJECT = (
     ' catch (e) { r = window; } return r; }; const h = g();'
 )
 
+_TAKES_THE_GLOBAL_OBJECT_IN_PLACE = (
+    'let h; try { const g = Function(\'return (function() \' + \'{}.constructor("return this")( )\' + \');\'); h = g(); }'
+    ' catch (e) { h = window; }'
+)
+
+_TAKES_THE_GLOBAL_OBJECT_OF_THE_FIRST_HOST = (
+    "const h = (typeof window !== 'undefined' ? window : (typeof process === 'object' &&"
+    " typeof require === 'function' && typeof global === 'object') ? global : this);"
+)
+
+_TAKES_THE_GLOBAL_OBJECT_OF_A_WORKER = "const h = typeof global === 'object' ? global : this;"
+
 #: The statements that start the trap.
 STARTS = {
     'a call': 'D();\n',
@@ -91,5 +103,14 @@ STARTS = {
     'an interval on the global object': 'globalThis.setInterval(D, 4000);\n',
     'an interval on the global object a function finds': (
         F'(function () {{ {_GETS_THE_GLOBAL_OBJECT} h.setInterval(D, 4000); }}());\n'
+    ),
+    'an interval on the global object found in place': (
+        F'(function () {{ {_TAKES_THE_GLOBAL_OBJECT_IN_PLACE} h.setInterval(D, 4000); }}());\n'
+    ),
+    'an interval on the global object of the first host': (
+        F'(function () {{ {_TAKES_THE_GLOBAL_OBJECT_OF_THE_FIRST_HOST} h.setInterval(D, 4000); }}());\n'
+    ),
+    'an interval on the global object of a worker': (
+        F'(function () {{ {_TAKES_THE_GLOBAL_OBJECT_OF_A_WORKER} h.setInterval(D, 4000); }}());\n'
     ),
 }

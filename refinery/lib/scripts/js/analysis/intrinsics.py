@@ -515,7 +515,7 @@ class IntrinsicWrites:
     *placed* are the names the text stores on the global object, of any kind, for a reader that
     trusts code the text does not show to leave a name alone that only the text could know: a store
     on the object where the text says it (`_spells_the_global_object`,
-    `_is_the_this_of_the_global_object`), on a name or a parameter that receives it from there, and
+    `is_the_this_of_the_global_object`), on a name or a parameter that receives it from there, and
     by a call that is passed the object and, beside it, the name as a string or as the key of an
     object (`_names_placed`).
 
@@ -1067,7 +1067,7 @@ def _written_part(
         if followable and (reach.trips_at(node) or _constructs_through_an_unread_key(model, node)):
             followable = False
         if isinstance(node, JsThisExpression):
-            if _is_the_this_of_the_global_object(model, node):
+            if is_the_this_of_the_global_object(model, node):
                 placed.update(_names_placed(model, aliases, node, assumed))
             continue
         if isinstance(node, JsIdentifier):
@@ -1438,7 +1438,7 @@ def _spells_the_global_object(model: SemanticModel, name: JsIdentifier) -> bool:
 
 
 @read_path(ReadKind.STANDING)
-def _is_the_this_of_the_global_object(model: SemanticModel, receiver: JsThisExpression) -> bool:
+def is_the_this_of_the_global_object(model: SemanticModel, receiver: JsThisExpression) -> bool:
     """
     Whether *receiver* is the `this` of a script, or of a function called where it is written, which
     runs on the global object. That of any other function is taken for an object of the program,

@@ -630,14 +630,16 @@ def find_decoders(
 
 def unused_forwarders(model: SemanticModel, decoders: Decoders, inside: AbstractSet[int]) -> list[Node]:
     """
-    The functions that only hand their parameters on to one of the *decoders* or to another of them
-    (`_forwarded_callee`), and that nothing names but the nodes *inside*, the parts of the string
-    array, and one another, and that is used nowhere else
-    (`refinery.lib.scripts.js.deobfuscation.chosennames.used_where_no_node_shows`). An obfuscator
-    writes some of them for no call at all.
+    The functions that only hand their parameters on to one of the *decoders* of an obfuscator's
+    string array or to another of them (`_forwarded_callee`), that nothing names but the nodes
+    *inside*, the parts of the string array, and one another, and that are used nowhere else
+    (`refinery.lib.scripts.js.deobfuscation.chosennames.used_where_no_node_shows`). The obfuscator
+    writes some of them for no call at all. The names of the *decoders* are looked up in *model*,
+    which may describe the tree after the calls of them were replaced.
     """
     forwarders: dict[JsFunctionDeclaration, Binding] = {}
-    pending = list(decoders.accessors)
+    holders = dict.fromkeys((*(accessor.node for accessor in decoders.accessors.values()), *decoders.alias_declarators))
+    pending = [binding for holder in holders if (binding := declared_by(model, holder)) is not None]
     while pending:
         for reference in model.references(pending.pop()):
             function = enclosing_function(reference)
@@ -654,7 +656,7 @@ def unused_forwarders(model: SemanticModel, decoders: Decoders, inside: Abstract
     named_by: dict[JsFunctionDeclaration, list[JsFunctionDeclaration]] = {}
     used: list[JsFunctionDeclaration] = []
     for function, binding in forwarders.items():
-        if used_where_no_node_shows(model, binding):
+        if used_where_no_node_shows(model, binding, True):
             used.append(function)
         for reference in spelled_outside(model, binding, inside):
             if (reader := holding.get(id(reference))) is None:

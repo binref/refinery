@@ -50,6 +50,12 @@ _WORDS = a_variable('hello', 'world', 'foo')
 
 _TURNED_ONCE = _WORDS + a_counted_rotation(1) + PLAIN_READING_A_VARIABLE
 
+#: A string array of each kind, and what `D(0x1)` reads out of it.
+_STRING_ARRAYS = {
+    'a variable': (_TURNED_ONCE, 'foo'),
+    'a function': (a_table('5', 'x', '7', 'y') + PLAIN + a_rotation('parseInt(D(0x0))', 7), 'y'),
+}
+
 _BASE64_WORDS = a_variable('D29YBgq', 'AgvSBg8', 'nW') + a_counted_rotation(1)
 
 _BASE64_WORDS_OF_THE_HOST = a_variable('d29ybGQ=', 'aGVsbG8=', 'Nw==') + a_counted_rotation(1)
@@ -692,6 +698,37 @@ class TestAStringArrayHeldByAVariable(TestBase):
                     self.assertEqual(
                         folded(F'{strings}{runs_a_text}console.log(D(0x1), f(1));\n', strict=strict),
                         folded(F"{runs_a_text}console.log('{word}', f(1));\n", strict=strict),
+                    )
+
+    def test_a_text_run_as_code_whose_parameters_have_its_names_keeps_nothing_of_the_string_array(self):
+        runs_a_text = "var f = new Function('A', 'D', 'return A + D');\n"
+        for held, (strings, word) in _STRING_ARRAYS.items():
+            for strict in BOTH_MODELS:
+                with self.subTest(held=held, strict=strict):
+                    self.assertEqual(
+                        folded(F'{strings}{runs_a_text}console.log(D(0x1), f(1, process.argv.length));\n', strict=strict),
+                        folded(F"{runs_a_text}console.log('{word}', f(1, process.argv.length));\n", strict=strict),
+                    )
+
+    def test_a_pattern_for_what_the_host_calls_keeps_nothing_of_the_string_array(self):
+        for held, (strings, word) in _STRING_ARRAYS.items():
+            for strict in BOTH_MODELS:
+                with self.subTest(held=held, strict=strict):
+                    self.assertEqual(
+                        folded(F'{strings}console.log(D(0x1));\n', strict=strict, entrypoints=('*',)),
+                        F"console.log('{word}');",
+                    )
+
+    @requires_node
+    def test_a_lookup_of_the_program_whose_name_a_pattern_matches_answers_the_host(self):
+        source = _COLORS + 'function pick(i, d) { i = i - 1; var c = colors[i]; return c; }\nconsole.log(pick(1));\n'
+        called = '\nconsole.log(pick(2));\n'
+        for pattern in ('*', 'pi*'):
+            for strict in BOTH_MODELS:
+                with self.subTest(pattern=pattern, strict=strict):
+                    self.assertEqual(
+                        host_behavior(folded(source, strict=strict, entrypoints=(pattern,)) + called),
+                        host_behavior(source + called),
                     )
 
     def test_the_string_array_stays_for_source_that_cannot_be_read_only_where_that_says_its_accessor(self):

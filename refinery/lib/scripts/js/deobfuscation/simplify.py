@@ -56,9 +56,10 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     is_truthy,
     is_valid_property_key,
     make_string_literal,
+    noting_the_code_of_the_functions_in,
     numeric_value,
     returns_an_expression,
-    spelled_for_the_callee_position,
+    spelled_for_the_position,
     string_value,
     try_inline_trivial_function,
     value_to_node,
@@ -787,13 +788,17 @@ class JsSimplifications(PinnedUnitTransformer):
             if not self.model.reading_the_code_of(fn, lambda: returns_an_expression(fn)):
                 return None
             held = self._facts()
+            in_a_with_body = self.model.stands_in_a_with_body
             replacement = self.model.reading_the_code_below(
                 fn,
-                lambda: try_inline_trivial_function(fn, node, transformer=self, held=held),
+                lambda: try_inline_trivial_function(
+                    fn, node, transformer=self, held=held, in_a_with_body=in_a_with_body
+                ),
             )
             if replacement is None:
                 return None
-            return spelled_for_the_callee_position(node, replacement, self.model.stands_in_a_with_body)
+            noting_the_code_of_the_functions_in(self.model, node.arguments)
+            return spelled_for_the_position(node, replacement, in_a_with_body)
         return (
             self._try_fold_static_method(node)
             or self._try_fold_free_function(node)

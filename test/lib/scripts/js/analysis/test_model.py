@@ -2589,6 +2589,9 @@ class TestWhatCodeOutsideTheFileReaches(TestBase):
             'a library': (
                 'function f() {} function g() {}', script, (), (False, True, False)
             ),
+            'a library with a semicolon behind a function': (
+                'function f() {}; function g() {}', script, (), (False, True, False)
+            ),
             'a library declaring the name': (
                 'function f() {} function g() {}', script, ('f',), (True, True, True)
             ),

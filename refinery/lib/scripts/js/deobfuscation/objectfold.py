@@ -46,11 +46,12 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     get_body,
     is_literal,
     make_undefined_expression,
+    noting_the_code_of_the_functions_in,
     property_key,
     property_provably_absent,
     references_receiver_this,
     remove_declarator,
-    spelled_for_the_callee_position,
+    spelled_for_the_position,
     try_inline_trivial_function,
     value_landing,
     walk_scope,
@@ -80,32 +81,6 @@ from refinery.lib.scripts.js.model import (
 )
 
 _T = TypeVar('_T')
-
-
-def _functions_in(node: Node) -> list[Node]:
-    """
-    The functions written in *node*, *node* itself where it is one, without the functions written
-    inside them: the units whose code a read of all of *node* reads beyond the code around it.
-    """
-    found: list[Node] = []
-    pending = [node]
-    while pending:
-        current = pending.pop()
-        if isinstance(current, FUNCTION_NODES):
-            found.append(current)
-        else:
-            pending.extend(current.children())
-    return found
-
-
-def _noting_the_code_of_the_functions_in(model: SemanticModel, nodes: Iterable[Node]) -> None:
-    """
-    Note, in the question in progress, that it reads the code of every function written in *nodes*,
-    as the question of *model* about the code below a function notes it.
-    """
-    for node in nodes:
-        for function in _functions_in(node):
-            model.noting_the_code_below(function)
 
 
 def _names_in(node: Node) -> list[JsIdentifier]:
@@ -546,7 +521,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
             for node in new.walk()
             if isinstance(node, JsIdentifier)
         }
-        _noting_the_code_of_the_functions_in(model, (old,))
+        noting_the_code_of_the_functions_in(model, (old,))
         removed = _names_in(old)
         if not _replace_in_parent(old, new):
             return
@@ -697,7 +672,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         function read them, and give what it gives.
         """
         def reading() -> _T:
-            _noting_the_code_of_the_functions_in(model, values)
+            noting_the_code_of_the_functions_in(model, values)
             return read()
         return model.reading_the_references_of(binding, lambda: model.reading_the_values_of(binding, reading))
 
@@ -907,7 +882,7 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         A function value is copied into a call only where no direct `eval` in it reads names the
         copy would read from the scope of the call (`_runs_code_in_its_scope`), and it is written
         where the call's callee stood the way every substitution writes a value there
-        (`refinery.lib.scripts.js.deobfuscation.helpers.spelled_for_the_callee_position`), so a bare
+        (`refinery.lib.scripts.js.deobfuscation.helpers.spelled_for_the_position`), so a bare
         `eval` copied there stays an indirect one.
 
         Copies are decided first and read only scopes, from the held model. The calls a function
@@ -1032,11 +1007,13 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
         """
         call = _plain_call_of(member)
         assert call is not None
-        replacement = try_inline_trivial_function(value, call, transformer=self, held=None)
+        model = answers.model
+        replacement = try_inline_trivial_function(
+            value, call, transformer=self, held=None, in_a_with_body=model.stands_in_a_with_body
+        )
         if replacement is not None:
-            model = answers.model
             inert = _an_inlined_call_is_inert(self.held_models(), value, call)
-            replacement = spelled_for_the_callee_position(call, replacement, model.stands_in_a_with_body)
+            replacement = spelled_for_the_position(call, replacement, model.stands_in_a_with_body)
             if inert and (text := expression_key(replacement)) is not None:
                 inert = not model.literal_shows_a_name(call, text, static_string(replacement) is not None)
             if inert:
@@ -1078,6 +1055,6 @@ class JsObjectFold(PinnedUnitTransformer, ScopeUnitTransformer):
             inert = not model.literal_shows_a_name(member, text, static_string(value) is not None)
         else:
             inert = _copy_is_inert(self.held_models(), value, landing, handed=False)
-        copy = spelled_for_the_callee_position(member, _clone_node(value), model.stands_in_a_with_body)
+        copy = spelled_for_the_position(member, _clone_node(value), model.stands_in_a_with_body)
         self._replace(model, member, copy)
         return inert

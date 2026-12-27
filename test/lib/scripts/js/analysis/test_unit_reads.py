@@ -674,10 +674,11 @@ def _looked_at_under_every_check(
     source: str,
     *transformers: type[Transformer],
     preserve_script_return: bool = False,
+    trust_eval: bool = True,
 ) -> JsScript:
     ast = _parse(source)
     pipeline = DeobfuscationPipeline([TransformerGroup('looks', *transformers)])
-    options = DeobfuscationOptions(trust_eval=True, preserve_script_return=preserve_script_return)
+    options = DeobfuscationOptions(trust_eval=trust_eval, preserve_script_return=preserve_script_return)
     with checks():
         _Run.over(ast, options, pipeline=pipeline).deobfuscated(None)
     return ast
@@ -1649,6 +1650,25 @@ class _AskingTheValuesOfTheNameKReturns(UnitTransformer):
         return self.generic_visit(node)
 
 
+_A_TEXT_RUN_IN_A_FUNCTION_NESTED_IN_F_STORING_INTO_A_NAME_OF_F = (
+    "function f() { var x = 1; (function () { eval('x = 2'); })(); return x; } console.log(f());"
+)
+
+
+class _AskingWhetherCodeItDoesNotHoldStoresIntoTheNameFReturns(UnitTransformer):
+    asks = True
+
+    def visit_JsFunctionDeclaration(self, node: JsFunctionDeclaration):
+        if _is_named(node, 'f'):
+            model = _models(self, node).model
+            returned = _returned(node)
+            assert isinstance(returned, JsIdentifier)
+            binding = model.resolve(returned)
+            assert binding is not None
+            model.binding_maybe_reassigned_dynamically(binding)
+        return self.generic_visit(node)
+
+
 _A_FUNCTION_DECLARED_IN_A_BLOCK_AT_THE_TOP = '{ function k() { return 0; } } if (1) { function m() { return 1; } } console.log(1);'
 
 
@@ -1943,6 +1963,19 @@ class TestALookAsksTheModelAndTheEffectModelUnderTheNotesOfWhatTheirQuestionsRea
 
     def test_a_look_asking_whether_a_direct_eval_may_have_declared_a_name_it_reads_is_not_refused(self):
         _looked_at_under_every_check(_A_FREE_NAME_READ_IN_F_NESTED_IN_O, _AskingWhetherADirectEvalMayHaveDeclaredTheNameFReads)
+
+    def test_a_look_asking_whether_a_text_a_function_nested_in_its_own_runs_stores_into_a_name_is_not_refused(self):
+        _looked_at_under_every_check(
+            _A_TEXT_RUN_IN_A_FUNCTION_NESTED_IN_F_STORING_INTO_A_NAME_OF_F,
+            _AskingWhetherCodeItDoesNotHoldStoresIntoTheNameFReturns,
+        )
+
+    def test_object_folding_looking_at_an_object_beside_a_function_that_runs_a_text_is_not_refused(self):
+        _looked_at_under_every_check(
+            "function g(a) { return (function () {}).constructor('x')(a); } var o = {a: g}; console.log(typeof o.a);",
+            JsObjectFold,
+            trust_eval=False,
+        )
 
     def test_a_look_asking_whether_a_function_another_unit_hands_on_is_left_the_conversion_it_was_written_with_is_not_refused(self):
         _looked_at_under_every_check(_W_HANDED_ON_AT_THE_TOP_BESIDE_F, _AskingFromFWhetherWIsLeftTheConversionItWasWrittenWith)

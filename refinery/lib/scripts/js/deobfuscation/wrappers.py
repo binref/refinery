@@ -29,6 +29,7 @@ from refinery.lib.scripts.js.deobfuscation.helpers import (
     is_literal,
     is_simple_expression,
     names_used_under_a_nested_scope,
+    spelled_for_the_position,
     substitute_params,
 )
 from refinery.lib.scripts.js.model import (
@@ -199,15 +200,17 @@ class JsCallWrapperInliner(ReplacingUnitTransformer):
     def _copy_forwarded_by(self, info: _WrapperInfo, call: JsCallExpression, cache: ModelCache) -> Node:
         """
         A copy of the expression the wrapper *info* describes returns, with the arguments of *call*
-        in place of its parameters.
+        in place of its parameters, as it is written where *call* stands
+        (`refinery.lib.scripts.js.deobfuscation.helpers.spelled_for_the_position`).
         """
-        return substitute_params(
+        copy = substitute_params(
             info.return_expression,
             info.node.params,
             call.arguments,
             transformer=self,
             held=cache,
         )
+        return spelled_for_the_position(call, copy, cache.model.stands_in_a_with_body)
 
     @staticmethod
     def _forwarded_callee_reaches(

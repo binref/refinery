@@ -53,6 +53,7 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.completion import definitely_answers_the_completion
+from refinery.lib.scripts.js.analysis.dominance import DominanceModel
 from refinery.lib.scripts.js.analysis.effects import side_effect_free
 from refinery.lib.scripts.js.analysis.environment import SAME_REALM_GLOBAL_OBJECT_ALIASES
 from refinery.lib.scripts.js.analysis.evaluation import optional_link_below, walk_scope
@@ -64,6 +65,7 @@ from refinery.lib.scripts.js.analysis.model import (
     Role,
     Scope,
     SemanticModel,
+    declares_without_storing,
     enclosing_operator,
     is_binding_site,
     is_invocation_target,
@@ -655,6 +657,39 @@ def names_this_realms_global_object(model: SemanticModel, node: Node | None) -> 
     if not isinstance(base, JsIdentifier) or base.name not in SAME_REALM_GLOBAL_OBJECT_ALIASES:
         return False
     return model.bare_name_reaches_the_host(base.name, base)
+
+
+def never_throws(dominance: DominanceModel, statement: Node) -> bool:
+    """
+    Whether *statement* throws on no run: a `return` whose value is computed without a throw, or a
+    statement `refinery.lib.scripts.js.analysis.model.SemanticModel.statement_cannot_throw` clears,
+    a store into a `let` whose dead zone has ended among them.
+    """
+    model = dominance.model
+
+    def stores_past_the_dead_zone(store: JsAssignmentExpression) -> bool:
+        if not isinstance(name := strip_parens(store.left), JsIdentifier):
+            return False
+        binding = model.resolve(name)
+        return (
+            binding is not None
+            and binding.kind is BindingKind.LET
+            and dominance.past_dead_zone(binding, name)
+        )
+
+    if isinstance(statement, JsReturnStatement):
+        return statement.argument is None or model.evaluation_cannot_throw(statement.argument)
+    return model.statement_cannot_throw(statement, stores_past_the_dead_zone)
+
+
+def never_leaves_for_a_handler(dominance: DominanceModel, block: Node | None) -> bool:
+    """
+    Whether no statement of *block*, the block of a `try`, throws on any run (`never_throws`), so
+    that the handler never runs, as in `try { r = globalThis; }`.
+    """
+    return isinstance(block, JsBlockStatement) and all(
+        never_throws(dominance, statement) for statement in block.body
+    )
 
 
 def make_string_literal(value: str) -> JsStringLiteral:
@@ -1605,13 +1640,22 @@ def get_body(node: Node) -> list[Statement] | None:
     return None
 
 
+def remove_statement(statement: Node) -> None:
+    """
+    Remove *statement* from the statement list that holds it, or write an empty statement in its
+    place where it stands as the one statement of another, such as the body of a label or of an
+    `if`.
+    """
+    if not _remove_from_parent(statement):
+        _replace_in_parent(statement, JsEmptyStatement())
+
+
 def remove_declarator(declarator: JsVariableDeclarator) -> None:
     """
     Remove a `refinery.lib.scripts.js.model.JsVariableDeclarator` from its parent
     `refinery.lib.scripts.js.model.JsVariableDeclaration`. A declaration left with no declarator is
-    removed as well: from the statement list that holds it, as the initializer of a `for` loop, and
-    by an empty statement where it stands as the one statement of another, such as the body of a
-    label or of an `if`. The one declarator of a `for-in` or `for-of` head stays where it is, since
+    removed as well: as the initializer of a `for` loop, and as a statement anywhere else
+    (`remove_statement`). The one declarator of a `for-in` or `for-of` head stays where it is, since
     that head cannot do without it.
     """
     var_decl = declarator.parent
@@ -1624,13 +1668,11 @@ def remove_declarator(declarator: JsVariableDeclarator) -> None:
     _remove_from_parent(declarator)
     if not isinstance(var_decl, JsVariableDeclaration) or var_decl.declarations:
         return
-    if _remove_from_parent(var_decl):
-        return
     holder = var_decl.parent
     if isinstance(holder, JsForStatement) and holder.init is var_decl:
         set_child(holder, 'init', None)
-    elif holder is not None:
-        _replace_in_parent(var_decl, JsEmptyStatement())
+    else:
+        remove_statement(var_decl)
 
 
 def sanitize_inlined_body(stmts: list[Statement]) -> list[Statement] | None:
@@ -1816,7 +1858,8 @@ def _collect_unconditional_evaluation(expr: Node) -> list[str | None]:
     before the marker of the call, which runs once they are evaluated, and so do the parts of the
     literals that hold values: the elements of an array, the keys and values of an object, each
     followed by the conversion a computed key takes, and the values of a template, each followed by
-    its conversion to a string; spreading a value runs code of its own.
+    its conversion to a string; spreading a value runs code of its own. A part evaluated only under
+    a condition stands for a marker where it holds such an operation, and for nothing otherwise.
     """
     events: list[str | None] = []
     stack: list[Node | None] = [expr]
@@ -1846,10 +1889,17 @@ def _collect_unconditional_evaluation(expr: Node) -> list[str | None]:
         elif isinstance(node, JsUnaryExpression):
             children = [node.operand] if node.operand is not None else []
             children.append(None)
+        elif isinstance(node, JsUpdateExpression):
+            children = [node.argument] if node.argument is not None else []
+            children.append(None)
         elif isinstance(node, JsLogicalExpression):
             children = [node.left] if node.left is not None else []
+            if _may_run_code(node.right):
+                children.append(None)
         elif isinstance(node, JsConditionalExpression):
             children = [node.test] if node.test is not None else []
+            if _may_run_code(node.consequent, node.alternate):
+                children.append(None)
         elif isinstance(node, JsSequenceExpression):
             children = list(node.expressions)
         elif isinstance(node, JsMemberExpression):
@@ -1867,6 +1917,35 @@ def _collect_unconditional_evaluation(expr: Node) -> list[str | None]:
         for child in reversed(children):
             stack.append(child)
     return events
+
+
+_OPERATIONS = (
+    JsAssignmentExpression,
+    JsBinaryExpression,
+    JsCallExpression,
+    JsClassExpression,
+    JsMemberExpression,
+    JsNewExpression,
+    JsSpreadElement,
+    JsTaggedTemplateExpression,
+    JsTemplateLiteral,
+    JsUnaryExpression,
+    JsUpdateExpression,
+)
+"""
+The expressions whose own evaluation may run code or raise, once their parts are evaluated.
+"""
+
+
+def _may_run_code(*parts: Node | None) -> bool:
+    """
+    Whether evaluating one of *parts* takes an operation (`_OPERATIONS`), at any depth of it.
+    """
+    return any(
+        isinstance(node, _OPERATIONS) and not is_literal(node)
+        for part in parts if part is not None
+        for node in walk_scope(part)
+    )
 
 
 def _param_written(expr: Node, param_names: set[str]) -> bool:
@@ -2211,6 +2290,7 @@ def substitute_params(
     arguments: Sequence[Node],
     transformer: Transformer,
     held: ModelCache | None,
+    in_a_with_body: Callable[[Node], bool] = stands_in_a_with_body,
 ) -> Node:
     """
     Deep-clone *expression* and replace every reference to one of the function parameters *params* with
@@ -2223,8 +2303,9 @@ def substitute_params(
     resolve each occurrence against the binding it reads, taken from the models a pass holds
     (*held*), or, where the caller holds none, from the shared analysis cache of *transformer* over
     the script holding *expression*, which the climb to it reads. A pass whose looks note what they
-    read hands the models it holds. Each name is substituted with no regard for a `with` body around
-    it: the clone stands in no tree.
+    read hands the models it holds. The clone stands in no tree, so a caller that writes it into the
+    body of a `with` statement says so by *in_a_with_body*, which is asked of each name replaced
+    (`substitute_use_position`).
     """
     cloned = _clone_node(expression)
     mapping = {
@@ -2239,7 +2320,7 @@ def substitute_params(
     if not _introduces_nested_scope(expression):
         for node in list(cloned.walk()):
             if isinstance(node, JsIdentifier) and node.name in mapping and is_use_position(node):
-                substitute_use_position(node, _clone_node(mapping[node.name]), in_a_with_body=stands_in_a_with_body)
+                substitute_use_position(node, _clone_node(mapping[node.name]), in_a_with_body=in_a_with_body)
         return cloned
     if held is None:
         root = expression
@@ -2260,7 +2341,7 @@ def substitute_params(
         if binding is None or model.resolve(original) is not binding:
             continue
         if isinstance(clone, JsIdentifier) and clone.name == original.name:
-            substitute_use_position(clone, _clone_node(mapping[original.name]), in_a_with_body=stands_in_a_with_body)
+            substitute_use_position(clone, _clone_node(mapping[original.name]), in_a_with_body=in_a_with_body)
     return cloned
 
 
@@ -2274,20 +2355,36 @@ def _introduces_nested_scope(node: Node) -> bool:
     return any(isinstance(child, _CODE_HOLDERS) for child in node.walk())
 
 
-def spelled_for_the_callee_position(
+def _begins_a_chain(node: Node) -> bool:
+    """
+    Whether a member access, a call or a template goes on from *node* with no parentheses between
+    the two: *node* is the object the access reads, the callee of the call, or the tag.
+    """
+    link = node.parent
+    if isinstance(link, JsMemberExpression):
+        return link.object is node
+    if isinstance(link, JsCallExpression):
+        return link.callee is node
+    return isinstance(link, JsTaggedTemplateExpression) and link.tag is node
+
+
+def spelled_for_the_position(
     position: Node,
     replacement: Node,
     in_a_with_body: Callable[[Node], bool],
 ) -> Node:
     """
     The expression to write where *position* stands so that *replacement* reaches its value there
-    without changing the call it lands in. Where *position* is a call's callee (or a tagged
-    template's tag) and *replacement*'s own spelling as a callee would mean something a neutral
-    spelling does not — a member access binds `this` to its object, a bare `eval` runs its text in
-    the caller's own scope, a bare name in a `with` body binds `this` to the statement's object —
-    the value is reached behind `(0, ...)`, which invokes it with no receiver and no direct-eval
-    effect, exactly as the name that stood there did. Anywhere else, and for any other value,
-    *replacement* is written as it is.
+    without changing the call or the access it lands in. Where *position* is a call's callee (or a
+    tagged template's tag) and *replacement*'s own spelling as a callee would mean something a
+    neutral spelling does not — a member access binds `this` to its object, a bare `eval` runs its
+    text in the caller's own scope, a bare name in a `with` body binds `this` to the statement's
+    object — the value is reached behind `(0, ...)`, which invokes it with no receiver and no
+    direct-eval effect, exactly as the name that stood there did. Where a chain goes on from
+    *position* (`_begins_a_chain`), an optional chain is written in parentheses: where `f` is
+    missing, `f?.()(x)` ends without reading `x`, and `(f?.())(x)` reads `x` and throws, as a call
+    of the value of `f?.()` does. Anywhere else, and for any other value, *replacement* is written
+    as it is.
 
     Every pass that drops a value into a slot another node occupied shares this, so a member or a
     bare `eval` cannot become a receiver-bound or direct call at one substitution site while being
@@ -2300,6 +2397,9 @@ def spelled_for_the_callee_position(
             JsNumericLiteral(value=0, raw='0'),
             replacement,
         ])
+    if _begins_a_chain(position) and optional_link_below(replacement):
+        assert isinstance(replacement, Expression)
+        return JsParenthesizedExpression(expression=replacement)
     return replacement
 
 
@@ -2343,7 +2443,7 @@ def substitute_use_position(
     Writing that one out is a different program, so it is left as it stands.
 
     A replacement standing where a callee stands is written behind `(0, ...)` where its own spelling
-    as a callee would change the call, which `spelled_for_the_callee_position` decides and every
+    as a callee would change the call, which `spelled_for_the_position` decides and every
     substituting pass shares: the name that stood there invoked its value with no receiver and no
     direct-eval effect, whatever the value was, and the sequence spells exactly that call. That is
     the reading for a value put where a read stood. A caller that instead re-spells the reference
@@ -2370,7 +2470,7 @@ def substitute_use_position(
         set_value(parent, 'shorthand', False)
         return True
     if not as_spelled:
-        replacement = spelled_for_the_callee_position(node, replacement, in_a_with_body)
+        replacement = spelled_for_the_position(node, replacement, in_a_with_body)
     return _replace_in_parent(node, replacement)
 
 
@@ -2650,12 +2750,39 @@ def _effect_oracles(
     return _InlineOracles(call_pure, read_effect, call_established, arg_may_throw, arg_is_stable)
 
 
+def _functions_in(node: Node) -> list[Node]:
+    """
+    The functions written in *node*, *node* itself where it is one, without the functions written
+    inside them: the units whose code a read of all of *node* reads beyond the code around it.
+    """
+    found: list[Node] = []
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, FUNCTION_NODES):
+            found.append(current)
+        else:
+            pending.extend(current.children())
+    return found
+
+
+def noting_the_code_of_the_functions_in(model: SemanticModel, nodes: Iterable[Node]) -> None:
+    """
+    Note, in the question or the look in progress, that it reads the code of every function written
+    in *nodes*, as the question of *model* about the code below a function notes it.
+    """
+    for node in nodes:
+        for function in _functions_in(node):
+            model.noting_the_code_below(function)
+
+
 def try_inline_trivial_function(
     func: JsFunctionExpression,
     call: JsCallExpression,
     *,
     transformer: Transformer,
     held: ModelCache | None,
+    in_a_with_body: Callable[[Node], bool],
 ) -> Node | None:
     """
     If *func* is a trivial wrapper (a return, with nothing but expression statements ahead of it,
@@ -2664,7 +2791,8 @@ def try_inline_trivial_function(
     those clones where there is more than one, or `None` when the function is not such a wrapper or
     when substituting the arguments would change what they do. The body is inlined only where *call*
     runs in the mode the body runs in: a store to a frozen object throws in strict code and does
-    nothing elsewhere.
+    nothing elsewhere. Whether *call* stands in the body of a `with` statement, where a bare name
+    the body calls would be passed the object of the statement, is *in_a_with_body*'s answer.
 
     Admission is `is_safe_iife_inline`, which is where the rule against dropping, duplicating,
     conditionalizing, or reordering an argument's evaluation lives; the effect oracles sharpening it
@@ -2693,7 +2821,14 @@ def try_inline_trivial_function(
         return None
     inlined: list[Expression] = []
     for part in parts:
-        substituted = substitute_params(part, func.params, call_args, transformer=transformer, held=held)
+        substituted = substitute_params(
+            part,
+            func.params,
+            call_args,
+            transformer=transformer,
+            held=held,
+            in_a_with_body=lambda _: in_a_with_body(call),
+        )
         if not isinstance(substituted, Expression):
             return None
         inlined.append(substituted)
@@ -2863,24 +2998,6 @@ def _stands_as_a_statement_of_a_function_or_the_script(node: JsFunctionDeclarati
     return is_prologue_host(parent) and not isinstance(parent, JsStaticBlock)
 
 
-def _a_bare_var_declarator_outside_a_loop_head(declared: Node) -> bool:
-    """
-    Whether *declared* declares a `var` with no initializer outside a loop head, which is the one
-    further declaration of a wrapper's name that says nothing about what the name holds.
-
-    An initializer is a declaration and not a write, and the store a `for-in` or `for-of` head makes
-    is neither, so the model reports no reference for either of them. A binding carrying one is a
-    binding something puts a value into that the expansion would never have seen.
-    """
-    declarator = declared.parent
-    if not isinstance(declarator, JsVariableDeclarator) or declarator.init is not None:
-        return False
-    declaration = declarator.parent
-    if declaration is None:
-        return False
-    return not isinstance(declaration.parent, (JsForInStatement, JsForOfStatement))
-
-
 def _the_calls_that_reach(
     model: SemanticModel,
     binding: Binding,
@@ -2894,7 +3011,8 @@ def _the_calls_that_reach(
     this wrapper when the call runs and nothing observes that the call then disabled it. That is
     three questions about the binding:
 
-    - it is declared once, here, but for a bare `var` of the same name, which stores nothing;
+    - it is declared once, here, but for a bare `var` of the same name, which stores nothing
+      (`refinery.lib.scripts.js.analysis.model.declares_without_storing`);
     - every write to it is the self-disabling assignment inside this declaration, so nothing else
       ever puts a value into the name;
     - every reference to it is the callee of a call, so that no read of the name can tell the
@@ -2927,7 +3045,7 @@ def _the_calls_that_reach(
     the reading where it is not, so the wrapper is refused.
     """
     for name in binding.declarations:
-        if name is not declaration.id and not _a_bare_var_declarator_outside_a_loop_head(name):
+        if name is not declaration.id and not declares_without_storing(name):
             return None
     for write in (*binding.writes, *binding.indefinite_writes):
         if not isinstance(write, JsIdentifier) or not write.is_descendant_of(declaration):
