@@ -43,6 +43,8 @@ class qr(Unit):
         for code in codes(img):
             if code.unknown is not None:
                 self.log_warn(F'the payload is incomplete: it continues with text of unknown kind {code.unknown}')
+            if code.missing:
+                self.log_warn(F'the payload is incomplete: {code.missing} of its characters could not be read')
             if not code.payload:
                 continue
             if (series := code.series) is None:

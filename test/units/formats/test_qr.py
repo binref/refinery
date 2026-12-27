@@ -45,3 +45,15 @@ class TestQRDecoder(TestUnitBase):
         with self.load_logged() as (unit, messages):
             self.assertEqual([bytes(payload) for payload in unit.process(data)], [b'known'])
         self.assertTrue(any('incomplete' in message for message in messages), messages)
+
+    def test_characters_that_cannot_be_read_are_left_out_with_a_warning_that_counts_them(self):
+        data = pictures.png(pictures.THREE_DIGITS_OUT_OF_RANGE)
+        with self.load_logged() as (unit, messages):
+            self.assertEqual([bytes(payload) for payload in unit.process(data)], [b'ok123456789012345abcdefghi'])
+        self.assertTrue(any('3 of its characters could not be read' in message for message in messages), messages)
+
+    def test_a_code_whose_only_characters_cannot_be_read_gives_no_output_but_a_warning(self):
+        data = pictures.png(pictures.DAMAGED_LETTERS)
+        with self.load_logged() as (unit, messages):
+            self.assertEqual(list(unit.process(data)), [])
+        self.assertTrue(any('2 of its characters could not be read' in message for message in messages), messages)

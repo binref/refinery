@@ -354,18 +354,18 @@ MASK_FUNCTIONS: list[Callable[[int, int], bool]] = [
     lambda r, c: ((r + c) % 2 + (r * c) % 3) % 2 == 0,
 ]
 
-ALPHANUMERIC_CHARSET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:'
+ALPHANUMERIC_CHARSET = B'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:'
 
-CHAR_COUNT_BITS: dict[str, list[int]] = {
-    'numeric'      : [10, 12, 14],
-    'alphanumeric' : [9, 11, 13],
-    'byte'         : [8, 16, 16],
-    'kanji'        : [8, 10, 12],
-    'hanzi'        : [8, 10, 12],
+CHAR_COUNT_BITS: dict[int, list[int]] = {
+    Mode.NUMERIC      : [10, 12, 14],
+    Mode.ALPHANUMERIC : [9, 11, 13],
+    Mode.BYTE         : [8, 16, 16],
+    Mode.KANJI        : [8, 10, 12],
+    Mode.HANZI        : [8, 10, 12],
 }
 
 
-def char_count_bits(mode: str, version: int) -> int:
+def char_count_bits(mode: int, version: int) -> int:
     if version <= 9:
         group = 0
     elif version <= 26:

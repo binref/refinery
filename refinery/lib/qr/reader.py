@@ -117,13 +117,16 @@ class Code(NamedTuple):
     """
     A decoded code. The modules are given row by row, dark ones as `True`. For a code that is one of
     a series, `series` is its place in it. If the code holds text of an unknown kind, then `unknown`
-    is the number of that kind, and `payload` is the text before it.
+    is the number of that kind, and `payload` is the text before it. `missing` is the number of
+    characters that the code announces but `payload` lacks, because their numbers are out of range
+    or the data ends before them.
     """
     payload: bytes
     modules: list[list[bool]]
     version: int
     series: Series | None = None
     unknown: int | None = None
+    missing: int = 0
 
     @property
     def size(self) -> int:
@@ -459,10 +462,10 @@ def _decoded(grid: bytes, size: int) -> Code | None:
             content = decode_modules(grid, size, mirrored)
         except ValueError:
             continue
-        if content.payload or content.unknown is not None:
+        if content.payload or content.unknown is not None or content.missing:
             upright = mirror_image(grid, size) if mirrored else grid
             modules = [[module > 0 for module in upright[k:k + size]] for k in range(0, len(upright), size)]
-            return Code(content.payload, modules, size_version(size), content.series, content.unknown)
+            return Code(content.payload, modules, size_version(size), content.series, content.unknown, content.missing)
     return None
 
 

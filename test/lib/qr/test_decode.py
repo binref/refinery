@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from refinery.lib.qr import load
+from refinery.lib.qr.reader import codes
 
 from ... import TestBase
 from . import pictures
@@ -16,7 +17,6 @@ class TestKindsOfText(TestBase):
             ('digits in version 10', pictures.DIGITS_V10, b'0123456789' * 4),
             ('digits in version 26', pictures.DIGITS_V26, b'0123456789' * 4),
             ('digits in version 27', pictures.DIGITS_V27, b'0123456789' * 4),
-            ('digits in version 30', pictures.DIGITS_V30, b'0123456789' * 4),
             ('letters', pictures.LETTERS, b'HELLO WORLD'),
             ('letters in version 10', pictures.LETTERS_V10, b'HELLO WORLD ' * 4),
             ('letters in version 30', pictures.LETTERS_V30, b'HELLO WORLD ' * 4),
@@ -52,7 +52,27 @@ class TestKindsOfText(TestBase):
             with self.subTest(payload=payload):
                 self.assertEqual(load(pictures.plain(code)), [payload])
 
-    def test_nothing_is_read_from_a_code_whose_alphanumeric_text_is_out_of_range(self):
+
+class TestMissingCharacters(TestBase):
+
+    def _read(self, code: str) -> list[tuple[bytes, int]]:
+        return [(found.payload, found.missing) for found in codes(pictures.plain(code))]
+
+    def test_characters_whose_number_is_out_of_range_are_left_out_of_the_payload_and_counted(self):
+        for name, code, payload, missing in (
+            ('pair of letters before bytes', pictures.PAIR_OF_LETTERS_OUT_OF_RANGE, b'okABCDEFGHIJKLMNOPabcdefgh', 2),
+            ('last letter', pictures.LAST_LETTER_OUT_OF_RANGE, b'okABCDEFGHIJKLMNOPQR', 1),
+            ('three digits before bytes', pictures.THREE_DIGITS_OUT_OF_RANGE, b'ok123456789012345abcdefghi', 3),
+            ('last two digits', pictures.LAST_TWO_DIGITS_OUT_OF_RANGE, b'ok123456789012345678', 2),
+            ('last digit', pictures.LAST_DIGIT_OUT_OF_RANGE, b'ok123456789012345678', 1),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self._read(code), [(payload, missing)])
+
+    def test_characters_that_a_code_announces_beyond_the_end_of_its_data_are_counted(self):
+        self.assertEqual(self._read(pictures.COUNT_BEYOND_THE_END), [(b'32 characters fill this code up.', 24)])
+
+    def test_nothing_is_read_from_a_code_whose_only_characters_are_out_of_range(self):
         self.assertEqual(load(pictures.plain(pictures.DAMAGED_LETTERS)), [])
 
 

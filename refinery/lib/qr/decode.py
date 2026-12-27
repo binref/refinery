@@ -38,11 +38,14 @@ class Series(NamedTuple):
 class Content(NamedTuple):
     """
     What the codewords of a code say. If the code holds a kind of text that is not known, then
-    `payload` is the text before it, and `unknown` is the number of that kind.
+    `payload` is the text before it, and `unknown` is the number of that kind. `missing` is the
+    number of characters that the code announces but `payload` lacks, because their numbers are out
+    of range or the data ends before them.
     """
     payload: bytes
     series: Series | None = None
     unknown: int | None = None
+    missing: int = 0
 
 
 def _hamming_distance(a: int, b: int) -> int:
@@ -278,36 +281,31 @@ def _parse_bitstream(data: bytearray, version: int) -> Content:
     result = bytearray()
     series = None
     unknown = None
+    missing = 0
     product_data = False
     while stream.remaining >= 4:
         mode = stream.read(4)
         if mode == Mode.END:
             break
-        elif mode == Mode.NUMERIC:
-            _decode_numeric(stream, version, result)
-        elif mode == Mode.ALPHANUMERIC:
-            text = bytearray()
-            _decode_alphanumeric(stream, version, text)
-            result.extend(_with_separators(text) if product_data else text)
         elif mode == Mode.SERIES:
             series = Series(stream.read(4) + 1, stream.read(4) + 1, stream.read(8))
-        elif mode == Mode.BYTE:
-            _decode_byte(stream, version, result)
         elif mode == Mode.PRODUCT_DATA:
             product_data = True
         elif mode == Mode.CHARACTER_SET:
             _decode_eci(stream)
-        elif mode == Mode.KANJI:
-            _decode_kanji(stream, version, result)
         elif mode == Mode.INDUSTRY:
             product_data = True
             _decode_industry(stream, result)
-        elif mode == Mode.HANZI:
-            _decode_hanzi(stream, version, result)
-        else:
+        elif (kind := _KINDS.get(mode)) is None:
             unknown = mode
             break
-    return Content(bytes(result), series, unknown)
+        else:
+            stream.read(kind.subset)
+            text = bytearray()
+            missing += _read_text(stream, kind, stream.read(char_count_bits(mode, version)), text)
+            separated = product_data and mode == Mode.ALPHANUMERIC
+            result.extend(_with_separators(text) if separated else text)
+    return Content(bytes(result), series, unknown, missing)
 
 
 def _with_separators(text: bytearray) -> bytes:
@@ -327,80 +325,77 @@ def _decode_industry(stream: _BitStream, result: bytearray) -> None:
     result.extend(B'%02d' % value if value < 100 else bytes((value - 100,)))
 
 
-def _decode_numeric(
-    stream: _BitStream, version: int, result: bytearray,
-) -> None:
-    count = stream.read(char_count_bits('numeric', version))
-    while count >= 3:
-        triplet = stream.read(10)
-        result.extend(F'{triplet:03d}'.encode('ascii'))
-        count -= 3
-    if count == 2:
-        pair = stream.read(7)
-        result.extend(F'{pair:02d}'.encode('ascii'))
-    elif count == 1:
-        digit = stream.read(4)
-        result.extend(F'{digit:01d}'.encode('ascii'))
+class _Kind(NamedTuple):
+    """
+    A kind of text. Its characters are written in groups, where a group of `k` characters is a
+    number of `bits[k - 1]` bits. The characters of a group are given by `text`, which has no result
+    if the number is out of range. Before the count of the characters, `subset` bits name a set of
+    characters; where there are such bits, only one set is defined.
+    """
+    bits: tuple[int, ...]
+    text: Callable[[int, int], bytes | None]
+    subset: int = 0
 
 
-def _decode_alphanumeric(
-    stream: _BitStream, version: int, result: bytearray,
-) -> None:
-    count = stream.read(char_count_bits('alphanumeric', version))
-    charset = ALPHANUMERIC_CHARSET
-    while count >= 2:
-        pair = stream.read(11)
-        c1, c2 = divmod(pair, 45)
-        if c1 >= len(charset):
-            return
-        result.append(ord(charset[c1]))
-        result.append(ord(charset[c2]))
-        count -= 2
-    if count == 1:
-        val = stream.read(6)
-        if val >= len(charset):
-            return
-        result.append(ord(charset[val]))
+def _digits(number: int, count: int) -> bytes | None:
+    return B'%0*d' % (count, number) if number < 10 ** count else None
 
 
-def _decode_byte(
-    stream: _BitStream, version: int, result: bytearray,
-) -> None:
-    count = stream.read(char_count_bits('byte', version))
-    for _ in range(count):
-        result.append(stream.read(8))
+def _letters(number: int, count: int) -> bytes | None:
+    base = len(ALPHANUMERIC_CHARSET)
+    if number >= base ** count:
+        return None
+    return bytes(ALPHANUMERIC_CHARSET[k] for k in divmod(number, base)[-count:])
 
 
-def _decode_kanji(
-    stream: _BitStream, version: int, result: bytearray,
-) -> None:
-    count = stream.read(char_count_bits('kanji', version))
-    for _ in range(count):
-        val = stream.read(13)
-        high = val // 0xC0
-        low = val % 0xC0
-        code = (high << 8) | low
-        if code < 0x1F00:
-            code += 0x8140
+def _byte(number: int, count: int) -> bytes:
+    return bytes((number,))
+
+
+def _kanji(number: int, count: int) -> bytes:
+    """
+    A Japanese character as Shift JIS.
+    """
+    high, low = divmod(number, 0xC0)
+    return bytes((high + (0x81 if high < 0x1F else 0xC1), low + 0x40))
+
+
+def _hanzi(number: int, count: int) -> bytes | None:
+    """
+    A Chinese character as GB2312.
+    """
+    high, low = divmod(number, 0x60)
+    if low >= 94:
+        return None
+    return bytes((high + (0xA1 if high < 0x0A else 0xA6), low + 0xA1))
+
+
+_KINDS: dict[int, _Kind] = {
+    Mode.NUMERIC      : _Kind((4, 7, 10), _digits),
+    Mode.ALPHANUMERIC : _Kind((6, 11), _letters),
+    Mode.BYTE         : _Kind((8,), _byte),
+    Mode.KANJI        : _Kind((13,), _kanji),
+    Mode.HANZI        : _Kind((13,), _hanzi, 4),
+}
+
+
+def _read_text(stream: _BitStream, kind: _Kind, count: int, text: bytearray) -> int:
+    """
+    Reads this many characters and returns how many of them are missing from the text: those of
+    groups whose number is out of range, and those that the data ends before.
+    """
+    missing = 0
+    while count > 0:
+        size = min(count, len(kind.bits))
+        bits = kind.bits[size - 1]
+        if stream.remaining < bits:
+            return missing + count
+        count -= size
+        if (group := kind.text(stream.read(bits), size)) is None:
+            missing += size
         else:
-            code += 0xC140
-        result.extend(code.to_bytes(2, 'big'))
-
-
-def _decode_hanzi(
-    stream: _BitStream, version: int, result: bytearray,
-) -> None:
-    """
-    Chinese characters as GB2312. The number before their count names the character set, and GB2312
-    is the only one that is defined.
-    """
-    stream.read(4)
-    for _ in range(stream.read(char_count_bits('hanzi', version))):
-        high, low = divmod(stream.read(13), 0x60)
-        if low >= 94:
-            return
-        result.append(high + (0xA1 if high < 0x0A else 0xA6))
-        result.append(low + 0xA1)
+            text.extend(group)
+    return missing
 
 
 def _decode_eci(stream: _BitStream) -> None:

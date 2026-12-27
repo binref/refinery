@@ -202,6 +202,11 @@ class TestDamagedPatterns(TestBase):
                     image = pictures.with_boxes(pictures.DIGITS, scale, pictures.WHITE, hole)
                     self.assertEqual(load(image), [b'01234567890123'])
 
+    def test_codes_with_a_soft_light_on_one_half_of_a_finder_decode(self):
+        for code, payload, radius in ((pictures.SMALL, _SMALL, 2.5), (pictures.MEDIUM, _MEDIUM, 3.0)):
+            with self.subTest(length=len(payload), radius=radius):
+                self.assertEqual(load(pictures.with_a_soft_light_on_one_half_of_a_finder(code, radius)), [payload])
+
     def test_codes_with_lines_and_wrong_pixels_decode(self):
         black, white = pictures.BLACK, pictures.WHITE
         stripes = [(24, row, 84, row + 1) for ring in (24, 72) for row in range(ring + 1, ring + 12, 2)]
