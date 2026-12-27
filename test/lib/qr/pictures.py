@@ -58,6 +58,11 @@ OUTER = (
     'AEgiqxXhAyPlry0+AQQ4uxYA8TYBASuroAgxpiB4e1Cd9SsAAAAASUVORK5CYII='
 )
 
+RARE_KANJI = (
+    'iVBORw0KGgoAAAANSUhEUgAAABUAAAAVAQAAAACBbJg7AAAAX0lEQVR42gFUAKv/AAG0AAJ8ufAARb0QAgCwAAIAWAAAfRXwAAFUAAD/x/gABDKoAbIkwgFR'
+    '2u0D4mTlBLcK0gD/IaACAhPwAH3hsAMH40UCAOAAAUUGDQI48wABASolewUapecmM9sAAAAASUVORK5CYII='
+)
+
 
 def modules(code: str) -> Image:
     return PIL.Image.open(io.BytesIO(base64.b64decode(code))).convert('L')

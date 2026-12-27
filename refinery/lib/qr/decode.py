@@ -380,7 +380,7 @@ def _decode_kanji(
         high = val // 0xC0
         low = val % 0xC0
         code = (high << 8) | low
-        if code <= 0x1F3F:
+        if code < 0x1F00:
             code += 0x8140
         else:
             code += 0xC140
