@@ -1,6 +1,6 @@
 """
 Turns a picture into shades of grey, and these into dark and light. A dark/light picture is an image
-in mode `L` that is 1 where the picture is dark and 0 elsewhere.
+in mode `L` that is 255 where the picture is dark and 0 elsewhere.
 """
 from __future__ import annotations
 
@@ -35,9 +35,8 @@ _BLOCKS = 4, 8, 16
 The widths in pixels of the blocks in which a dark/light picture is also read.
 """
 
-_ONES = [0] + [1] * 255
-_WHITE = [0] + [255] * 255
-_MOST = [0] * 128 + [1] * 128
+_ANY = [0] + [255] * 255
+_MOST = [0] * 128 + [255] * 128
 
 
 def shades_of(image: Image) -> Iterator[Image]:
@@ -152,7 +151,7 @@ def binarize(gray: Image) -> Image:
     )
     if block > 1:
         threshold = threshold.resize(gray.size, Resampling.BILINEAR)
-    return ImageChops.subtract(threshold, gray).point(_ONES)
+    return ImageChops.subtract(threshold, gray).point(_ANY)
 
 
 def binarize_by_small_areas(gray: Image) -> Image:
@@ -168,7 +167,7 @@ def binarize_by_small_areas(gray: Image) -> Image:
     middle = ImageChops.add(darkest, lightest, 2).filter(ImageFilter.BoxBlur(3))
     middle = middle.point([max(0, shade - _EVEN_AREA_MARGIN) for shade in range(256)])
     threshold = middle.resize(gray.size, Resampling.BILINEAR)
-    return ImageChops.subtract(threshold, gray).point(_ONES)
+    return ImageChops.subtract(threshold, gray).point(_ANY)
 
 
 def smoothed(dark: Image) -> Image:
@@ -178,16 +177,16 @@ def smoothed(dark: Image) -> Image:
     changes slowly.
     """
     from PIL import ImageFilter
-    return dark.point(_WHITE).filter(ImageFilter.BoxBlur(1)).point(_MOST)
+    return dark.filter(ImageFilter.BoxBlur(1)).point(_MOST)
 
 
 def in_blocks(dark: Image) -> Iterator[tuple[int, Image]]:
     """
-    Smaller dark/light pictures in which each pixel is what most pixels of a block are, each with the
-    width of its blocks. In modules that are larger than the blocks, this removes noise that is too
-    coarse for `smoothed`, and it closes the gaps between the dots that a printer draws.
+    Smaller dark/light pictures in which each pixel is what most pixels of a block are, each with
+    the width of its blocks. In modules that are larger than the blocks, this removes noise that is
+    too coarse for `smoothed`, and it closes the gaps between the dots that a printer draws.
     """
-    shares, last = dark.point(_WHITE), 1
+    shares, last = dark, 1
     for side in _BLOCKS:
         shares, last = shares.reduce(side // last), side
         yield side, shares.point(_MOST)

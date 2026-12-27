@@ -5,9 +5,7 @@ one and where its center lies.
 """
 from __future__ import annotations
 
-import enum
 import functools
-import heapq
 import itertools
 import math
 import operator
@@ -58,7 +56,7 @@ _WEAK_KEPT = 2000
 How many crossings with less than `STRONG_SUPPORT` are kept, those with the most clean lines first.
 """
 
-_LOOKS = 240
+LOOKS = 240
 """
 How many places are looked at when only a limited number of finders is wanted.
 """
@@ -66,11 +64,6 @@ How many places are looked at when only a limited number of finders is wanted.
 _GRID = 21
 """
 The width in cells of the grid that the area around a finder pattern is reduced to.
-"""
-
-_LEAST_SPAN = 3
-"""
-The least difference in shades of grey between the dark and the light parts of a finder pattern.
 """
 
 _FIRST_LOOK_SCORE = 0.5
@@ -93,8 +86,8 @@ or columns alone never give this much.
 
 _CLEAR_SKEW = 1.15
 """
-How many times as wide as high a pattern with `CLEAR_SUPPORT` may appear that is a finder even if its
-area does not look like one at all.
+How many times as wide as high a pattern with `CLEAR_SUPPORT` may appear that is a finder even if
+its area does not look like one at all.
 """
 
 _FALLING_SHADES = bytes(range(255, -1, -1))
@@ -149,16 +142,16 @@ def _patterns_in_line(pixels: bytes) -> tuple[list[Hit], list[Hit]]:
     with a dark run, and those that begin with a light one. A line whose first pixel is light has an
     empty dark run in front of it.
     """
-    edges = [] if pixels.startswith(b'\1') else [0, 0]
+    edges = [] if pixels.startswith(b'\xFF') else [0, 0]
     add = edges.append
     find = pixels.find
-    position = find(1)
+    position = find(255)
     while position >= 0:
         add(position)
         if (position := find(0, position)) < 0:
             break
         add(position)
-        position = find(1, position)
+        position = find(255, position)
     if len(edges) < 5:
         return [], []
     add(len(pixels))
@@ -197,7 +190,6 @@ class _Group:
 
 
 _place_of = operator.attrgetter('place')
-_likeness_of = operator.attrgetter('likeness')
 
 
 def _clean_lines(pattern: Crossing | Seed) -> float:
@@ -211,10 +203,10 @@ def _clean_lines(pattern: Crossing | Seed) -> float:
 class _Crossings:
     """
     The crossings of the same pattern by neighbouring lines as one: the mean place along the lines,
-    the median line, the mean width, and the share of the lines through the inner square that crossed
-    cleanly. The first two change places if the lines are `turned`. Crossings with less support than
-    `least` are dropped. Modules next to a finder can look like its middle to a few more lines: these
-    move the mean of the lines, but hardly their median.
+    the median line, the mean width, and the share of the lines through the inner square that
+    crossed cleanly. The first two change places if the lines are `turned`. Crossings with less
+    support than `least` are dropped. Modules next to a finder can look like its middle to a few
+    more lines: these move the mean of the lines, but hardly their median.
     """
     def __init__(self, turned: bool, least: float):
         self.turned = turned
@@ -351,7 +343,7 @@ def _look(gray: Image, x: float, y: float, width: float, height: float) -> tuple
         cells = gray.transform((_GRID, _GRID), Transform.AFFINE, box, Resampling.BILINEAR, fillcolor=255).tobytes()
     order = sorted(cells)
     dark, light = order[len(order) // 8], order[-len(order) // 8]
-    if (span := light - dark) < _LEAST_SPAN:
+    if not (span := light - dark):
         return None
     darkness = cells.translate(bytes((span,)) * dark + _FALLING_SHADES[255 - span:255] + bytes(256 - light))
     score = 0.0
@@ -387,24 +379,6 @@ def settle(gray: Image, seed: Seed) -> Finder | None:
     return Finder(x, y, math.sqrt(width * height) / FINDER_SIZE, support, likeness) if found else None
 
 
-class Evidence(enum.Enum):
-    """
-    What must speak for a finder pattern before its area is looked at.
-    """
-    CROSSED = enum.auto()
-    """
-    Rows and columns cross in its middle.
-    """
-    SLANTED = enum.auto()
-    """
-    Rows and columns cross in its middle, but one of them may be wider or crossed less cleanly.
-    """
-    ANY = enum.auto()
-    """
-    Rows or columns alone are enough.
-    """
-
-
 class FinderSearch:
     """
     The dark finder patterns of one picture, given what its rows and its columns crossed.
@@ -416,27 +390,30 @@ class FinderSearch:
         self._settled: dict[Seed, Finder | None] = {}
 
     @functools.cached_property
-    def _crossed(self) -> list[Seed]:
+    def crossed(self) -> list[Seed]:
+        """
+        Places in whose middle rows and columns cross.
+        """
         return sorted(self._pairs(STRONG_SUPPORT, _SKEW), reverse=True)
 
     @functools.cached_property
-    def _slanted(self) -> list[Seed]:
+    def slanted(self) -> list[Seed]:
+        """
+        Places in whose middle rows and columns cross, but where one of them may be wider or crossed
+        less cleanly.
+        """
         return sorted(self._pairs(_FAINT_SUPPORT, _SLANT, slanted=True), reverse=True)
 
     @functools.cached_property
-    def _any(self) -> list[Seed]:
+    def all(self) -> list[Seed]:
+        """
+        Places for which rows or columns alone speak are among these.
+        """
         single = (
             Seed(min(1.0, crossing.support) / 2, crossing.x, crossing.y, crossing.width, crossing.width)
             for crossing in itertools.chain(self.rows, self.columns)
         )
-        return sorted(itertools.chain(self._crossed, single), key=_clean_lines, reverse=True)
-
-    def _seeds(self, evidence: Evidence) -> Iterable[Seed]:
-        if evidence is Evidence.CROSSED:
-            return self._crossed
-        if evidence is Evidence.SLANTED:
-            return self._slanted
-        return self._any
+        return sorted(itertools.chain(self.crossed, single), key=_clean_lines, reverse=True)
 
     def _pairs(self, least: float, skew: float, slanted: bool = False) -> Iterator[Seed]:
         """
@@ -462,43 +439,27 @@ class FinderSearch:
                 ):
                     yield Seed(min(1.0, support), row.x, column.y, row.width, column.width)
 
-    def finders(
-        self,
-        evidence: Evidence,
-        skip: Callable[[float, float], bool],
-        limit: int | None = None,
-    ) -> list[Finder]:
-        """
-        The finder patterns that this evidence speaks for, the best first, except for those at the
-        places to `skip`.
-        """
-        return self._distinct(self._seeds(evidence), skip, limit)
-
-    def likeliest_finders(self, skip: Callable[[float, float], bool], count: int) -> list[Finder]:
-        """
-        The finder patterns whose area looks most like one, whatever speaks for them, except for
-        those at the places to `skip`.
-        """
-        found = self._distinct(self._seeds(Evidence.ANY), skip, _LOOKS)
-        return heapq.nlargest(count, found, key=_likeness_of)
-
     def any_finder(self, skip: Callable[[float, float], bool]) -> bool:
         """
         Whether there is any finder pattern that is not at a place to `skip`.
         """
-        return any(self._distinct(seeds, skip, 1) for seeds in (self._any, self._slanted))
+        return any(self.finders(seeds, skip, 1) for seeds in (self.all, self.slanted))
 
-    def _distinct(
+    def finders(
         self,
         seeds: Iterable[Seed],
         skip: Callable[[float, float], bool],
-        limit: int | None,
+        limit: int | None = None,
     ) -> list[Finder]:
+        """
+        The finder patterns at these places, except for those at a place to `skip`. With a `limit`,
+        only the first ones are looked for.
+        """
         found: list[Finder] = []
         places: list[tuple[float, Finder]] = []
         looks = 0
         for seed in seeds:
-            if limit is not None and (len(found) >= limit or looks >= _LOOKS):
+            if limit is not None and (len(found) >= limit or looks >= LOOKS):
                 break
             x, y = seed.x, seed.y
             size = math.sqrt(seed.width * seed.height) / FINDER_SIZE

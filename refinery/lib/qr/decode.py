@@ -7,19 +7,18 @@ from typing import Callable, Iterable, NamedTuple
 
 from refinery.lib.qr.correct import rs_correct
 from refinery.lib.qr.tables import (
-    ALIGNMENT_POSITIONS,
     ALPHANUMERIC_CHARSET,
-    EC_PARAMETERS,
+    EC_BLOCKS,
+    EC_RESERVED,
     FORMAT_INFO_STRINGS,
     MASK_FUNCTIONS,
     TIMING_LINE,
-    VERSION_INFO_STRINGS,
     ECLevel,
     Mode,
     char_count_bits,
-    finder_corners,
+    format_places,
+    function_modules,
     size_version,
-    version_size,
 )
 
 _BINARY_DIGITS = bytes([ord('0')] + [ord('1')] * 255)
@@ -35,21 +34,19 @@ class Series(NamedTuple):
     identifier: int
 
 
-class Content(NamedTuple):
+class Code(NamedTuple):
     """
-    What the codewords of a code say. If the code holds a kind of text that is not known, then
-    `payload` is the text before it, and `unknown` is the number of that kind. `missing` is the
-    number of characters that the code announces but `payload` lacks, because their numbers are out
-    of range or the data ends before them.
+    A decoded code. The modules are given row by row, dark ones as `True`. For a code that is one of
+    a series, `series` is its place in it. If the code holds text of an unknown kind, then `unknown`
+    is the number of that kind, and `payload` is the text before it. `missing` is the number of
+    characters that the code announces but `payload` lacks, because their numbers are out of range
+    or the data ends before them.
     """
     payload: bytes
+    modules: list[list[bool]]
     series: Series | None = None
     unknown: int | None = None
     missing: int = 0
-
-
-def _hamming_distance(a: int, b: int) -> int:
-    return (a ^ b).bit_count()
 
 
 def bits_of(modules: Iterable[int]) -> int:
@@ -65,26 +62,15 @@ def _format_places(size: int) -> list[Callable[[bytes], tuple[int, ...]]]:
     For both copies of the format information, a function that picks its modules from a grid, the
     most significant bit first.
     """
-    first = [
-        *((8, k) for k in range(6)),
-        (8, 7),
-        (8, 8),
-        (7, 8),
-        *((k, 8) for k in reversed(range(6))),
-    ]
-    second = [
-        *((size - 1 - k, 8) for k in range(7)),
-        *((8, size - 8 + k) for k in range(8)),
-    ]
-    return [operator.itemgetter(*(row * size + column for row, column in copy)) for copy in (first, second)]
+    return [operator.itemgetter(*(row * size + column for row, column in copy)) for copy in format_places(size)]
 
 
 @functools.lru_cache(maxsize=1024)
 def _nearest_format(bits: int) -> tuple[ECLevel, int] | None:
-    distance, best = min((_hamming_distance(bits, known), k) for k, known in enumerate(FORMAT_INFO_STRINGS))
+    distance, best = min(((bits ^ known).bit_count(), k) for k, known in enumerate(FORMAT_INFO_STRINGS))
     if distance > 3:
         return None
-    return ECLevel([1, 0, 3, 2][best >> 3]), best & 0x07
+    return ECLevel(best >> 3), best & 0x07
 
 
 def _format_info(grid: bytes, size: int) -> tuple[ECLevel, int]:
@@ -92,82 +78,6 @@ def _format_info(grid: bytes, size: int) -> tuple[ECLevel, int]:
         if (known := _nearest_format(bits_of(pick(grid)))) is not None:
             return known
     raise ValueError('unable to read format information')
-
-
-def _flat(modules: list[list[bool]]) -> bytes:
-    return b''.join(map(bytes, modules))
-
-
-def read_format_info(modules: list[list[bool]]) -> tuple[ECLevel, int]:
-    return _format_info(_flat(modules), len(modules))
-
-
-def read_version_info(modules: list[list[bool]], size: int) -> int:
-    version_from_size = size_version(size)
-    if version_from_size < 7:
-        return version_from_size
-
-    bits1 = 0
-    for i in range(6):
-        for j in range(3):
-            if modules[i][size - 11 + j]:
-                bits1 |= 1 << (i * 3 + j)
-
-    bits2 = 0
-    for j in range(6):
-        for i in range(3):
-            if modules[size - 11 + i][j]:
-                bits2 |= 1 << (j * 3 + i)
-
-    for bits in (bits1, bits2):
-        best_version = -1
-        best_dist = 18
-        for ver, code in VERSION_INFO_STRINGS.items():
-            dist = _hamming_distance(bits, code)
-            if dist < best_dist:
-                best_dist = dist
-                best_version = ver
-        if best_dist <= 3 and best_version >= 7:
-            return best_version
-
-    return version_from_size
-
-
-def _build_function_pattern_mask(
-    version: int, size: int,
-) -> list[list[bool]]:
-    mask = [[False] * size for _ in range(size)]
-    for top, left in finder_corners(size):
-        for r in range(max(0, top - 1), min(size, top + 8)):
-            for c in range(max(0, left - 1), min(size, left + 8)):
-                mask[r][c] = True
-    for i in range(size):
-        mask[6][i] = True
-        mask[i][6] = True
-    mask[size - 8][8] = True
-    for i in range(9):
-        mask[8][i] = True
-        mask[i][8] = True
-    for i in range(8):
-        mask[8][size - 8 + i] = True
-        mask[size - 8 + i][8] = True
-    if version >= 2:
-        positions = ALIGNMENT_POSITIONS[version]
-        for r in positions:
-            for c in positions:
-                if mask[r - 2][c - 2] or mask[r - 2][c + 2]:
-                    continue
-                if mask[r + 2][c - 2] or mask[r + 2][c + 2]:
-                    continue
-                for dr in range(-2, 3):
-                    for dc in range(-2, 3):
-                        mask[r + dr][c + dc] = True
-    if version >= 7:
-        for i in range(6):
-            for j in range(3):
-                mask[i][size - 11 + j] = True
-                mask[size - 11 + j][i] = True
-    return mask
 
 
 class _ReadingOrder(NamedTuple):
@@ -180,7 +90,7 @@ class _ReadingOrder(NamedTuple):
 
 @functools.lru_cache(maxsize=16)
 def _reading_order(size: int) -> _ReadingOrder:
-    function_mask = _build_function_pattern_mask(size_version(size), size)
+    reserved = function_modules(size)
     places = []
     for right in range(size - 1, 0, -2):
         going_up = ((size - 1 - right) // 2) % 2 == 0
@@ -188,7 +98,7 @@ def _reading_order(size: int) -> _ReadingOrder:
             right -= 1
         for row in range(size - 1, -1, -1) if going_up else range(size):
             for column in (right, right - 1):
-                if not function_mask[row][column]:
+                if (row, column) not in reserved:
                     places.append(row * size + column)
     del places[len(places) // 8 * 8:]
     return _ReadingOrder(places, operator.itemgetter(*places))
@@ -200,83 +110,41 @@ def _mask_bits(size: int, mask_pattern: int) -> int:
     return bits_of(masked(*divmod(place, size)) for place in _reading_order(size).places)
 
 
-def _deinterleave_blocks(
-    data: bytearray, version: int, ec_level: ECLevel,
-) -> list[bytearray]:
-    params = EC_PARAMETERS[(version, ec_level)]
-    blocks: list[bytearray] = []
-    g1_total = params.group1_data_cw + params.ec_per_block
-    g2_total = params.group2_data_cw + params.ec_per_block
-    for _ in range(params.group1_blocks):
-        blocks.append(bytearray(g1_total))
-    for _ in range(params.group2_blocks):
-        blocks.append(bytearray(g2_total))
-    total_blocks = params.group1_blocks + params.group2_blocks
-    max_data_cw = max(
-        params.group1_data_cw,
-        params.group2_data_cw if params.group2_blocks else 0,
-    )
-    idx = 0
-    for i in range(max_data_cw):
-        for b in range(total_blocks):
-            data_cw = (
-                params.group1_data_cw if b < params.group1_blocks
-                else params.group2_data_cw
-            )
-            if i < data_cw:
-                if idx < len(data):
-                    blocks[b][i] = data[idx]
-                idx += 1
-    for i in range(params.ec_per_block):
-        for b in range(total_blocks):
-            data_cw = (
-                params.group1_data_cw if b < params.group1_blocks
-                else params.group2_data_cw
-            )
-            if idx < len(data):
-                blocks[b][data_cw + i] = data[idx]
-            idx += 1
-    return blocks
-
-
-def _error_correct_blocks(
-    blocks: list[bytearray],
-    version: int,
-    ec_level: ECLevel,
-) -> bytearray:
-    params = EC_PARAMETERS[(version, ec_level)]
-    corrected = bytearray()
-    for block in blocks:
-        corrected.extend(rs_correct(block, params.ec_per_block, params.correctable_errors))
-    return corrected
+def _corrected(codewords: bytes, version: int, level: ECLevel) -> bytes:
+    """
+    The data of all blocks. The codewords of the blocks take turns: first those with data, where
+    some blocks may have one more at the end, and then those for error correction.
+    """
+    count, extra = EC_BLOCKS[version][level]
+    capacity = (extra - EC_RESERVED.get((version, level), 0)) // 2
+    end = len(codewords) - count * extra
+    longer = end % count
+    result = bytearray()
+    for k in range(count):
+        block = bytearray(codewords[k:end - longer:count])
+        if k >= count - longer:
+            block.append(codewords[end - count + k])
+        block.extend(codewords[end + k::count])
+        result.extend(rs_correct(block, extra, capacity))
+    return bytes(result)
 
 
 class _BitStream:
-    def __init__(self, data: bytearray):
-        self._data = data
-        self._pos = 0
+    """
+    Reads numbers of any width. All bits after the last one are zero.
+    """
+    def __init__(self, data: bytes):
+        self._bits = int.from_bytes(data, 'big')
+        self.remaining = 8 * len(data)
 
-    def read(self, n: int) -> int:
-        result = 0
-        for _ in range(n):
-            byte_idx = self._pos >> 3
-            bit_idx = 7 - (self._pos & 7)
-            if byte_idx < len(self._data):
-                if self._data[byte_idx] & (1 << bit_idx):
-                    result = (result << 1) | 1
-                else:
-                    result <<= 1
-            else:
-                result <<= 1
-            self._pos += 1
-        return result
-
-    @property
-    def remaining(self) -> int:
-        return max(0, len(self._data) * 8 - self._pos)
+    def read(self, count: int) -> int:
+        self.remaining -= count
+        bits = self._bits >> self.remaining if self.remaining > 0 else self._bits << -self.remaining
+        return bits & (1 << count) - 1
 
 
-def _parse_bitstream(data: bytearray, version: int) -> Content:
+
+def _parse_bitstream(data: bytes, version: int) -> tuple[bytes, Series | None, int | None, int]:
     stream = _BitStream(data)
     result = bytearray()
     series = None
@@ -305,7 +173,7 @@ def _parse_bitstream(data: bytearray, version: int) -> Content:
             missing += _read_text(stream, kind, stream.read(char_count_bits(mode, version)), text)
             separated = product_data and mode == Mode.ALPHANUMERIC
             result.extend(_with_separators(text) if separated else text)
-    return Content(bytes(result), series, unknown, missing)
+    return bytes(result), series, unknown, missing
 
 
 def _with_separators(text: bytearray) -> bytes:
@@ -408,32 +276,25 @@ def _decode_eci(stream: _BitStream) -> None:
         stream.read(16)
 
 
-def decode_modules(grid: bytes, size: int, mirrored: bool = False) -> Content:
+def decode(grid: bytes, size: int) -> Code | None:
     """
-    The content of a code with `size` modules per side, given as one byte per module, row by row,
-    where every value but zero is a dark module. If `mirrored` is set, rows and columns change
-    places. A `ValueError` is raised if the grid is not a code.
+    The code with these modules, given as one byte per module, row by row, where every value but
+    zero is a dark module. It may be seen in a mirror. If the grid is not a code or holds nothing,
+    there is no result.
     """
     version = size_version(size)
-    if version not in ALIGNMENT_POSITIONS or version_size(version) != size:
-        raise ValueError('unsupported QR module grid size')
-    if mirrored:
-        grid = mirror_image(grid, size)
-    ec_level, mask_pattern = _format_info(grid, size)
     order = _reading_order(size)
-    bits = bits_of(order.pick(grid)) ^ _mask_bits(size, mask_pattern)
-    codewords = bytearray(bits.to_bytes(len(order.places) // 8, 'big'))
-    blocks = _deinterleave_blocks(codewords, version, ec_level)
-    return _parse_bitstream(_error_correct_blocks(blocks, version, ec_level), version)
-
-
-def mirror_image(grid: bytes, size: int) -> bytes:
-    return b''.join([grid[k::size] for k in range(size)])
-
-
-def decode_qr_grid(modules: list[list[bool]], version: int) -> bytes:
-    """
-    The payload of a code given as rows of modules. The number of rows decides which version the
-    code has, so a different `version` is ignored.
-    """
-    return decode_modules(_flat(modules), len(modules)).payload
+    rows = [grid[k:k + size] for k in range(0, len(grid), size)]
+    for upright in (rows, [grid[k::size] for k in range(size)]):
+        modules = b''.join(upright)
+        try:
+            level, mask = _format_info(modules, size)
+            bits = bits_of(order.pick(modules)) ^ _mask_bits(size, mask)
+            data = _corrected(bits.to_bytes(len(order.places) // 8, 'big'), version, level)
+        except ValueError:
+            continue
+        payload, series, unknown, missing = _parse_bitstream(data, version)
+        if payload or unknown is not None or missing:
+            shown = [[module > 0 for module in row] for row in upright]
+            return Code(payload, shown, series, unknown, missing)
+    return None

@@ -41,19 +41,9 @@ _SIZE_RATIO = 2.4
 How many times as large as another finder of the same code a finder may appear.
 """
 
-_IMPLYING_SIZE_RATIO = 1.5
-"""
-How many times as large as the other a finder may be if the two are to imply a third.
-"""
-
 _LEAST_SIDE = 1.2
 """
 The least distance between two finders of a code, in widths of a finder.
-"""
-
-_IMPLYING_LEAST_SIDE = 1.4
-"""
-The least distance between two finders that are to imply a third, in widths of a finder.
 """
 
 
@@ -167,12 +157,10 @@ def implied_groups(gray: Image, finders: list[Finder]) -> Iterable[Corners]:
     a finder.
     """
     for p, q in itertools.combinations(finders[:_IMPLYING], 2):
-        if max(p.module, q.module) > _IMPLYING_SIZE_RATIO * min(p.module, q.module):
+        if max(p.module, q.module) > _NEAR_SIZE_RATIO * min(p.module, q.module):
             continue
         dx, dy = q.x - p.x, q.y - p.y
         width = FINDER_SIZE * math.sqrt(p.module * q.module)
-        if math.hypot(dx, dy) < _IMPLYING_LEAST_SIDE * width:
-            continue
         for ex, ey in ((-dy, dx), (dy, -dx)):
             for x, y in (
                 (p.x + ex, p.y + ey),

@@ -16,11 +16,10 @@ from __future__ import annotations
 
 import enum
 import functools
-import itertools
 import math
 
 from bisect import bisect_left, bisect_right
-from typing import TYPE_CHECKING, Callable, Iterable, Iterator, NamedTuple
+from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple
 
 from refinery.lib.qr.binarize import (
     binarize,
@@ -30,12 +29,12 @@ from refinery.lib.qr.binarize import (
     shades_of,
     smoothed,
 )
-from refinery.lib.qr.decode import Series, decode_modules, mirror_image
+from refinery.lib.qr.decode import Code, decode
 from refinery.lib.qr.finders import (
     CLEAR_SUPPORT,
+    LOOKS,
     STRONG_SUPPORT,
     Crossing,
-    Evidence,
     Finder,
     FinderSearch,
     crossings,
@@ -47,11 +46,9 @@ from refinery.lib.qr.placement import (
     agreement,
     can_warp,
     fitted,
-    nearly_fits,
     placements,
     with_repeated_edges,
 )
-from refinery.lib.qr.tables import size_version, version_size
 
 if TYPE_CHECKING:
     from PIL.Image import Image
@@ -80,6 +77,11 @@ _GOOD_AGREEMENT = 0.75
 """
 The share of the modules that every code has which a placement must have right before its modules
 are read by shade.
+"""
+
+_FIT_AGREEMENT = 0.7
+"""
+The share of the modules that every code has which a placement must have right to be moved.
 """
 
 _WORTHY = 2
@@ -111,26 +113,6 @@ _Grays = tuple['Image', 'Image']
 """
 A picture in shades of grey and its negative.
 """
-
-
-class Code(NamedTuple):
-    """
-    A decoded code. The modules are given row by row, dark ones as `True`. For a code that is one of
-    a series, `series` is its place in it. If the code holds text of an unknown kind, then `unknown`
-    is the number of that kind, and `payload` is the text before it. `missing` is the number of
-    characters that the code announces but `payload` lacks, because their numbers are out of range
-    or the data ends before them.
-    """
-    payload: bytes
-    modules: list[list[bool]]
-    version: int
-    series: Series | None = None
-    unknown: int | None = None
-    missing: int = 0
-
-    @property
-    def size(self) -> int:
-        return version_size(self.version)
 
 
 class _Guess(enum.Enum):
@@ -177,8 +159,8 @@ class _Candidate(NamedTuple):
 
 class _Progress:
     """
-    What was decoded in a picture and what was tried, shared by all readings of the picture. How much
-    more may be tried is counted anew for each of its backgrounds.
+    What was decoded in a picture and what was tried, shared by all readings of the picture. How
+    much more may be tried is counted anew for each of its backgrounds.
     """
     def __init__(self):
         self.codes: list[Code] = []
@@ -186,7 +168,6 @@ class _Progress:
         self.left: dict[_Guess, int] = {}
         self._places: list[Placement] = []
         self._finders: list[Finder] = []
-        self._compared: dict[tuple[float, float], int | None] = {}
 
     def add(self, code: Code, place: Placement):
         self.codes.append(code)
@@ -208,16 +189,9 @@ class _Progress:
 
     def covered(self, x: float, y: float) -> bool:
         """
-        Whether this place lies on a decoded code. Each place is compared with each code only once.
+        Whether this place lies on a decoded code.
         """
-        if (compared := self._compared.get((x, y), 0)) is None:
-            return True
-        for place in itertools.islice(self._places, compared, None):
-            if place.covers(x, y):
-                self._compared[x, y] = None
-                return True
-        self._compared[x, y] = len(self._places)
-        return False
+        return any(place.covers(x, y) for place in self._places)
 
     def explained(self, x: float, y: float) -> bool:
         return self.used(x, y) or self.covered(x, y)
@@ -241,7 +215,7 @@ class _Reading:
         side: int = 1,
     ):
         self._gray = gray
-        self._ones = dark
+        self._picture = dark
         self._side = side
         self._light = light
         self._progress = progress
@@ -251,15 +225,16 @@ class _Reading:
             [column.scaled(side) for column in columns],
         )
         self._known: set[int] = set()
-        self._finders = self._search.finders(Evidence.CROSSED, progress.used)
+        self._finders = self._search.finders(self._search.crossed, progress.used)
 
     @functools.cached_property
     def _dark(self) -> Image:
         """
         This is 255 where the picture has the colour of the dark modules.
         """
-        dark = enlarged(self._ones, self._side, self._gray.size)
-        return dark.point([255] + [0] * 255 if self._light else [0] + [255] * 255)
+        from PIL import ImageOps
+        dark = enlarged(self._picture, self._side, self._gray.size)
+        return ImageOps.invert(dark) if self._light else dark
 
     @functools.cached_property
     def _shades(self) -> Image:
@@ -289,17 +264,18 @@ class _Reading:
 
     def read_slanted(self):
         search, explained = self._search, self._progress.explained
-        self._read_best(lambda: search.finders(Evidence.SLANTED, explained, _SLANTED_FINDERS), skewed=True)
+        self._read_best(lambda: search.finders(search.slanted, explained, _SLANTED_FINDERS), skewed=True)
 
     def read_weak(self):
         """
-        Reads codes from finders that only rows or only columns speak for. In a code with gaps between
-        its rows, as when it is drawn with text, many patterns of modules have as much support as the
-        finders, so those whose area looks most like a finder are combined as well.
+        Reads codes from finders that only rows or only columns speak for. In a code with gaps
+        between its rows, as when it is drawn with text, many patterns of modules have as much
+        support as the finders, so those whose area looks most like a finder are combined as well.
         """
         search, explained = self._search, self._progress.explained
-        self._read_best(lambda: search.finders(Evidence.ANY, explained, _WEAK_FINDERS))
-        self._read_best(lambda: search.likeliest_finders(explained, _LIKELY_FINDERS))
+        self._read_best(lambda: search.finders(search.all, explained, _WEAK_FINDERS))
+        self._read_best(lambda: sorted(
+            search.finders(search.all, explained, LOOKS), key=lambda finder: -finder.likeness)[:_LIKELY_FINDERS])
 
     def _read_best(self, best: Callable[[], list[Finder]], skewed: bool = False):
         """
@@ -343,9 +319,9 @@ class _Reading:
         candidates: list[_Candidate],
     ) -> list[_Candidate]:
         """
-        Makes one kind of guess for all candidates and returns those that are left for the next kind.
-        A decoded code renews the limit. Once the limit is used up, the remaining candidates are left
-        for the next kind as well, unless not even a plain guess was made for them.
+        Makes one kind of guess for all candidates and returns those that are left for the next
+        kind. A decoded code renews the limit. Once the limit is used up, the remaining candidates
+        are left for the next kind as well, unless not even a plain guess was made for them.
         """
         progress = self._progress
         skip = progress.used if guess is _Guess.PLAIN else progress.explained
@@ -372,7 +348,7 @@ class _Reading:
         place.best_agreement = max(place.best_agreement, share)
         if share < _LEAST_AGREEMENT or (key := hash(grid)) in progress.failed:
             return False
-        if (code := _decoded(grid, place.size)) is None:
+        if (code := decode(grid, place.size)) is None:
             progress.failed.add(key)
             return False
         progress.add(code, place)
@@ -395,7 +371,8 @@ class _Reading:
 
     def _untimed(self, candidate: _Candidate) -> bool:
         """
-        Most of these placements are wrong, so they are not kept for the more costly kinds of guesses.
+        Most of these placements are wrong, so they are not kept for the more costly kinds of
+        guesses.
         """
         if any(finder.support <= CLEAR_SUPPORT for finder in candidate.corners):
             return False
@@ -442,7 +419,7 @@ class _Reading:
         for place in candidate.places:
             if left[guess] <= 0:
                 break
-            if not nearly_fits(self._dark, place):
+            if place.best_agreement < _FIT_AGREEMENT:
                 continue
             left[guess] -= _FIT_COST
             if (better := fitted(self._dark, place)) is None:
@@ -456,124 +433,66 @@ class _Reading:
         return sorted(candidate.places, key=lambda place: -place.best_agreement)[:_WORTHY]
 
 
-def _decoded(grid: bytes, size: int) -> Code | None:
-    for mirrored in (False, True):
-        try:
-            content = decode_modules(grid, size, mirrored)
-        except ValueError:
-            continue
-        if content.payload or content.unknown is not None or content.missing:
-            upright = mirror_image(grid, size) if mirrored else grid
-            modules = [[module > 0 for module in upright[k:k + size]] for k in range(0, len(upright), size)]
-            return Code(content.payload, modules, size_version(size), content.series, content.unknown, content.missing)
-    return None
-
-
 def _transposed(image: Image) -> Image:
     from PIL.Image import Transpose
     return image.transpose(Transpose.TRANSPOSE)
 
 
-def _first_readings(grays: _Grays, dark: Image, progress: _Progress) -> Iterator[_Reading]:
+def _read_dark_and_light(
+    grays: _Grays,
+    dark: Image,
+    progress: _Progress,
+    side: int = 1,
+    least: float = STRONG_SUPPORT,
+) -> list[_Reading]:
     """
-    The dark and the light patterns of a picture, from every row and every column.
+    Reads the dark and the light codes of a dark/light picture. Patterns that less than this share
+    of the lines cross cleanly are of use only to those kinds of evidence that are costly.
     """
-    rows = crossings(dark)
-    columns = crossings(_transposed(dark), turned=True)
+    rows = crossings(dark, least=least)
+    columns = crossings(_transposed(dark), turned=True, least=least)
+    readings = []
     for light in (False, True):
-        yield _Reading(grays[light], dark, rows[light], columns[light], light, progress)
-
-
-def _further_readings(grays: _Grays, dark: Image, progress: _Progress, side: int = 1) -> Iterator[_Reading]:
-    """
-    The patterns of another dark/light picture of the same picture. Only those are of use that rows
-    and columns cross, so columns are read only near a pattern that rows have crossed.
-    """
-    from PIL import ImageChops
-    rows = crossings(dark, least=STRONG_SUPPORT)
-    if not any(rows):
-        return
-    near = ImageChops.multiply(dark, _surroundings(itertools.chain(*rows), dark.size))
-    columns = crossings(_transposed(near), turned=True, least=STRONG_SUPPORT)
-    for light in (False, True):
-        yield _Reading(grays[light], dark, rows[light], columns[light], light, progress, side)
-
-
-def _surroundings(rows: Iterable[Crossing], size: tuple[int, int]) -> Image:
-    """
-    A picture that is white near the patterns that rows have crossed.
-    """
-    from PIL import ImageDraw
-    from PIL.Image import new
-    mask = new('L', size)
-    draw = ImageDraw.Draw(mask)
-    for x, y, width, _ in rows:
-        draw.rectangle((x - width, y - 1.5 * width, x + width, y + 1.5 * width), 255)
-    return mask
-
-
-def _read_all(readings: Iterable[_Reading]) -> list[_Reading]:
-    """
-    Reads each before the next one is made, because what is decoded saves work for the next.
-    """
-    done = []
-    for reading in readings:
+        reading = _Reading(grays[light], dark, rows[light], columns[light], light, progress, side)
         reading.read()
-        done.append(reading)
-    return done
-
-
-def _all_explained(readings: list[_Reading]) -> bool:
-    """
-    Whether these readings show finders, and all of them belong to decoded codes.
-    """
-    return (
-        any(reading.shows_finder() for reading in readings)
-        and not any(reading.unexplained() for reading in readings)
-    )
+        readings.append(reading)
+    return readings
 
 
 def _read_picture(gray: Image, progress: _Progress):
     """
     Reads a picture with two thresholds, because a dim code beside a bright one may show with only
     one of them. It is also read in blocks, because a code with noise or gaps in it may show only
-    there. The next steps are taken until all finders are explained. With no more than two shades,
-    no code is dim, and the second threshold is one of these steps: it can still detach a code from
-    a background that has the colour of its dark modules.
+    there. The next steps are taken until every finder belongs to a decoded code. With no more than
+    two shades, no code is dim, and the second threshold is one of these steps: it can still detach
+    a code from a background that has the colour of its dark modules.
     """
     from PIL import ImageOps
     progress.left.update((guess, guess.limit) for guess in _Guess)
     grays = gray, ImageOps.invert(gray)
     dark = binarize(gray)
-    readings = _read_all(_first_readings(grays, dark, progress))
-    two_shades = gray.getcolors(2) is not None
-
-    def read_by_small_areas():
-        _read_all(_further_readings(grays, binarize_by_small_areas(gray), progress))
-
-    if not two_shades:
-        read_by_small_areas()
+    readings = _read_dark_and_light(grays, dark, progress, least=0.0)
+    if not (two_shades := gray.getcolors(2) is not None):
+        _read_dark_and_light(grays, binarize_by_small_areas(gray), progress)
     for side, blocks in in_blocks(dark):
-        _read_all(_further_readings(grays, blocks, progress, side))
+        _read_dark_and_light(grays, blocks, progress, side)
 
-    def read_smoothed():
-        _read_all(_further_readings(grays, smoothed(dark), progress))
+    def done() -> bool:
+        return (
+            any(reading.shows_finder() for reading in readings)
+            and not any(reading.unexplained() for reading in readings)
+        )
 
-    def read_slanted():
-        for reading in readings:
-            reading.read_slanted()
-
-    def read_weak():
-        for reading in readings:
-            reading.read_weak()
-
-    steps = [read_smoothed, read_slanted, read_weak]
-    if two_shades:
-        steps.insert(1, read_by_small_areas)
-    for step in steps:
-        if _all_explained(readings):
+    if done():
+        return
+    _read_dark_and_light(grays, smoothed(dark), progress)
+    if two_shades and not done():
+        _read_dark_and_light(grays, binarize_by_small_areas(gray), progress)
+    for step in (_Reading.read_slanted, _Reading.read_weak):
+        if done():
             return
-        step()
+        for reading in readings:
+            step(reading)
 
 
 def codes(image: Image) -> list[Code]:

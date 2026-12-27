@@ -20,7 +20,7 @@ from refinery.lib.qr.tables import (
     ALIGNMENT_POSITIONS,
     FINDER_SIZE,
     TIMING_LINE,
-    fixed_modules,
+    function_modules,
     size_version,
     version_size,
 )
@@ -95,19 +95,9 @@ _ALIGNMENT_CLEAR = 215
 The least score of an alignment pattern that moves the modules around it.
 """
 
-_ALIGNMENT_CERTAIN = 240
-"""
-The score from which on an alignment pattern is not looked for elsewhere.
-"""
-
 _ALIGNMENT_TIE = 6
 """
 Places next to the best one are averaged with it if they score at most this much less.
-"""
-
-_FIT_LEAST = 0.7
-"""
-The share of spots in the fixed modules that must be right before a placement is worth a fit.
 """
 
 _FIT_SHIFTS = (0.0, -0.3, 0.3)
@@ -156,6 +146,27 @@ def with_repeated_edges(gray: Image, count: int = _EDGE) -> Image:
         for top, bottom, y, height in down:
             result.paste(gray.crop((left, top, right, bottom)).resize((width, height)), (x, y))
     return result
+
+
+def _projected(
+    image: Image,
+    size: tuple[int, int],
+    rows: list[tuple[float, float, float]],
+    resample: Resampling,
+) -> Image | None:
+    """
+    A picture of this size whose pixel in column `x` and row `y` is taken from the place `(u/w,
+    v/w)`, where each row of the projection gives one of `u`, `v`, and `w` as `a * x + b * y + c`.
+    There is no such picture if its corner lies behind the viewer.
+    """
+    from PIL.Image import Transform
+    (a, b, c), (d, e, f), (g, h, i) = rows
+    if i <= 0:
+        return None
+    flat = a / i, b / i, c / i, d / i, e / i, f / i
+    if g == h == 0:
+        return image.transform(size, Transform.AFFINE, flat, resample, fillcolor=0)
+    return image.transform(size, Transform.PERSPECTIVE, (*flat, g / i, h / i), resample, fillcolor=0)
 
 
 class Layout(abc.ABC):
@@ -262,14 +273,6 @@ class Placement(Layout):
         ]
         self.valid = self.rows[2][2] > 1e-6
 
-    @functools.cached_property
-    def coefficients(self) -> tuple[float, float, float, float, float, float, float, float]:
-        """
-        The projection from modules to the picture as Pillow expects it.
-        """
-        (a, b, c), (d, e, f), (g, h, i) = self.rows
-        return a / i, b / i, c / i, d / i, e / i, f / i, g / i, h / i
-
     def at(self, column: float, row: float) -> tuple[float, float]:
         (a, b, c), (d, e, f), (g, h, i) = self.rows
         w = g * column + h * row + i
@@ -317,20 +320,30 @@ class Placement(Layout):
         return corners, (min(across), min(down), max(across), max(down))
 
     def _straightened(self, image: Image, resample: Resampling, edge: int = 0) -> Image:
-        from PIL.Image import Transform
-        a, b, c, d, e, f, g, h = self.coefficients
-        side = (self.size * _POINTS, self.size * _POINTS)
-        plane = (
-            (a + edge * g) / _POINTS,
-            (b + edge * h) / _POINTS,
-            c + edge,
-            (d + edge * g) / _POINTS,
-            (e + edge * h) / _POINTS,
-            f + edge,
-        )
-        if g == h == 0:
-            return image.transform(side, Transform.AFFINE, plane, resample, fillcolor=0)
-        return image.transform(side, Transform.PERSPECTIVE, (*plane, g / _POINTS, h / _POINTS), resample, fillcolor=0)
+        straight = self.seen(image, self.size, _POINTS, 0, 0, resample, (edge, edge))
+        assert straight is not None
+        return straight
+
+    def seen(
+        self,
+        image: Image,
+        side: int,
+        density: int,
+        left: float,
+        top: float,
+        resample: Resampling,
+        shift: tuple[float, float] = (0, 0),
+    ) -> Image | None:
+        """
+        A square of `side` modules seen from the front with `density` pixels per module, given how
+        many modules it lies from the corner of the code. It is moved in the picture by `shift`.
+        """
+        (a, b, c), (d, e, f), (g, h, i) = self.rows
+        x, y = shift
+        return _projected(image, (side * density, side * density), [
+            (u / density, v / density, u * left + v * top + w)
+            for u, v, w in ((a + x * g, b + x * h, c + x * i), (d + y * g, e + y * h, f + y * i), (g, h, i))
+        ], resample)
 
 
 def _tolerance(count: int) -> float:
@@ -354,19 +367,16 @@ def _timing_rows(
     the picture is a quotient of two functions that are linear in the number of the module and in
     the size, so one projection finds all rows.
     """
-    from PIL.Image import Resampling, Transform
+    from PIL.Image import Resampling
     span = sizes[0] - FINDER_SIZE
     first = FINDER_SIZE + 1 - _FINDER_CENTER
     aside = TIMING_LINE + 0.5 - _FINDER_CENTER
-    (a, b, c), (d, e, f), (g, h, i) = (
+    rows = [
         (q - p, 4 * p, p * (span - 2) + first * (q - p) + aside * (r - p))
         for p, q, r in zip(corner, other, third)
-    )
-    if i <= 0:
-        return b''
-    side = _timing_count(sizes[-1]), len(sizes)
-    plane = a / i, b / i, c / i, d / i, e / i, f / i, g / i, h / i
-    return dark.transform(side, Transform.PERSPECTIVE, plane, Resampling.NEAREST, fillcolor=0).tobytes()
+    ]
+    seen = _projected(dark, (_timing_count(sizes[-1]), len(sizes)), rows, Resampling.NEAREST)
+    return b'' if seen is None else seen.tobytes()
 
 
 def _timing_count(size: int) -> int:
@@ -430,8 +440,8 @@ def _of_likely_sizes(dark: Image, corners: Corners, weights: Weights, timed: boo
 def placements(dark: Image, corners: Corners, tilted: bool = False, timed: bool = True) -> list[Placement]:
     """
     Where a code with these finders may lie, the best guess first. If `tilted` is set, the sizes of
-    the finders tell which of them is farther away. Only sizes whose timing patterns show are offered,
-    unless `timed` is off. The dark parts of the picture must be 255.
+    the finders tell which of them is farther away. Only sizes whose timing patterns show are
+    offered, unless `timed` is off. The dark parts of the picture must be 255.
     """
     weights = UPRIGHT
     if tilted:
@@ -468,27 +478,12 @@ def _alignment_patterns(
     tiles which each hold every pixel of the same phase, so that one filter compares all places.
     """
     from PIL import ImageFilter
-    from PIL.Image import Resampling, Transform, frombytes
+    from PIL.Image import Resampling, frombytes
     left, top = column - _AREA / 2, row - _AREA / 2
-    (a, b, c), (d, e, f), (g, h, i) = place.rows
-    a, b, c = a + shift[0] * g, b + shift[0] * h, c + shift[0] * i
-    d, e, f = d + shift[1] * g, e + shift[1] * h, f + shift[1] * i
-    z = g * left + h * top + i
-    if z <= 0:
-        return []
-    s = 1 / _PHASES
     side = _AREA * _PHASES
-    plane = (
-        a * s / z,
-        b * s / z,
-        (a * left + b * top + c) / z,
-        d * s / z,
-        e * s / z,
-        (d * left + e * top + f) / z,
-        g * s / z,
-        h * s / z,
-    )
-    area = dark.transform((side, side), Transform.PERSPECTIVE, plane, Resampling.BILINEAR, fillcolor=0)
+    area = place.seen(dark, _AREA, _PHASES, left, top, Resampling.BILINEAR, shift=shift)
+    if area is None:
+        return []
     pixels = area.filter(ImageFilter.BoxBlur(1)).tobytes()
     tiles = frombytes('L', (side, side), b''.join([
         pixels[line * side + across:(line + 1) * side:_PHASES]
@@ -583,9 +578,7 @@ class Warp(Layout):
                 continue
             x, y = self.place.at(match.column, match.row)
             best = x + shift[0] - u, y + shift[1] - v
-            if match.score >= _ALIGNMENT_CERTAIN:
-                break
-            score = match.score + 5
+            score = match.score
         if best is None:
             return guesses[0]
         self.found += 1
@@ -644,10 +637,10 @@ class _FixedModules(NamedTuple):
 
 @functools.lru_cache(maxsize=40)
 def _fixed(size: int) -> _FixedModules:
-    modules = list(fixed_modules(size))
+    modules = {place: dark for place, dark in function_modules(size).items() if dark is not None}
     return _FixedModules(
-        operator.itemgetter(*(row * size + column for row, column, _ in modules)),
-        bits_of(dark for _, _, dark in modules),
+        operator.itemgetter(*(row * size + column for row, column in modules)),
+        bits_of(modules.values()),
         len(modules),
     )
 
@@ -665,36 +658,17 @@ def _matching_spots(dark: Image, place: Placement, least: int = 0) -> int:
     How many of three spots in each of the modules that are the same in every code of this size are
     right, or 0 if they are not more than `least`.
     """
-    from PIL.Image import Resampling, Transform
+    from PIL.Image import Resampling
     size = place.size
-    a, b, c, d, e, f, g, h = place.coefficients
     fixed = _fixed(size)
     left = len(_FIT_SHIFTS) * fixed.total - least
     for shift in _FIT_SHIFTS:
-        w = 1 + shift * (g + h)
-        plane = (
-            a / w,
-            b / w,
-            (c + shift * (a + b)) / w,
-            d / w,
-            e / w,
-            (f + shift * (d + e)) / w,
-            g / w,
-            h / w,
-        )
-        seen = dark.transform((size, size), Transform.PERSPECTIVE, plane, Resampling.NEAREST, fillcolor=0)
-        left -= (bits_of(fixed.pick(seen.tobytes())) ^ fixed.shades).bit_count()
-        if left <= 0:
+        seen = place.seen(dark, size, 1, shift, shift, Resampling.NEAREST)
+        if seen is not None:
+            left -= (bits_of(fixed.pick(seen.tobytes())) ^ fixed.shades).bit_count()
+        if seen is None or left <= 0:
             return 0
     return left + least
-
-
-def nearly_fits(dark: Image, place: Placement) -> bool:
-    """
-    Whether enough of the fixed modules show for `fitted` to have a chance, but not all of them.
-    """
-    count = len(_FIT_SHIFTS) * _fixed(place.size).total
-    return _FIT_LEAST * count <= _matching_spots(dark, place) < count
 
 
 def fitted(dark: Image, place: Placement) -> Placement | None:

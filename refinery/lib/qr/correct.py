@@ -26,8 +26,6 @@ def gf_mul(a: int, b: int) -> int:
 
 
 def gf_div(a: int, b: int) -> int:
-    if b == 0:
-        raise ZeroDivisionError
     if a == 0:
         return 0
     return EXP_TABLE[(LOG_TABLE[a] - LOG_TABLE[b]) % 255]
@@ -116,20 +114,15 @@ def rs_find_errors(error_locator: list[int], n: int) -> list[int]:
 def rs_correct(
     data: bytes | bytearray | memoryview,
     nsym: int,
-    capacity: int | None = None,
+    capacity: int,
 ) -> bytearray:
     """
     Perform Reed-Solomon error correction on the given data block.
     The last `nsym` bytes of `data` are the EC codewords.
     Returns the corrected data (without EC codewords) as a bytearray.
-    A block that needs more than `capacity` corrected bytes is refused; by default, this is half
-    of `nsym`, which is as many as the EC codewords can correct.
+    A block that needs more than `capacity` corrected bytes is refused.
     """
     output = bytearray(data)
-    if nsym <= 0:
-        return output
-    if capacity is None:
-        capacity = nsym // 2
     syndromes = rs_calc_syndromes(output, nsym)
     if max(syndromes) == 0:
         return bytearray(output[:len(output) - nsym])
@@ -148,8 +141,6 @@ def rs_correct(
             if j != i:
                 locator_prime = gf_mul(
                     locator_prime, 1 ^ gf_mul(xi_inv, xj))
-        if locator_prime == 0:
-            raise ValueError('could not correct errors')
         magnitude = gf_div(error_eval, locator_prime)
         output[positions[i]] ^= magnitude
     corrected_syndromes = rs_calc_syndromes(output, nsym)
