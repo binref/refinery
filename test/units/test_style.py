@@ -152,7 +152,14 @@ class TestSubstitutionDiscipline(TestUnitBase):
     module object rather than through a `from ... import` is caught too.
     """
 
-    PRIMITIVES = ('_replace_in_parent', 'set_child', 'set_child_list', 'set_body', 'BodyEdit')
+    PRIMITIVES = (
+        '_replace_in_parent',
+        '_replace_each_in_parent',
+        'set_child',
+        'set_child_list',
+        'set_body',
+        'BodyEdit',
+    )
 
     OWNERS = (_RATCHET_OWNER, _SUBSTITUTION_OWNER)
 

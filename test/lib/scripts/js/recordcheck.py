@@ -56,6 +56,7 @@ checking = [True]
 _SITE_FACTS = frozenset({
     ProgramFact.DIRECT_EVAL_SITES,
     ProgramFact.UNREAD_SOURCE_SITES,
+    ProgramFact.TRUSTED_TEXT_SITES,
 })
 
 _VALUE_PARTS = (

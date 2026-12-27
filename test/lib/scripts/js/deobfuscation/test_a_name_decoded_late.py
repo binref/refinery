@@ -133,8 +133,7 @@ _TEXTS_DECODED_AFTER_THE_NAME_HOLDING_THEIR_TIMER_IS_INLINED = {
     ),
 }
 
-#: Programs that hand a function to the global function whose name the program decodes.
-_HANDED_A_FUNCTION = {
+_A_GLOBAL_FUNCTION_OF_A_DECODED_NAME_HANDED_A_FUNCTION = {
     'held by a name': (
         F"function f() {{ console.log(1); }} var r = globalThis[d('%s')]; r(f, 0); {_REVERSE}",
         'tuoemiTtes',
@@ -261,7 +260,7 @@ class TestANameDecodedLate(TestBase):
                     deobfuscation.deobfuscate(ast, trust_eval=not strict)
 
     def test_a_late_timer_handed_a_function_costs_what_any_other_late_function_does(self):
-        for label, (program, timer, other) in _HANDED_A_FUNCTION.items():
+        for label, (program, timer, other) in _A_GLOBAL_FUNCTION_OF_A_DECODED_NAME_HANDED_A_FUNCTION.items():
             with self.subTest(label):
                 self.assertLess(_work_of(program % timer), 1.05 * _work_of(program % other))
 

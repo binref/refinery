@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import re
 
 from typing import Callable
@@ -217,12 +218,14 @@ _DECODED = {
 
 _HANDS_ON_THE_GLOBAL_OBJECT = '(function (w) { w.library = 1; }(globalThis));\n'
 
+_HANDS_ON_THE_GLOBAL_OBJECT_AS_PRINTED = '(function(w) {\n  w.library = 1;\n}(globalThis));'
+
 _READS_AND_WRITES_COMPUTED_KEYS = (
     "(function (w, k) { w['x' + k] = w['y' + k]; }(globalThis, Math.random()));\n"
 )
 
 _BESIDE_OTHER_CODE = {
-    F'{kit}, {beside}': (code + strings + "console.log(D('0x1'));\n", 'y')
+    F'{kit}, {beside}': (code + strings + "console.log(D('0x1'));\n", F"{kept}\nconsole.log('y');", 'y')
     for kit, strings in {
         'a counted rotation': a_variable('5', 'x', 'y') + a_counted_rotation(1) + PLAIN_READING_A_VARIABLE,
         'hexadecimal indexes': a_variable('x', 'y') + PLAIN_READING_A_VARIABLE,
@@ -233,40 +236,56 @@ _BESIDE_OTHER_CODE = {
         'a checksum': a_table('5', 'x', '7', 'y') + PLAIN + a_rotation('parseInt(D(0x0))', 7),
         'an encoding': a_table('Ea', 'Eq') + BASE64_CACHING_IN_AN_OBJECT,
     }.items()
-    for beside, code in {
-        'after code handed the global object': _HANDS_ON_THE_GLOBAL_OBJECT,
-        'after code using the global object under computed keys': _READS_AND_WRITES_COMPUTED_KEYS,
+    for beside, (code, kept) in {
+        'after code handed the global object': (
+            _HANDS_ON_THE_GLOBAL_OBJECT,
+            _HANDS_ON_THE_GLOBAL_OBJECT_AS_PRINTED,
+        ),
+        'after code using the global object under computed keys': (
+            _READS_AND_WRITES_COMPUTED_KEYS,
+            "(function(w, k) {\n  w['x' + k] = w['y' + k];\n}(globalThis, Math.random()));",
+        ),
     }.items()
 }
 
 _BESIDE_OTHER_CODE.update({
     'in a block': (
         F"if (typeof ready === 'undefined') {{\nvar ready = true;\n{_TURNED_ONCE.replace('foo', 'y')}console.log(D('0x1'));\n}}\n",
+        "if (typeof ready === 'undefined') {\n  var ready = true;\n  console.log('y');\n}",
         'y',
     ),
     'in a block, after code handed the global object': (
         F"{_HANDS_ON_THE_GLOBAL_OBJECT}if (typeof ready === 'undefined') {{\nvar ready = true;\n"
         F"{_TURNED_ONCE.replace('foo', 'y')}console.log(D('0x1'));\n}}\n",
+        F"{_HANDS_ON_THE_GLOBAL_OBJECT_AS_PRINTED}\nif (typeof ready === 'undefined') {{\n  var ready = true;\n"
+        "  console.log('y');\n}",
         'y',
     ),
     'after a constructor giving its instances a property named like the accessor': (
         'function P() { var self = this; Object.assign(this, {D: 1}); extend(self, {D: 2}); }\n'
         'function extend(t, s) { for (var k in s) t[k] = s[k]; }\nnew P();\n'
         + _TURNED_ONCE.replace('foo', 'y') + "console.log(D('0x1'));\n",
+        'function P() {\n  Object.assign(this, { D: 1 });\n  extend(this, { D: 2 });\n}\n'
+        'function extend(t, s) {\n  for (var k in s) {\n    t[k] = s[k];\n  }\n}\nnew P();\n'
+        "console.log('y');",
         'y',
     ),
     'after an atob the program brings for a host that has none': (
         "globalThis.atob = globalThis.atob || function (s) { return Buffer.from(s, 'base64').toString('binary'); };\n"
         + a_variable('eA==', 'eQ==') + next(iter(BASE64_THROUGH_THE_HOST.values())) + "console.log(D('0x1'));\n",
+        "globalThis.atob = globalThis.atob || function(s) {\n  return Buffer.from(s, 'base64').toString('binary');\n};\n"
+        "console.log('y');",
         'y',
     ),
     'beside a parseInt of the program that a counted rotation does not call': (
         'function parseInt() { return Math.random() < 2 ? 5 : 0; }\n' + _TURNED_ONCE.replace('foo', 'y')
         + "console.log(parseInt('7'));\nconsole.log(D('0x1'));\n",
+        "function parseInt() {\n  return Math.random() < 2 ? 5 : 0;\n}\nconsole.log(parseInt('7'));\nconsole.log('y');",
         '5\ny',
     ),
     'after a call handed parseInt': (
         'console.log(typeof [].concat(parseInt));\n' + _TURNED_ONCE.replace('foo', 'y') + "console.log(D('0x1'));\n",
+        "console.log(typeof [].concat(parseInt));\nconsole.log('y');",
         'object\ny',
     ),
 })
@@ -616,6 +635,78 @@ _GROWING = {
 }
 
 
+_A_ROTATION_BEHIND_A_COOKIE_CHECK_THAT_DOES_MORE = (
+    _WORDS
+    + a_rotation_behind_a_cookie_check(1).replace("var b = '';", "var b = ''; console.log('checked');")
+    + PLAIN_READING_A_VARIABLE
+    + "console.log(D('0x0'));\n"
+)
+
+_A_ROTATION_BEHIND_A_COOKIE_CHECK_THAT_DOES_MORE_AS_PRINTED = inspect.cleandoc(r"""
+    var A = ['hello', 'world', 'foo'];
+    (function(a, n) {
+      var f = function(k) {
+        while (--k) {
+          a.push(a.shift());
+        }
+      };
+      var g = function() {
+        var h = { 'data': { 'key': 'cookie', 'value': 'timeout' }, 'setCookie': function(r, s, v, o) {
+          o = o || {};
+          var u = s + '=' + v;
+          var w;
+          for (var w = 0x0, l = r.length; w < l; w++) {
+            var x = r[w];
+            u += '; ' + x;
+            var y = r[x];
+            r.push(y);
+            l = r.length;
+            if (y !== true) {
+              u += '=' + y;
+            }
+          }
+          o.cookie = u;
+        }, 'removeCookie': function() {
+          return 'dev';
+        }, 'getCookie': function(p, q) {
+          p = p || function(z) {
+            return z;
+          };
+          var m = p(new RegExp('(?:^|; )' + q.replace(/([.$?*|{}()[]\/+^])/g, '$1') + '=([^;]*)'));
+          var c = function(e, t) {
+            e(++t);
+          };
+          c(f, n);
+          return m ? decodeURIComponent(m[0x1]) : undefined;
+        } };
+        var i = function() {
+          var j = new RegExp('\\w+ *\\(\\) *{\\w+ *[\'|"].+[\'|"];? *}');
+          return j.test(h.removeCookie.toString());
+        };
+        h.updateCookie = i;
+        console.log('checked');
+        var d = h.updateCookie();
+        if (!d) {
+          h.setCookie(['*'], 'counter', 0x1);
+        } else {
+          if (d) {
+            h.getCookie(null, 'counter');
+          } else {
+            h.removeCookie();
+          }
+        }
+      };
+      g();
+    }(A, 1));
+    var D = function(i, k) {
+      i = i - 0x0;
+      var v = A[i];
+      return v;
+    };
+    console.log(D('0x0'));
+""")
+
+
 def _as_scripts(rows):
     return {label: (source, prints(*printed.splitlines())) for label, (source, *_, printed) in rows.items()}
 
@@ -637,10 +728,10 @@ class TestAStringArrayHeldByAVariable(TestBase):
                     self.assertEqual(folded(source, strict=strict), expected)
 
     def test_the_strings_replace_the_calls_beside_other_code(self):
-        for label, (source, _) in _BESIDE_OTHER_CODE.items():
+        for label, (source, expected, _) in _BESIDE_OTHER_CODE.items():
             for strict in BOTH_MODELS:
                 with self.subTest(label=label, strict=strict):
-                    self.assertIn("console.log('y');", [line.strip() for line in folded(source, strict=strict).splitlines()])
+                    self.assertEqual(folded(source, strict=strict), expected)
 
     @requires_node
     def test_every_script_still_prints_what_it_printed(self):
@@ -656,7 +747,9 @@ class TestAStringArrayHeldByAVariable(TestBase):
         for label, program in _GROWING.items():
             with self.subTest(label=label):
                 self.assertWorkGrowsLinearly(
-                    lambda count, program=program: lines_of_a_first_run(program(count), JsStringArrayResolver), 8)
+                    lambda count, program=program: lines_of_a_first_run(program(count), JsStringArrayResolver),
+                    8,
+                )
 
     @requires_node
     def test_a_function_the_host_calls_by_name_answers_it(self):
@@ -746,11 +839,12 @@ class TestAStringArrayHeldByAVariable(TestBase):
                 )
 
     def test_a_rotation_behind_a_cookie_check_that_does_more_keeps_what_it_does(self):
-        rotation = a_rotation_behind_a_cookie_check(1).replace("var b = '';", "var b = ''; console.log('checked');")
         for strict in BOTH_MODELS:
             with self.subTest(strict=strict):
-                result = folded(_WORDS + rotation + PLAIN_READING_A_VARIABLE + "console.log(D('0x0'));\n", strict=strict)
-                self.assertIn("console.log('checked');", result)
+                self.assertEqual(
+                    folded(_A_ROTATION_BEHIND_A_COOKIE_CHECK_THAT_DOES_MORE, strict=strict),
+                    _A_ROTATION_BEHIND_A_COOKIE_CHECK_THAT_DOES_MORE_AS_PRINTED,
+                )
 
     @wontfix('a program that brings an atob brings one that decodes base64')
     def test_an_atob_of_the_program_that_decodes_no_base64(self):
