@@ -5,7 +5,7 @@ import re
 
 from typing import Callable
 
-from test import TestBase, wontfix
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation.string_array_programs import (
     BASE64,
@@ -50,6 +50,8 @@ from refinery.lib.scripts.js.model import JsCallExpression, JsIdentifier, JsScri
 _WORDS = a_variable('hello', 'world', 'foo')
 
 _TURNED_ONCE = _WORDS + a_counted_rotation(1) + PLAIN_READING_A_VARIABLE
+
+_STANDS_IN_THE_SCRIPT_TWICE = (_TURNED_ONCE + "console.log(D('0x0'));\n") * 2
 
 #: A string array of each kind, and what `D(0x1)` reads out of it.
 _STRING_ARRAYS = {
@@ -460,6 +462,7 @@ _PRINTS_THE_SAME = {
         + PLAIN_READING_A_VARIABLE.replace('D', 'E') + "console.log(D('0x0'), E('0x1'));\n",
         'hello\na b',
     ),
+    'a string array that stands in the script twice': (_STANDS_IN_THE_SCRIPT_TWICE, 'world\nworld'),
     'a function handing the index on, called with an effect': (
         _TURNED_ONCE + 'var n = 0x1;\nfunction w(a, b) { return D(a - 0x1, b); }\nconsole.log(w(n++), n);\n', 'world 2'
     ),
@@ -732,6 +735,13 @@ class TestAStringArrayHeldByAVariable(TestBase):
             for strict in BOTH_MODELS:
                 with self.subTest(label=label, strict=strict):
                     self.assertEqual(folded(source, strict=strict), expected)
+
+    @opportunity
+    def test_the_strings_of_a_string_array_that_stands_in_the_script_twice_replace_the_calls(self):
+        self.assertEqual(
+            [folded(_STANDS_IN_THE_SCRIPT_TWICE, strict=strict) for strict in BOTH_MODELS],
+            ["console.log('world');\nconsole.log('world');"] * 2,
+        )
 
     @requires_node
     def test_every_script_still_prints_what_it_printed(self):

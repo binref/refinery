@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from test import TestBase, wontfix
+from test import TestBase, opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation.protective_programs import (
     FACTORY,
@@ -247,6 +247,14 @@ class TestProtectiveCode(TestBase):
             for strict in BOTH_MODELS:
                 with self.subTest(label=label, strict=strict):
                     self.assertEqual(folded(source, strict=strict), _MAIN.strip())
+
+    @opportunity
+    def test_a_guard_called_through_a_wrapper_that_is_declared_is_removed(self):
+        source = (
+            'function w(f, a, b) { return f(a, b); }\n' + FACTORY
+            + F'(function () {{ w(F, this, {_FINDS_NOTHING})(); }}());\n' + _MAIN
+        )
+        self.assertEqual([folded(source, strict=strict) for strict in BOTH_MODELS], [_MAIN.strip()] * 2)
 
     def test_it_is_removed_from_a_function(self):
         for label in (
