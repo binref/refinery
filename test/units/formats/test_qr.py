@@ -911,6 +911,11 @@ class TestQRLibrary(unittest.TestCase):
 
 class TestQRLibraryWork(TestBase):
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        qrlib.load(_enlarged_with_stripes_across_the_light_ring_of_a_finder(_NUMERIC_V1_M, 81, 1))
+
     def test_a_code_whose_finder_ring_is_crossed_by_pixel_wide_stripes_decodes(self):
         image = _enlarged_with_stripes_across_the_light_ring_of_a_finder(_NUMERIC_V1_M, 12, 6)
         self.assertEqual(qrlib.load(image), [b'01234567890123'])
