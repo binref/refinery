@@ -2,8 +2,12 @@ from .. import TestUnitBase
 
 import inspect
 import re
+import unittest.mock
 
 from test.lib.scripts import a_program
+
+from refinery.lib.scripts.js import deobfuscation
+from refinery.units import RefineryPartialResult
 
 
 class TestJsDeobfuscator(TestUnitBase):
@@ -49,6 +53,21 @@ class TestJsDeobfuscator(TestUnitBase):
             F'function f(a{non_joiner}b) {{ return a{non_joiner}b + 1; }} console.log(f(6));'
         ).encode('utf8')
         self.assertEqual('console.log(7);', data | self.load() | str)
+
+    def test_input_whose_names_are_still_decoded_in_the_last_run_gives_a_partial_result(self):
+        data = inspect.cleandoc(
+            """
+            var k = 1;
+            var s = globalThis[d('tuoemiTtes')];
+            s('k = 2', 0);
+            setTimeout(function () { console.log(k); }, 5);
+            function d(s) { return s.split('').reverse().join(''); }
+            """
+        ).encode('utf8')
+        with unittest.mock.patch.object(deobfuscation, '_RUNS', 1):
+            with self.assertRaises(RefineryPartialResult) as context:
+                self.load().process(data)
+        self.assertIn(b'console.log', bytes(context.exception.partial))
 
     def test_host_entrypoint_survives_removal(self):
         """

@@ -5,7 +5,7 @@ import codecs
 
 from refinery.lib.id import guess_text_encoding
 from refinery.lib.scripts import TREE_RECURSION_DEPTH, Node
-from refinery.lib.scripts.pipeline import DeobfuscationTimeout
+from refinery.lib.scripts.pipeline import DeobfuscationLimit
 from refinery.lib.tools import RecursionDepth
 from refinery.lib.types import Param, buf
 from refinery.units import Arg, Chunk, RefineryPartialResult, Unit
@@ -71,7 +71,7 @@ class IterativeDeobfuscator(Unit, abstract=True):
             self.log_info(F'starting round {k}')
             try:
                 changed = self.transform(ast)
-            except DeobfuscationTimeout as error:
+            except DeobfuscationLimit as error:
                 raise AutoDeobfuscationTimeout(_result(), reason=str(error)) from error
             if changed:
                 continue

@@ -65,6 +65,7 @@ from refinery.lib.scripts.js.model import JsScript, JsStringLiteral, JsTemplateE
 from refinery.lib.scripts.js.options import DeobfuscationOptions, ExecutionModel
 from refinery.lib.scripts.js.values import texts_as_long_as
 from refinery.lib.scripts.pipeline import (
+    DeobfuscationLimit,
     DeobfuscationPipeline,
     PipelineObserver,
     TransformerGroup,
@@ -219,7 +220,9 @@ def deobfuscate(
     A key the models cannot read yet is assumed to name nothing under which code may be built or
     run, and a fold may rest on that before a later pass decodes the key. Where a run reveals such a
     key (`refinery.lib.scripts.js.keys.KeyReveals`), its edits are undone and the call runs again,
-    knowing every key revealed so far; see `_Call`. The step budget bounds each of these runs.
+    knowing every key revealed so far; see `_Call`. The step budget bounds each of these runs. A
+    call whose last run still reveals a key raises
+    `refinery.lib.scripts.pipeline.DeobfuscationLimit`.
     """
     options = DeobfuscationOptions(
         execution=execution,
@@ -233,10 +236,24 @@ def deobfuscate(
     return _Call(ast, options, max_steps, _pipeline).deobfuscated(observer)
 
 
-_ROUNDS = 4
+_RUNS = 16
 """
 The most runs one call makes (`_Call`).
 """
+
+_RUNS_ENDING_EARLY = 2
+"""
+How many runs of a call end at the first key they reveal (`_Call`).
+"""
+
+
+class KeysStillRevealed(DeobfuscationLimit):
+    """
+    Raised when the last run a call makes still reveals a key its answers assumed away.
+    """
+
+    def __init__(self):
+        super().__init__(F'names that may run code were still being decoded in run {_RUNS}')
 
 
 class _Call(NamedTuple):
@@ -244,11 +261,14 @@ class _Call(NamedTuple):
     One call of the deobfuscator over *ast* under *options*, which runs *pipeline* with the step
     budget *max_steps*: a run (`_Run`) that reveals a key its answers assumed away under which code
     may be built or run, one no run before it revealed, is undone and made again from the tree the
-    call was given, knowing every key revealed so far; the first run that reveals none is kept, and
-    so is the last one the call makes (`_ROUNDS`), which keeps no journal. The undo gives back every
-    node the same object, and a key is known by its place in the source, which every copy keeps
-    (`refinery.lib.scripts.js.keys.KnownKeys`). What the call knows is kept with the tree, so a later
-    call over it starts from it; what a run that is undone kept with the tree is dropped with it.
+    call was given, knowing every key revealed so far; the first run that reveals none is kept. The
+    first runs (`_RUNS_ENDING_EARLY`) end at the first key they reveal, which is most often the only
+    one; those after them run to their end, so that each learns all it can. The last run the call
+    makes (`_RUNS`) keeps no journal, and one that still reveals a key raises `KeysStillRevealed`
+    over the tree it leaves. The undo gives back every node the same object, and a key is known by
+    its place in the source, which every copy keeps (`refinery.lib.scripts.js.keys.KnownKeys`). What
+    the call knows is kept with the tree, so a later call over it starts from it; what a run that is
+    undone kept with the tree is dropped with it.
     """
     ast: JsScript
     options: DeobfuscationOptions
@@ -262,11 +282,14 @@ class _Call(NamedTuple):
         """
         kept = kept_results(self.ast)
         known: KnownKeys = kept.get(KnownKeys, NO_KNOWN_KEYS)
-        for rounds_left in reversed(range(_ROUNDS)):
+        for number in range(1, _RUNS + 1):
             fork = None if observer is None else observer.fork()
-            run = _Run.over(self.ast, self.options, self.max_steps, self.pipeline, known, bool(rounds_left))
-            if not rounds_left:
+            ends = number <= _RUNS_ENDING_EARLY and number < _RUNS
+            run = _Run.over(self.ast, self.options, self.max_steps, self.pipeline, known, ends)
+            if number == _RUNS:
                 steps = run.deobfuscated(fork)
+                if run.keys.learned() is not None:
+                    raise KeysStillRevealed
             else:
                 before = _KeptBy.now(kept)
                 with journaled() as undo:
@@ -280,7 +303,7 @@ class _Call(NamedTuple):
             if observer is not None and fork is not None:
                 observer.merge(fork)
             return steps
-        raise AssertionError('the last run of a call is always kept')
+        raise AssertionError('the last run of a call is kept or raises')
 
 
 class _KeptBy(NamedTuple):
@@ -353,16 +376,16 @@ class _Run(NamedTuple):
         Run the round as `deobfuscate` describes it, with *observer* called around every pass, and
         return the steps it took. A fold of the run builds texts as long as the text the program
         spells in its literals (`refinery.lib.scripts.js.values.texts_as_long_as`, `_TextSpelled`),
-        so that a payload the program carries is decoded whatever its length. A run that did not
-        end at a reveal looks at every key its answers assumed away once more at its end, on the
-        model of the tree it leaves (`refinery.lib.scripts.js.keys.KeyAssumptions.sweep`).
+        so that a payload the program carries is decoded whatever its length. At its end, wherever
+        that is, the run looks once more at every key its answers assumed away, on the model of the
+        tree it leaves (`refinery.lib.scripts.js.keys.KeyAssumptions.sweep`), so that the run after
+        it knows all this one can tell.
         """
         with texts_as_long_as(_TextSpelled(self.ast)):
             steps = self.to_settlement(0, observer)
             if not self.ended() and not self.models.intrinsic_writes.followable and self.refusals.refused:
                 steps = self.assuming_followed_writes(steps, observer)
-            if not self.ended():
-                self.models.look_at_the_assumed_keys()
+            self.models.look_at_the_assumed_keys()
             return steps
 
     def ended(self) -> bool:

@@ -4593,7 +4593,11 @@ def is_direct_eval_call(node: Node) -> bool:
     return isinstance(callee, JsIdentifier) and callee.name == 'eval'
 
 
-def timer_callee_name(callee: Node | None, assumptions: KeyAssumptions) -> str | None:
+def timer_callee_name(
+    callee: Node | None,
+    assumptions: KeyAssumptions,
+    handed_text: Node | None = None,
+) -> str | None:
     """
     The timer/`execScript` function *callee* names, or `None` when it is not one. A bare identifier
     names the timer directly (`setTimeout(...)`); a member access on a global-object alias
@@ -4615,14 +4619,15 @@ def timer_callee_name(callee: Node | None, assumptions: KeyAssumptions) -> str |
     (`refinery.lib.scripts.js.keys.KnownKeys.names_at`), as the first of them by name where it may
     be more than one, and otherwise as none, which *assumptions* records and checks where it is the
     callee of a call (`refinery.lib.scripts.js.keys.KeyAssumptions.check_callee`):
-    `var s = setTimeout` makes `s('code', 0)` a timer.
+    `var s = setTimeout` makes `s('code', 0)` a timer. A reader to which a timer matters only where
+    the call of it is handed a text gives that call as *handed_text*.
     """
     callee = strip_parens(callee)
     if callee is None:
         return None
     if isinstance(callee, JsMemberExpression):
         if _is_a_named_global_object_base(callee.object):
-            return code_key(callee, STRING_EVAL_NAMES, assumptions)
+            return code_key(callee, STRING_EVAL_NAMES, assumptions, handed_text)
         return None
     if isinstance(callee, JsIdentifier) and callee.name in STRING_EVAL_NAMES:
         return callee.name
@@ -4632,14 +4637,14 @@ def timer_callee_name(callee: Node | None, assumptions: KeyAssumptions) -> str |
         operands = forwarded_operands(callee)
     if operands is not None:
         for operand in operands:
-            if (name := timer_callee_name(operand, assumptions)) is not None:
+            if (name := timer_callee_name(operand, assumptions, handed_text)) is not None:
                 return name
     elif not isinstance(callee, JsIdentifier):
         return None
     if known := assumptions.known.names_at(callee) & STRING_EVAL_NAMES:
         return min(known)
     if (call := call_of(callee)) is not None:
-        assumptions.check_callee(callee, call, STRING_EVAL_NAMES, _timers_spelled)
+        assumptions.check_callee(callee, call, STRING_EVAL_NAMES, _timers_spelled, handed_text is not None)
     return None
 
 
@@ -4651,16 +4656,21 @@ def _timers_spelled(callee: Node) -> frozenset[str]:
     return frozenset() if name is None else frozenset((name,))
 
 
-def _is_string_timer(call: JsCallExpression, assumptions: KeyAssumptions) -> bool:
+def _is_string_timer(
+    call: JsCallExpression,
+    assumptions: KeyAssumptions,
+    only_with_text: bool = False,
+) -> bool:
     """
     Whether *call* is a timer/`execScript` invocation whose first argument is not a function literal,
     so it may evaluate a string of code. The callee may name the timer directly (`setTimeout(...)`) or
     through a global-object alias (`window.setTimeout(...)`), both of which reach the same evaluating
-    global, or be a name an earlier round found holding one (see `timer_callee_name`).
+    global, or be a name an earlier round found holding one (see `timer_callee_name`). A reader that
+    takes a call without a text it can read for one that runs no code sets *only_with_text*.
     """
     if not call.arguments or isinstance(call.arguments[0], (JsFunctionExpression, JsArrowFunctionExpression)):
         return False
-    return timer_callee_name(call.callee, assumptions) is not None
+    return timer_callee_name(call.callee, assumptions, call if only_with_text else None) is not None
 
 
 class TextSite(NamedTuple):
@@ -5217,6 +5227,7 @@ class StoredAnswers:
     direct_eval_sites: dict[Node, list[Node]] = field(default_factory=dict)
     unread_source_sites: dict[Node, list[Node]] = field(default_factory=dict)
     timers_held: dict[Binding, frozenset[str]] = field(default_factory=dict)
+    texts_held: dict[Binding, ArgumentTexts] = field(default_factory=dict)
 
 
 class SemanticModel:
@@ -6554,13 +6565,21 @@ class SemanticModel:
         itself, through the forms that hand a value on (`forwarded_operands`, `_stored_values`),
         and where such a value is a name, those every value the name may hold gives
         (`_values_a_name_may_hold`). The trusting model takes code it has no text of for inert, so
-        a text spelled anywhere a value of the argument may come from is code the call may run.
+        a text spelled anywhere a value of the argument may come from is code the call may run. The
+        answer for a name is found once for the version of the model, as every call passing the name
+        asks it.
         """
+        binding = self.resolve(name) if isinstance(name := strip_parens(argument), JsIdentifier) else None
+        if binding is not None and (known := self._answers.texts_held.get(binding)) is not None:
+            return known
         spelled: dict[str, None] = {}
         held: dict[str, None] = {}
         for value, through_a_name in self._values_through_names(argument):
             (held if through_a_name else spelled).update(dict.fromkeys(code_texts(value, UNHELD)))
-        return ArgumentTexts(tuple(spelled), tuple(held))
+        texts = ArgumentTexts(tuple(spelled), tuple(held))
+        if binding is not None:
+            self._answers.texts_held[binding] = texts
+        return texts
 
     def timers_a_callee_may_be(self, callee: Node) -> frozenset[str]:
         """
@@ -8972,7 +8991,8 @@ class SemanticModel:
         inert, the question `_surface_is_trusted` answers per node, so the whole-program surface
         and the site list lose exactly those and keep the rest. A read of `eval` reading a name as
         global code is a surface here; the name decides whether it stays one
-        (`opaque_reflection_sites`).
+        (`opaque_reflection_sites`). A member read is asked first whether it may read any global,
+        which it does whatever its key comes to, so that nothing is assumed of the key.
         """
         if is_unread_source(node):
             return True
@@ -8982,8 +9002,8 @@ class SemanticModel:
             return self._reads_reflective_intrinsic(node) and not self._surface_is_trusted(node)
         if isinstance(node, JsMemberExpression):
             surface = (
-                _is_reflective_member(node, self.assumed_keys, self._trusted_surface_keys())
-                or self._computed_read_aliases_a_global(node)
+                self._computed_read_aliases_a_global(node)
+                or _is_reflective_member(node, self.assumed_keys, self._trusted_surface_keys())
             )
             return surface and not self._surface_is_trusted(node)
         if isinstance(node, JsCallExpression):
@@ -9458,7 +9478,7 @@ class SemanticModel:
             elif (reading := self._read_construction(call, FUNCTION_KINDS, assumed)) is None:
                 return None
             immediate = call_of(call) is not None
-        elif isinstance(node, JsCallExpression) and _is_string_timer(node, assumed):
+        elif isinstance(node, JsCallExpression) and _is_string_timer(node, assumed, only_with_text=True):
             reading = self._read_evaluation(node, assumed)
             immediate = False
         else:

@@ -17,7 +17,14 @@ from typing import Callable
 from refinery.lib.scripts import AnalysisCache, Node, Transformer
 
 
-class DeobfuscationTimeout(Exception):
+class DeobfuscationLimit(Exception):
+    """
+    Raised when a deobfuscation reaches a bound on its work before it is done. The tree it leaves is
+    a partial result.
+    """
+
+
+class DeobfuscationTimeout(DeobfuscationLimit):
     """
     Raised when the pipeline exceeds the maximum number of transformation steps. The exception
     names the group and the transformer whose change exhausted the budget; with an oscillating
