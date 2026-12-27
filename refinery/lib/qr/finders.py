@@ -47,9 +47,15 @@ _LEAST_WIDTH = 7
 The width in pixels of the smallest finder pattern, with one pixel per module.
 """
 
+_LEAST_MIDDLE = 1.5
+"""
+How many modules wide the inner square of a pattern must appear to at least one of the lines through
+it. Without this, even stripes and rows of dots would have the proportions of a finder pattern.
+"""
+
 _WEAK_KEPT = 2000
 """
-How many crossings with less than `STRONG_SUPPORT` are kept, the best ones first.
+How many crossings with less than `STRONG_SUPPORT` are kept, those with the most clean lines first.
 """
 
 _LOOKS = 240
@@ -74,21 +80,42 @@ The least likeness to a finder pattern, from 0 to 1, for the first look at an ar
 
 _SECOND_LOOK_SCORE = 0.6
 """
-The least likeness to a finder pattern, from 0 to 1, after the area was centred.
+The least likeness to a finder pattern, from 0 to 1, after the area was centred, unless the pattern
+has `CLEAR_SUPPORT`.
+"""
+
+CLEAR_SUPPORT = 0.5
+"""
+The support above which a pattern is a finder even if its area looks less like one, as it does when
+the middle has a colour of its own, or when white around the code hides that its paper is grey. Rows
+or columns alone never give this much.
+"""
+
+_CLEAR_SKEW = 1.15
+"""
+How many times as wide as high a pattern with `CLEAR_SUPPORT` may appear that is a finder even if its
+area does not look like one at all.
 """
 
 _FALLING_SHADES = bytes(range(255, -1, -1))
 
+Hit = tuple[float, int, int]
+"""
+Where one line has five runs with the proportions of a finder pattern: the middle of the third run,
+the width of all five, and the width of the third.
+"""
+
 
 class Finder(NamedTuple):
     """
-    The center of a finder pattern, the width of its modules, all in pixels, and the share of lines
-    that crossed it cleanly.
+    The center of a finder pattern, the width of its modules, all in pixels, the share of lines that
+    crossed it cleanly, and how much its area looks like one, from 0 to 1.
     """
     x: float
     y: float
     module: float
     support: float
+    likeness: float
 
 
 class Crossing(NamedTuple):
@@ -100,6 +127,9 @@ class Crossing(NamedTuple):
     y: float
     width: float
     support: float
+
+    def scaled(self, factor: int) -> Crossing:
+        return Crossing(self.x * factor, self.y * factor, self.width * factor, self.support)
 
 
 class Seed(NamedTuple):
@@ -113,13 +143,13 @@ class Seed(NamedTuple):
     height: float
 
 
-def _patterns_in_line(pixels: bytes) -> tuple[list[tuple[float, int]], list[tuple[float, int]]]:
+def _patterns_in_line(pixels: bytes) -> tuple[list[Hit], list[Hit]]:
     """
-    The places where five runs in a row have the proportions of a finder pattern, as the middle of
-    the third run and the width of all five; those that begin with a dark run, and those that begin
-    with a light one.
+    The places where five runs in a row have the proportions of a finder pattern; those that begin
+    with a dark run, and those that begin with a light one. A line whose first pixel is light has an
+    empty dark run in front of it.
     """
-    edges = []
+    edges = [] if pixels.startswith(b'\1') else [0, 0]
     add = edges.append
     find = pixels.find
     position = find(1)
@@ -133,7 +163,7 @@ def _patterns_in_line(pixels: bytes) -> tuple[list[tuple[float, int]], list[tupl
         return [], []
     add(len(pixels))
     found = [
-        (k, (c + d) / 2, total)
+        (k, ((c + d) / 2, total, d - c))
         for k, a, b, c, d, e, f in zip(itertools.count(), edges, edges[1:], edges[2:], edges[3:], edges[4:], edges[5:])
         if (least := 3 * (total := f - a)) < 70 * (b - a) < (most := 17 * total)
         and least < 70 * (c - b) < most
@@ -142,46 +172,49 @@ def _patterns_in_line(pixels: bytes) -> tuple[list[tuple[float, int]], list[tupl
         and 3 * least < 70 * (d - c) < 3 * most
         and total >= _LEAST_WIDTH
     ]
-    return [(x, n) for k, x, n in found if not k & 1], [(x, n) for k, x, n in found if k & 1]
+    return [hit for k, hit in found if not k & 1], [hit for k, hit in found if k & 1]
 
 
 class _Group:
     """
-    Crossings of one pattern by lines next to each other.
+    Crossings of one pattern by lines next to each other, and the widest third run in any of them.
     """
-    __slots__ = 'place', 'line', 'width', 'count', 'places', 'lines', 'widths', 'until'
+    __slots__ = 'place', 'width', 'places', 'lines', 'widths', 'middle', 'until'
 
-    def __init__(self, place: float, line: int, width: int, until: float):
-        self.place = place
-        self.line = line
-        self.width = width
-        self.count = 1
-        self.places = place
-        self.lines = line
-        self.widths = width
+    def __init__(self, hit: Hit, lines: range, until: float):
+        self.place, self.width, self.middle = hit
+        self.places, self.widths = self.place * len(lines), self.width * len(lines)
+        self.lines = list(lines)
         self.until = until
 
-    def add(self, place: float, line: int, width: int, until: float):
-        self.place = place
-        self.line = line
-        self.width = width
-        self.count += 1
-        self.places += place
-        self.lines += line
-        self.widths += width
+    def add(self, hit: Hit, lines: range, until: float):
+        self.place, self.width, middle = hit
+        self.places += self.place * len(lines)
+        self.lines.extend(lines)
+        self.widths += self.width * len(lines)
+        self.middle = max(self.middle, middle)
         self.until = until
 
 
 _place_of = operator.attrgetter('place')
-_support_of = operator.attrgetter('support')
+_likeness_of = operator.attrgetter('likeness')
+
+
+def _clean_lines(pattern: Crossing | Seed) -> float:
+    """
+    A measure of how many lines crossed a pattern cleanly. On a page of text, every line through a
+    letter may do so, but a letter has only a few of them.
+    """
+    return pattern.support * pattern.width
 
 
 class _Crossings:
     """
     The crossings of the same pattern by neighbouring lines as one: the mean place along the lines,
-    the mean line, the mean width, and the share of the lines through the inner square that crossed
+    the median line, the mean width, and the share of the lines through the inner square that crossed
     cleanly. The first two change places if the lines are `turned`. Crossings with less support than
-    `least` are dropped.
+    `least` are dropped. Modules next to a finder can look like its middle to a few more lines: these
+    move the mean of the lines, but hardly their median.
     """
     def __init__(self, turned: bool, least: float):
         self.turned = turned
@@ -191,11 +224,12 @@ class _Crossings:
         self._live: list[_Group] = []
 
     def _finish(self, group: _Group):
-        count = group.count
+        lines = group.lines
+        count = len(lines)
         support = count * count * FINDER_SIZE / max(count, 3 * group.widths)
-        if support < self.least:
+        if support < self.least or group.middle * FINDER_SIZE * count < _LEAST_MIDDLE * group.widths:
             return
-        x, y = group.places / count, group.lines / count + 0.5
+        x, y = group.places / count, (lines[(count - 1) // 2] + lines[count // 2] + 1) / 2
         if self.turned:
             x, y = y, x
         crossing = Crossing(x, y, group.widths / count, support)
@@ -204,30 +238,34 @@ class _Crossings:
             return
         self._weak.append(crossing)
         if len(self._weak) >= 2 * _WEAK_KEPT:
-            self._weak.sort(key=_support_of, reverse=True)
+            self._weak.sort(key=_clean_lines, reverse=True)
             del self._weak[_WEAK_KEPT:]
 
-    def add(self, line: int, hits: list[tuple[float, int]]):
+    def add(self, lines: range, hits: list[Hit]):
+        """
+        Lines next to each other that are equal, and what they hit.
+        """
         live = []
         for group in self._live:
-            if group.until >= line:
+            if group.until >= lines[0]:
                 live.append(group)
             else:
                 self._finish(group)
         live.sort(key=_place_of)
         places = [group.place for group in live]
         fresh = []
-        for x, width in hits:
+        for hit in hits:
+            x, width, _ = hit
             reach, close = (width / 7, width / 5) if width > 10 else (1.5, 2)
-            until = line + (width / 3.5 if width > 7 else 2)
+            until = lines[-1] + (width / 3.5 if width > 7 else 2)
             first = bisect_left(places, x - reach)
             for k in range(first, bisect_right(places, x + reach, first)):
                 group = live[k]
-                if group.line != line and -close <= group.width - width <= close:
-                    group.add(x, line, width, until)
+                if group.lines[-1] < lines[0] and -close <= group.width - width <= close:
+                    group.add(hit, lines, until)
                     break
             else:
-                fresh.append(_Group(x, line, width, until))
+                fresh.append(_Group(hit, lines, until))
         self._live = live + fresh
 
     def all(self) -> list[Crossing]:
@@ -244,15 +282,12 @@ def crossings(dark: Image, turned: bool = False, least: float = 0.0) -> tuple[li
     and set `turned`.
     """
     both = _Crossings(turned, least), _Crossings(turned, least)
-    last = None
-    found = [], []
-    for line, row in enumerate(rows_of(dark)):
-        if row != last:
-            found = _patterns_in_line(row)
-            last = row
-        for shade, hits in zip(both, found):
+    end = 0
+    for row, same in itertools.groupby(rows_of(dark)):
+        start, end = end, end + len(list(same))
+        for shade, hits in zip(both, _patterns_in_line(row)):
             if hits:
-                shade.add(line, hits)
+                shade.add(range(start, end), hits)
     return both[0].all(), both[1].all()
 
 
@@ -312,8 +347,8 @@ def _look(gray: Image, x: float, y: float, width: float, height: float) -> tuple
     if left >= 0 and top >= 0 and right <= gray.width and bottom <= gray.height:
         cells = gray.resize((_GRID, _GRID), Resampling.BOX, (left, top, right, bottom)).tobytes()
     else:
-        cells = gray.transform((_GRID, _GRID), Transform.AFFINE, (
-            width / _GRID, 0, left, 0, height / _GRID, top), Resampling.BILINEAR, fillcolor=255).tobytes()
+        box = width / _GRID, 0, left, 0, height / _GRID, top
+        cells = gray.transform((_GRID, _GRID), Transform.AFFINE, box, Resampling.BILINEAR, fillcolor=255).tobytes()
     order = sorted(cells)
     dark, light = order[len(order) // 8], order[-len(order) // 8]
     if (span := light - dark) < _LEAST_SPAN:
@@ -337,16 +372,19 @@ def _look(gray: Image, x: float, y: float, width: float, height: float) -> tuple
 
 def settle(gray: Image, seed: Seed) -> Finder | None:
     """
-    The dark finder pattern at this place, if the area there looks like one.
+    The dark finder pattern at this place, if the area there looks like one, or if the rows and the
+    columns that cross it leave no doubt.
     """
-    if (first := _look(gray, seed.x, seed.y, seed.width, seed.height)) is None:
-        return None
-    if (again := _look(gray, first[1], first[2], seed.width, seed.height)) is None:
-        return None
-    score, x, y = again
-    if score < _SECOND_LOOK_SCORE:
-        return None
-    return Finder(x, y, math.sqrt(seed.width * seed.height) / FINDER_SIZE, seed.support)
+    support, x, y, width, height = seed
+    first = _look(gray, x, y, width, height)
+    again = first and _look(gray, first[1], first[2], width, height)
+    if again is not None:
+        likeness, x, y = again
+        found = likeness >= _SECOND_LOOK_SCORE or support > CLEAR_SUPPORT
+    else:
+        likeness = 0.0
+        found = support > CLEAR_SUPPORT and max(width, height) <= _CLEAR_SKEW * min(width, height)
+    return Finder(x, y, math.sqrt(width * height) / FINDER_SIZE, support, likeness) if found else None
 
 
 class Evidence(enum.Enum):
@@ -375,7 +413,7 @@ class FinderSearch:
         self.gray = gray
         self.rows = rows
         self.columns = columns
-        self._settled: dict[tuple[float, float, float, float], Finder | None] = {}
+        self._settled: dict[Seed, Finder | None] = {}
 
     @functools.cached_property
     def _crossed(self) -> list[Seed]:
@@ -386,18 +424,19 @@ class FinderSearch:
         return sorted(self._pairs(_FAINT_SUPPORT, _SLANT, slanted=True), reverse=True)
 
     @functools.cached_property
-    def _single(self) -> list[Seed]:
-        return sorted((
+    def _any(self) -> list[Seed]:
+        single = (
             Seed(min(1.0, crossing.support) / 2, crossing.x, crossing.y, crossing.width, crossing.width)
             for crossing in itertools.chain(self.rows, self.columns)
-        ), reverse=True)
+        )
+        return sorted(itertools.chain(self._crossed, single), key=_clean_lines, reverse=True)
 
     def _seeds(self, evidence: Evidence) -> Iterable[Seed]:
         if evidence is Evidence.CROSSED:
             return self._crossed
         if evidence is Evidence.SLANTED:
             return self._slanted
-        return heapq.merge(self._crossed, self._single, reverse=True)
+        return self._any
 
     def _pairs(self, least: float, skew: float, slanted: bool = False) -> Iterator[Seed]:
         """
@@ -435,11 +474,19 @@ class FinderSearch:
         """
         return self._distinct(self._seeds(evidence), skip, limit)
 
+    def likeliest_finders(self, skip: Callable[[float, float], bool], count: int) -> list[Finder]:
+        """
+        The finder patterns whose area looks most like one, whatever speaks for them, except for
+        those at the places to `skip`.
+        """
+        found = self._distinct(self._seeds(Evidence.ANY), skip, _LOOKS)
+        return heapq.nlargest(count, found, key=_likeness_of)
+
     def any_finder(self, skip: Callable[[float, float], bool]) -> bool:
         """
         Whether there is any finder pattern that is not at a place to `skip`.
         """
-        return any(self._distinct(seeds, skip, 1) for seeds in (self._single, self._slanted))
+        return any(self._distinct(seeds, skip, 1) for seeds in (self._any, self._slanted))
 
     def _distinct(
         self,
@@ -466,10 +513,9 @@ class FinderSearch:
             if skip(x, y):
                 continue
             looks += 1
-            if (key := seed[1:]) not in self._settled:
-                self._settled[key] = settle(self.gray, seed)
-            if (finder := self._settled[key]) is not None:
-                finder = finder._replace(support=seed.support)
+            if seed not in self._settled:
+                self._settled[seed] = settle(self.gray, seed)
+            if (finder := self._settled[seed]) is not None:
                 found.append(finder)
                 insort(places, (finder.x, finder))
         return found

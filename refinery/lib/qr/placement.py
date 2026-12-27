@@ -115,6 +115,11 @@ _FIT_SHIFTS = (0.0, -0.3, 0.3)
 The spots in each fixed module that a fit compares, as distances from its center in modules.
 """
 
+_EDGE = 64
+"""
+How many pixels beyond the edge of a picture have the shade of the nearest one in it.
+"""
+
 _HIGH_SCORES = re.compile(b'[%c-\xFF]' % _ALIGNMENT_LEAST)
 
 _AREA_PLACES = [
@@ -138,6 +143,21 @@ The mean over the 25 points of a module is at least 51 if five of the nine in it
 """
 
 
+def with_repeated_edges(gray: Image, count: int = _EDGE) -> Image:
+    """
+    The picture with its outermost pixels repeated `count` times on every side.
+    """
+    from PIL.Image import new
+    across, down = (
+        ((0, 1, 0, count), (0, side, count, side), (side - 1, side, side + count, count)) for side in gray.size
+    )
+    result = new('L', (gray.width + 2 * count, gray.height + 2 * count))
+    for left, right, x, width in across:
+        for top, bottom, y, height in down:
+            result.paste(gray.crop((left, top, right, bottom)).resize((width, height)), (x, y))
+    return result
+
+
 class Layout(abc.ABC):
     """
     Where each module of a code lies in a picture.
@@ -152,9 +172,10 @@ class Layout(abc.ABC):
         """
 
     @abc.abstractmethod
-    def _straightened(self, image: Image, resample: Resampling) -> Image:
+    def _straightened(self, image: Image, resample: Resampling, edge: int = 0) -> Image:
         """
-        The code alone, seen from the front, with `_POINTS` pixels per module.
+        The code alone, seen from the front, with `_POINTS` pixels per module. The image may have an
+        `edge` around the picture.
         """
 
     def sampled(self, dark: Image, middles: bool) -> bytes:
@@ -180,12 +201,17 @@ class Layout(abc.ABC):
         """
         The modules as one byte each, by their mean shade: dark when it is nearer to the darkest
         than to the lightest module around. With `sharpen`, what a blur took from the modules
-        next to each one is given back first.
+        next to each one is given back first. Paper beside the code counts as being as light as the
+        lightest module nearby. The picture must have repeated edges, so that a module that the edge
+        cuts keeps its shade.
         """
         from PIL import ImageChops, ImageFilter
         means = self._mean_shades(gray)
         if sharpen:
-            means = means.filter(ImageFilter.Kernel((3, 3), [-1, -3, -1, -3, 32, -3, -1, -3, -1], 16))
+            framed = with_repeated_edges(means.filter(ImageFilter.MaxFilter(5)), 1)
+            framed.paste(means, (1, 1))
+            framed = framed.filter(ImageFilter.Kernel((3, 3), [-1, -3, -1, -3, 32, -3, -1, -3, -1], 16))
+            means = framed.crop((1, 1, self.size + 1, self.size + 1))
         darkest = means.filter(ImageFilter.MinFilter(5))
         lightest = means.filter(ImageFilter.MaxFilter(5))
         middle = ImageChops.add(darkest, lightest, 2)
@@ -195,7 +221,7 @@ class Layout(abc.ABC):
         from PIL import ImageFilter
         from PIL.Image import Resampling
         if self._means is None:
-            points = self._straightened(gray, Resampling.BILINEAR)
+            points = self._straightened(gray, Resampling.BILINEAR, _EDGE)
             points = points.filter(ImageFilter.Kernel((3, 3), [1] * 9, 9))
             self._means = points.resize((self.size, self.size), Resampling.NEAREST)
         return self._means
@@ -290,11 +316,18 @@ class Placement(Layout):
         across, down = zip(*corners)
         return corners, (min(across), min(down), max(across), max(down))
 
-    def _straightened(self, image: Image, resample: Resampling) -> Image:
+    def _straightened(self, image: Image, resample: Resampling, edge: int = 0) -> Image:
         from PIL.Image import Transform
         a, b, c, d, e, f, g, h = self.coefficients
         side = (self.size * _POINTS, self.size * _POINTS)
-        plane = a / _POINTS, b / _POINTS, c, d / _POINTS, e / _POINTS, f
+        plane = (
+            (a + edge * g) / _POINTS,
+            (b + edge * h) / _POINTS,
+            c + edge,
+            (d + edge * g) / _POINTS,
+            (e + edge * h) / _POINTS,
+            f + edge,
+        )
         if g == h == 0:
             return image.transform(side, Transform.AFFINE, plane, resample, fillcolor=0)
         return image.transform(side, Transform.PERSPECTIVE, (*plane, g / _POINTS, h / _POINTS), resample, fillcolor=0)
@@ -331,8 +364,9 @@ def _timing_rows(
     )
     if i <= 0:
         return b''
-    return dark.transform((_timing_count(sizes[-1]), len(sizes)), Transform.PERSPECTIVE, (
-        a / i, b / i, c / i, d / i, e / i, f / i, g / i, h / i), Resampling.NEAREST, fillcolor=0).tobytes()
+    side = _timing_count(sizes[-1]), len(sizes)
+    plane = a / i, b / i, c / i, d / i, e / i, f / i, g / i, h / i
+    return dark.transform(side, Transform.PERSPECTIVE, plane, Resampling.NEAREST, fillcolor=0).tobytes()
 
 
 def _timing_count(size: int) -> int:
@@ -360,9 +394,10 @@ def _timing_errors(dark: Image, corners: Corners, sizes: range, weights: Weights
     return result
 
 
-def _of_likely_sizes(dark: Image, corners: Corners, weights: Weights) -> list[Placement]:
+def _of_likely_sizes(dark: Image, corners: Corners, weights: Weights, timed: bool) -> list[Placement]:
     """
-    Placements for the sizes of a code whose timing patterns show, the best first.
+    Placements for the sizes of a code whose timing patterns show, the best first, or, if they are
+    not `timed`, for the one size that agrees best with the finders.
     """
     a, b, c = corners
     area = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
@@ -378,25 +413,32 @@ def _of_likely_sizes(dark: Image, corners: Corners, weights: Weights) -> list[Pl
     if not sizes:
         return []
     sizes = range(sizes[0], sizes[-1] + 1, 4)
+
+    def distance(size: int) -> float:
+        return abs((size - version_size(0)) / 4 - estimate)
+
+    if not timed:
+        return [Placement(corners, min(sizes, key=distance), weights)]
     ranked = sorted(
-        (errors, abs((size - version_size(0)) / 4 - estimate), size)
+        (errors, distance(size), size)
         for size, errors in zip(sizes, _timing_errors(dark, corners, sizes, weights))
         if errors < 1
     )
     return [Placement(corners, size, weights) for _, _, size in ranked[:_VERSIONS_KEPT]]
 
 
-def placements(dark: Image, corners: Corners, tilted: bool = False) -> list[Placement]:
+def placements(dark: Image, corners: Corners, tilted: bool = False, timed: bool = True) -> list[Placement]:
     """
     Where a code with these finders may lie, the best guess first. If `tilted` is set, the sizes of
-    the finders tell which of them is farther away. The dark parts of the picture must be 255.
+    the finders tell which of them is farther away. Only sizes whose timing patterns show are offered,
+    unless `timed` is off. The dark parts of the picture must be 255.
     """
     weights = UPRIGHT
     if tilted:
         nearest, right, below = ((f.module / corners.shared.module) ** (-2 / 3) for f in corners)
         weights = nearest, right, below
     result = []
-    for place in _of_likely_sizes(dark, corners, weights):
+    for place in _of_likely_sizes(dark, corners, weights, timed):
         if (better := _aligned(dark, place)) is not None:
             result.append(better)
         result.append(place)
@@ -436,7 +478,7 @@ def _alignment_patterns(
         return []
     s = 1 / _PHASES
     side = _AREA * _PHASES
-    area = dark.transform((side, side), Transform.PERSPECTIVE, (
+    plane = (
         a * s / z,
         b * s / z,
         (a * left + b * top + c) / z,
@@ -445,7 +487,8 @@ def _alignment_patterns(
         (d * left + e * top + f) / z,
         g * s / z,
         h * s / z,
-    ), Resampling.BILINEAR, fillcolor=0)
+    )
+    area = dark.transform((side, side), Transform.PERSPECTIVE, plane, Resampling.BILINEAR, fillcolor=0)
     pixels = area.filter(ImageFilter.BoxBlur(1)).tobytes()
     tiles = frombytes('L', (side, side), b''.join([
         pixels[line * side + across:(line + 1) * side:_PHASES]
@@ -534,8 +577,8 @@ class Warp(Layout):
         best = None
         score = _ALIGNMENT_CLEAR - 1
         for shift in guesses:
-            match = _nearest_alignment_pattern(
-                _alignment_patterns(dark, self.place, column, row, shift), column, row, 8)
+            matches = _alignment_patterns(dark, self.place, column, row, shift)
+            match = _nearest_alignment_pattern(matches, column, row, 8)
             if match is None or match.score <= score:
                 continue
             x, y = self.place.at(match.column, match.row)
@@ -566,18 +609,20 @@ class Warp(Layout):
             y += share * dy
         return x, y
 
-    def _straightened(self, image: Image, resample: Resampling) -> Image:
+    def _straightened(self, image: Image, resample: Resampling, edge: int = 0) -> Image:
         from PIL.Image import Transform
         lines = [*range(0, self.size, 6), self.size]
-        nodes = {(u, v): self.at(u, v) for u in lines for v in lines}
-        return image.transform((self.size * _POINTS, self.size * _POINTS), Transform.MESH, [
+        nodes = {(u, v): (x + edge, y + edge) for u in lines for v in lines for x, y in (self.at(u, v),)}
+        mesh = [
             (
                 (left * _POINTS, top * _POINTS, right * _POINTS, bottom * _POINTS),
                 (*nodes[left, top], *nodes[left, bottom], *nodes[right, bottom], *nodes[right, top]),
             )
             for left, right in zip(lines, lines[1:])
             for top, bottom in zip(lines, lines[1:])
-        ], resample, fillcolor=0)
+        ]
+        side = self.size * _POINTS
+        return image.transform((side, side), Transform.MESH, mesh, resample, fillcolor=0)
 
 
 def can_warp(place: Placement) -> bool:
@@ -627,7 +672,7 @@ def _matching_spots(dark: Image, place: Placement, least: int = 0) -> int:
     left = len(_FIT_SHIFTS) * fixed.total - least
     for shift in _FIT_SHIFTS:
         w = 1 + shift * (g + h)
-        seen = dark.transform((size, size), Transform.PERSPECTIVE, (
+        plane = (
             a / w,
             b / w,
             (c + shift * (a + b)) / w,
@@ -636,7 +681,8 @@ def _matching_spots(dark: Image, place: Placement, least: int = 0) -> int:
             (f + shift * (d + e)) / w,
             g / w,
             h / w,
-        ), Resampling.NEAREST, fillcolor=0)
+        )
+        seen = dark.transform((size, size), Transform.PERSPECTIVE, plane, Resampling.NEAREST, fillcolor=0)
         left -= (bits_of(fixed.pick(seen.tobytes())) ^ fixed.shades).bit_count()
         if left <= 0:
             return 0
@@ -668,8 +714,9 @@ def fitted(dark: Image, place: Placement) -> Placement | None:
             for dx, dy in ((reach, 0), (-reach, 0), (0, reach), (0, -reach)):
                 moved = points.copy()
                 moved[k] = points[k][0] + dx, points[k][1] + dy
-                corners = Corners(*(
-                    finder._replace(x=x, y=y) for finder, (x, y) in zip(place.corners, moved)))
+                corners = Corners(
+                    *(finder._replace(x=x, y=y) for finder, (x, y) in zip(place.corners, moved))
+                )
                 trial = Placement(corners, place.size).through(*moved[-1], far)
                 if trial is not None and (value := _matching_spots(dark, trial, best)) > best:
                     best, place, points = value, trial, moved

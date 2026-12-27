@@ -5,10 +5,15 @@ import io
 import tracemalloc
 import unittest
 
+from typing import TYPE_CHECKING
+
 import refinery.lib.qr as qrlib
 
 from ... import TestBase, lines_executed
 from .. import TestUnitBase
+
+if TYPE_CHECKING:
+    from PIL.Image import Image
 
 _NUMERIC_V1_M = (
     'iVBORw0KGgoAAAANSUhEUgAAABcAAAAXAQAAAADIUekNAAAAZ0lEQVR4nAFcAKP/Af8A/wCAwgIC'
@@ -323,7 +328,7 @@ def _build_synthetic_qr(
     return modules
 
 
-def _picture_of(modules: list[list[bool]]):
+def _picture_of(modules: list[list[bool]]) -> Image:
     from PIL import Image, ImageOps
     size = len(modules)
     image = Image.frombytes('L', (size, size), bytes(0 if dark else 255 for row in modules for dark in row))
@@ -660,7 +665,7 @@ class TestQRLibrary(unittest.TestCase):
                 self.assertEqual(qrlib.load(self._opened(data)), [indicator + b'hello'])
 
     @staticmethod
-    def _opened(data: bytes):
+    def _opened(data: bytes) -> Image:
         from PIL import Image
         return Image.open(io.BytesIO(data))
 

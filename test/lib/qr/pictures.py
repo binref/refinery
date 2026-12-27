@@ -71,14 +71,18 @@ def _enlarged(image: Image, scale: int) -> Image:
     return image.resize((image.width * scale, image.height * scale), Resampling.NEAREST)
 
 
-def _transformed(image: Image, across: tuple[float, float, float], down: tuple[float, float, float], depth: tuple[float, float]):
+def _transformed(
+    image: Image,
+    across: tuple[float, float, float],
+    down: tuple[float, float, float],
+    depth: tuple[float, float],
+) -> Image:
     width, height = image.size
     a, b, c = across
     d, e, f = down
     g, h = depth
-    return image.transform(image.size, Transform.PERSPECTIVE, (
-        a, b * width / height, c * width, d * height / width, e, f * height, g / width, h / height
-    ), Resampling.BICUBIC, fillcolor=WHITE)
+    plane = a, b * width / height, c * width, d * height / width, e, f * height, g / width, h / height
+    return image.transform(image.size, Transform.PERSPECTIVE, plane, Resampling.BICUBIC, fillcolor=WHITE)
 
 
 def _noise(size: tuple[int, int], deviation: float) -> Image:
@@ -103,10 +107,28 @@ def resized(code: str) -> Image:
     return image.resize((side, side), Resampling.BICUBIC)
 
 
+def enlarged_unevenly(code: str) -> Image:
+    image = drawn(code, 1)
+    side = round(image.width * 1.74)
+    return image.resize((side, side), Resampling.NEAREST)
+
+
 def compressed(code: str) -> Image:
     stream = io.BytesIO()
     drawn(code, 4).convert('RGB').save(stream, 'JPEG', quality=20)
     return PIL.Image.open(stream)
+
+
+def blurred_by_half_a_module_and_compressed(code: str) -> Image:
+    stream = io.BytesIO()
+    image = drawn(code, 3).filter(ImageFilter.GaussianBlur(1.5))
+    with_shades_between(image, 30, 230).save(stream, 'JPEG', quality=40)
+    return PIL.Image.open(stream)
+
+
+def blurred_and_cut_by_half_a_module(code: str) -> Image:
+    image = drawn(code, 4, 0).filter(ImageFilter.GaussianBlur(2))
+    return image.crop((2, 2, image.width - 2, image.height - 2))
 
 
 def turned_by_a_quarter(code: str) -> Image:
@@ -125,6 +147,14 @@ def inverted(code: str) -> Image:
     return ImageOps.invert(drawn(code, 3))
 
 
+def inverted_without_a_margin(code: str) -> Image:
+    return ImageOps.invert(drawn(code, 3, 0))
+
+
+def without_a_margin_on_a_black_page(code: str, scale: int) -> Image:
+    return ImageOps.expand(drawn(code, scale, 0), 32, BLACK)
+
+
 def mirrored(code: str) -> Image:
     return ImageOps.mirror(drawn(code, 3))
 
@@ -137,6 +167,43 @@ def clear_except(mask: Image, shade: int) -> Image:
     image = PIL.Image.new('RGBA', mask.size, (0, 0, 0, 0))
     image.paste((shade, shade, shade, 255), (0, 0), mask)
     return image
+
+
+def with_a_clear_margin(code: str) -> Image:
+    scale, margin = 3, 4
+    image = drawn(code, scale, margin).convert('RGBA')
+    image.putalpha(0)
+    image.paste(drawn(code, scale, 1).convert('RGBA'), ((margin - 1) * scale, (margin - 1) * scale))
+    return image
+
+
+def on_a_background(image: Image, shade: int) -> Image:
+    background = PIL.Image.new('RGBA', image.size, (shade, shade, shade, 255))
+    background.alpha_composite(image)
+    return background.convert('L')
+
+
+def with_an_alpha_channel_that_was_never_set(code: str) -> Image:
+    image = drawn(code, 4).convert('RGBA')
+    image.putalpha(0)
+    return image
+
+
+def almost_clear(code: str, alpha: int) -> Image:
+    image = with_shades(drawn(code, 4), 110, 150).convert('RGBA')
+    image.putalpha(alpha)
+    return image
+
+
+def hidden_in_the_clear_part(code: str) -> Image:
+    image = drawn(code, 4).convert('RGBA')
+    image.putalpha(PIL.Image.linear_gradient('L').resize(image.size).point([0] * 230 + [255] * 26))
+    return image
+
+
+def on_grey_paper_turned_by_45_degrees_on_white(code: str, shade: int = 150) -> Image:
+    paper = with_shades(drawn(code, 8, 0), 0, shade)
+    return paper.rotate(45, Resampling.BICUBIC, expand=True, fillcolor=WHITE)
 
 
 def coloured(code: str) -> Image:
@@ -165,8 +232,8 @@ def _finder_corners(size: int) -> list[tuple[int, int]]:
     return [(0, 0), (size - 7, 0), (0, size - 7)]
 
 
-def with_dots_for_modules(code: str) -> Image:
-    scale, margin, gap = 8, 4, 0.7
+def with_dots_for_modules(code: str, scale: int = 8, gap: float = 0.7) -> Image:
+    margin = 4
     grid = modules(code)
     image = PIL.Image.new('L', ((grid.width + 2 * margin) * scale, (grid.width + 2 * margin) * scale), WHITE)
     pen = ImageDraw.Draw(image)
@@ -191,8 +258,47 @@ def with_round_finders(code: str) -> Image:
         pen.rectangle((left, top, left + 7 * scale - 1, top + 7 * scale - 1), fill=WHITE)
         for inset, fill in ((0, BLACK), (1, WHITE), (2, BLACK)):
             near, far = inset * scale, (7 - inset) * scale - 1
-            pen.rounded_rectangle(
-                (left + near, top + near, left + far, top + far), 2 * scale * (7 - 2 * inset) / 7, fill=fill)
+            box = left + near, top + near, left + far, top + far
+            pen.rounded_rectangle(box, 2 * scale * (7 - 2 * inset) / 7, fill=fill)
+    return image
+
+
+def with_coloured_squares_in_the_finders(code: str, colour: tuple[int, int, int]) -> Image:
+    scale, margin = 6, 4
+    image = drawn(code, scale, margin).convert('RGB')
+    pen = ImageDraw.Draw(image)
+    for x, y in _finder_corners(modules(code).width):
+        left, top = (x + 2 + margin) * scale, (y + 2 + margin) * scale
+        pen.rectangle((left, top, left + 3 * scale - 1, top + 3 * scale - 1), fill=colour)
+    return image
+
+
+def with_gaps_between_the_modules(code: str, scale: int) -> Image:
+    image = drawn(code, scale)
+    pen = ImageDraw.Draw(image)
+    for end in range(scale - 1, image.width, scale):
+        pen.line((end, 0, end, image.height), WHITE)
+        pen.line((0, end, image.width, end), WHITE)
+    return image
+
+
+def with_gaps_between_the_rows(code: str) -> Image:
+    scale = 12
+    image = drawn(code, scale)
+    pen = ImageDraw.Draw(image)
+    for bottom in range(scale, image.height, scale):
+        pen.rectangle((0, bottom - 2, image.width, bottom - 1), fill=WHITE)
+    return image
+
+
+def with_covered_timing_patterns(code: str) -> Image:
+    scale, margin = 4, 4
+    image = drawn(code, scale, margin)
+    first, last = (margin + 8) * scale, (margin + modules(code).width - 8) * scale - 1
+    near, far = (margin + 6) * scale, (margin + 7) * scale - 1
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((first, near, last, far), fill=WHITE)
+    pen.rectangle((near, first, far, last), fill=WHITE)
     return image
 
 
@@ -200,6 +306,12 @@ def on_a_page_of_text(code: str) -> Image:
     big = drawn(code, 4)
     image = text_page(big.width + 420, big.height + 360)
     image.paste(big, (250, 170))
+    return image
+
+
+def with_gaps_between_the_rows_on_a_page_of_text(code: str) -> Image:
+    image = text_page(1300, 1600)
+    image.paste(with_gaps_between_the_rows(code), (100, 260))
     return image
 
 
@@ -217,6 +329,10 @@ def seen_from_the_side(code: str) -> Image:
     return _transformed(drawn(code, 6, 8), (1.0, 0.06, -0.04), (0.05, 1.0, -0.04), (0.1, -0.06))
 
 
+def seen_from_a_short_distance(code: str) -> Image:
+    return _transformed(drawn(code, 6), (0.89, -0.26, 0.055), (0.0, 0.63, 0.055), (0.0, -0.52))
+
+
 def photographed(code: str) -> Image:
     image = seen_from_the_side(code).rotate(-9, Resampling.BICUBIC, expand=True, fillcolor=WHITE)
     light = PIL.Image.linear_gradient('L').resize(image.size).point([110 + v * 145 // 255 for v in range(256)])
@@ -227,6 +343,22 @@ def photographed(code: str) -> Image:
 
 def with_shades_between(image: Image, dark: int, light: int) -> Image:
     return image.point([dark + v * (light - dark) // 255 for v in range(256)])
+
+
+def in_coarse_noise(code: str) -> Image:
+    grain = 5
+    image = with_shades(drawn(code, 24), 30, 110)
+    side = image.width // grain + 1
+    blobs = _noise((side, side), 26).resize((side * grain, side * grain), Resampling.BICUBIC)
+    return ImageChops.add(image, blobs.crop((0, 0, *image.size)), 1, -128)
+
+
+def printed_with_dots(code: str) -> Image:
+    image = drawn(code, 12)
+    dot = PIL.Image.new('L', (6, 6), WHITE)
+    ImageDraw.Draw(dot).ellipse((0, 0, 5, 5), fill=BLACK)
+    count = image.width // dot.width
+    return ImageChops.lighter(image, sheet([dot] * count ** 2, count))
 
 
 def with_streaks(code: str) -> Image:
@@ -262,6 +394,18 @@ def slanted(code: str) -> Image:
     return _transformed(drawn(code, 6, 20), (1.0, 0.35, -0.175), (0.35, 1.0, -0.175), (0.0, 0.0))
 
 
+def slanted_the_other_way(code: str) -> Image:
+    return _transformed(drawn(code, 6, 20), (1.0, -0.35, 0.175), (-0.35, 1.0, 0.175), (0.0, 0.0))
+
+
+def slanted_so_that_two_sides_meet_at_138_degrees(code: str) -> Image:
+    return _transformed(drawn(code, 6, 20), (1.0, 0.45, -0.225), (0.45, 1.0, -0.225), (0.0, 0.0))
+
+
+def slanted_along_one_axis(code: str) -> Image:
+    return _transformed(drawn(code, 6, 20), (1.126, 0.877, -0.5015), (0.0, 1.3, -0.15), (0.0, 0.0))
+
+
 def on_bent_paper(code: str) -> Image:
     image = drawn(code, 6, 6)
     side, step, depth = image.width, 12, 7
@@ -270,11 +414,12 @@ def on_bent_paper(code: str) -> Image:
         return x + depth * math.sin(math.pi * y / side) ** 2, y + depth * math.sin(math.pi * x / side) ** 2
 
     ends = [*range(0, side, step), side]
-    return image.transform(image.size, Transform.MESH, [
+    mesh = [
         ((left, top, right, bottom), (*bent(left, top), *bent(left, bottom), *bent(right, bottom), *bent(right, top)))
         for left, right in zip(ends, ends[1:])
         for top, bottom in zip(ends, ends[1:])
-    ], Resampling.BICUBIC, fillcolor=WHITE)
+    ]
+    return image.transform(image.size, Transform.MESH, mesh, Resampling.BICUBIC, fillcolor=WHITE)
 
 
 def in_shade_beside_a_bright_light(code: str, dark: int = 20, light: int = 60, margin: int = 4) -> Image:
@@ -284,6 +429,12 @@ def in_shade_beside_a_bright_light(code: str, dark: int = 20, light: int = 60, m
     edge = image.width * 2 - (4 - margin) * 4
     ImageDraw.Draw(sheet).rectangle((edge, 0, sheet.width, sheet.height), fill=WHITE)
     return sheet.filter(ImageFilter.GaussianBlur(1))
+
+
+def in_a_dim_box_on_a_large_white_page(code: str) -> Image:
+    page = PIL.Image.new('L', (2400, 2400), WHITE)
+    page.paste(with_shades(drawn(code, 3), 40, 160), (1000, 1000))
+    return page
 
 
 def side_by_side(*images: Image) -> Image:
@@ -304,20 +455,37 @@ def nested(outer: str, inner: str) -> Image:
     return image
 
 
-def crossed_out(code: str) -> Image:
-    image = drawn(code, 4)
+def crossed_out(code: str, scale: int = 4) -> Image:
+    image = drawn(code, scale)
     side = image.width
     ImageDraw.Draw(image).line((side * 0.42, side * 0.42, side * 0.9, side * 0.9), fill=BLACK, width=side // 5)
     return image
 
 
+def sheet(images: list[Image], columns: int) -> Image:
+    side = max(max(image.size) for image in images)
+    page = PIL.Image.new('L', (columns * side, math.ceil(len(images) / columns) * side), WHITE)
+    for k, image in enumerate(images):
+        page.paste(image, (k % columns * side, k // columns * side))
+    return page
+
+
+def among(image: Image, others: Image, columns: int, rows: int, place: int) -> Image:
+    images = [others] * (columns * rows)
+    images[place] = image
+    return sheet(images, columns)
+
+
 def among_crossed_out_codes(code: str, others: str, columns: int, rows: int) -> Image:
-    good, bad = drawn(code, 4), crossed_out(others)
-    side = max(good.width, bad.width)
-    sheet = PIL.Image.new('L', (columns * side, rows * side), WHITE)
-    for k in range(columns * rows):
-        sheet.paste(good if k == columns * rows // 2 else bad, (k % columns * side, k // columns * side))
-    return sheet
+    return among(drawn(code, 4), crossed_out(others), columns, rows, columns * rows // 2)
+
+
+def squeezed_as_by_a_fax(image: Image) -> Image:
+    return image.resize((image.width, image.height * 98 // 204), Resampling.BOX)
+
+
+def blurred(code: str) -> Image:
+    return drawn(code, 6).filter(ImageFilter.GaussianBlur(3))
 
 
 def wall_of_finders(code: str, columns: int, rows: int) -> Image:
@@ -328,6 +496,12 @@ def wall_of_finders(code: str, columns: int, rows: int) -> Image:
         for column in range(columns):
             sheet.paste(finder, (column * pitch + 9, row * pitch + 9))
     return sheet
+
+
+def dotted(side: int) -> Image:
+    dot = PIL.Image.new('L', (4, 4), WHITE)
+    dot.paste(BLACK, (0, 0, 2, 2))
+    return sheet([dot] * (side // 4) ** 2, side // 4)
 
 
 def busy_scene(width: int, height: int) -> Image:

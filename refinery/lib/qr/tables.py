@@ -12,6 +12,22 @@ class ECLevel(enum.IntEnum):
     H = 3
 
 
+class Mode(enum.IntEnum):
+    """
+    The numbers that announce how the bits after them are to be read.
+    """
+    END = 0b0000
+    NUMERIC = 0b0001
+    ALPHANUMERIC = 0b0010
+    SERIES = 0b0011
+    BYTE = 0b0100
+    PRODUCT_DATA = 0b0101
+    CHARACTER_SET = 0b0111
+    KANJI = 0b1000
+    INDUSTRY = 0b1001
+    HANZI = 0b1101
+
+
 class ECBlockInfo(NamedTuple):
     total_codewords: int
     ec_per_block: int
@@ -52,8 +68,8 @@ The row and the column whose modules alternate between two finder patterns.
 
 def finder_corners(size: int) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
     """
-    The row and the column of the first module of each finder pattern: the one in the corner that two
-    sides of the code share, the one to its right, and the one below it.
+    The row and the column of the first module of each finder pattern: the one in the corner that
+    two sides of the code share, the one to its right, and the one below it.
     """
     far = size - FINDER_SIZE
     return (0, 0), (0, far), (far, 0)
@@ -345,6 +361,7 @@ CHAR_COUNT_BITS: dict[str, list[int]] = {
     'alphanumeric' : [9, 11, 13],
     'byte'         : [8, 16, 16],
     'kanji'        : [8, 10, 12],
+    'hanzi'        : [8, 10, 12],
 }
 
 

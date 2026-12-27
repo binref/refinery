@@ -15,6 +15,7 @@ from refinery.lib.qr.tables import (
     TIMING_LINE,
     VERSION_INFO_STRINGS,
     ECLevel,
+    Mode,
     char_count_bits,
     finder_corners,
     size_version,
@@ -168,12 +169,10 @@ def _build_function_pattern_mask(
 
 class _ReadingOrder(NamedTuple):
     """
-    The row and the column of each data module in reading order, a function that picks them from a
-    grid, and one that picks them from the mirror image of a grid.
+    Where in a grid each data module is, in reading order, and a function that picks them.
     """
-    places: list[tuple[int, int]]
-    straight: Callable[[bytes], tuple[int, ...]]
-    mirrored: Callable[[bytes], tuple[int, ...]]
+    places: list[int]
+    pick: Callable[[bytes], tuple[int, ...]]
 
 
 @functools.lru_cache(maxsize=16)
@@ -187,19 +186,15 @@ def _reading_order(size: int) -> _ReadingOrder:
         for row in range(size - 1, -1, -1) if going_up else range(size):
             for column in (right, right - 1):
                 if not function_mask[row][column]:
-                    places.append((row, column))
+                    places.append(row * size + column)
     del places[len(places) // 8 * 8:]
-    return _ReadingOrder(
-        places,
-        operator.itemgetter(*(row * size + column for row, column in places)),
-        operator.itemgetter(*(column * size + row for row, column in places)),
-    )
+    return _ReadingOrder(places, operator.itemgetter(*places))
 
 
 @functools.lru_cache(maxsize=64)
 def _mask_bits(size: int, mask_pattern: int) -> int:
     masked = MASK_FUNCTIONS[mask_pattern]
-    return bits_of(masked(row, column) for row, column in _reading_order(size).places)
+    return bits_of(masked(*divmod(place, size)) for place in _reading_order(size).places)
 
 
 def _deinterleave_blocks(
@@ -286,28 +281,28 @@ def _parse_bitstream(data: bytearray, version: int) -> Content:
     product_data = False
     while stream.remaining >= 4:
         mode = stream.read(4)
-        if mode == 0:
+        if mode == Mode.END:
             break
-        elif mode == 0b0001:
+        elif mode == Mode.NUMERIC:
             _decode_numeric(stream, version, result)
-        elif mode == 0b0010:
+        elif mode == Mode.ALPHANUMERIC:
             text = bytearray()
             _decode_alphanumeric(stream, version, text)
             result.extend(_with_separators(text) if product_data else text)
-        elif mode == 0b0011:
+        elif mode == Mode.SERIES:
             series = Series(stream.read(4) + 1, stream.read(4) + 1, stream.read(8))
-        elif mode == 0b0100:
+        elif mode == Mode.BYTE:
             _decode_byte(stream, version, result)
-        elif mode == 0b0101:
+        elif mode == Mode.PRODUCT_DATA:
             product_data = True
-        elif mode == 0b0111:
+        elif mode == Mode.CHARACTER_SET:
             _decode_eci(stream)
-        elif mode == 0b1000:
+        elif mode == Mode.KANJI:
             _decode_kanji(stream, version, result)
-        elif mode == 0b1001:
+        elif mode == Mode.INDUSTRY:
             product_data = True
             _decode_industry(stream, result)
-        elif mode == 0b1101:
+        elif mode == Mode.HANZI:
             _decode_hanzi(stream, version, result)
         else:
             unknown = mode
@@ -400,7 +395,7 @@ def _decode_hanzi(
     is the only one that is defined.
     """
     stream.read(4)
-    for _ in range(stream.read(char_count_bits('kanji', version))):
+    for _ in range(stream.read(char_count_bits('hanzi', version))):
         high, low = divmod(stream.read(13), 0x60)
         if low >= 94:
             return
@@ -427,11 +422,11 @@ def decode_modules(grid: bytes, size: int, mirrored: bool = False) -> Content:
     version = size_version(size)
     if version not in ALIGNMENT_POSITIONS or version_size(version) != size:
         raise ValueError('unsupported QR module grid size')
-    upright = mirror_image(grid, size) if mirrored else grid
-    ec_level, mask_pattern = _format_info(upright, size)
+    if mirrored:
+        grid = mirror_image(grid, size)
+    ec_level, mask_pattern = _format_info(grid, size)
     order = _reading_order(size)
-    pick = order.mirrored if mirrored else order.straight
-    bits = bits_of(pick(grid)) ^ _mask_bits(size, mask_pattern)
+    bits = bits_of(order.pick(grid)) ^ _mask_bits(size, mask_pattern)
     codewords = bytearray(bits.to_bytes(len(order.places) // 8, 'big'))
     blocks = _deinterleave_blocks(codewords, version, ec_level)
     return _parse_bitstream(_error_correct_blocks(blocks, version, ec_level), version)

@@ -9,7 +9,7 @@ The following rules keep one kind of guess from getting in the way of another:
   is made for any.
 - A decoded code rules out its own three finders, but not the area that it covers: a code may lie
   inside of another one. In that area, only the cheapest kind of guess is made.
-- The search goes on while there is a finder that no decoded code explains.
+- The search goes on while there is a finder that no decoded code explains, or no finder at all.
 - Only a grid that was not a code is remembered, so that two copies of one code are both read.
 """
 from __future__ import annotations
@@ -22,9 +22,17 @@ import math
 from bisect import bisect_left, bisect_right
 from typing import TYPE_CHECKING, Callable, Iterable, Iterator, NamedTuple
 
-from refinery.lib.qr.binarize import binarize, binarize_by_small_areas, shades_of, smoothed
+from refinery.lib.qr.binarize import (
+    binarize,
+    binarize_by_small_areas,
+    enlarged,
+    in_blocks,
+    shades_of,
+    smoothed,
+)
 from refinery.lib.qr.decode import Series, decode_modules, mirror_image
 from refinery.lib.qr.finders import (
+    CLEAR_SUPPORT,
     STRONG_SUPPORT,
     Crossing,
     Evidence,
@@ -41,6 +49,7 @@ from refinery.lib.qr.placement import (
     fitted,
     nearly_fits,
     placements,
+    with_repeated_edges,
 )
 from refinery.lib.qr.tables import size_version, version_size
 
@@ -52,7 +61,12 @@ _WEAK_FINDERS = 24
 How many finders are combined that only rows or only columns speak for.
 """
 
-_SLANTED_FINDERS = 48
+_LIKELY_FINDERS = 8
+"""
+How many of the finders whose area looks most like one are combined, whatever speaks for them.
+"""
+
+_SLANTED_FINDERS = 96
 """
 How many slanted finders are combined.
 """
@@ -64,8 +78,8 @@ The share of the modules that every code has which a grid must have right to be 
 
 _GOOD_AGREEMENT = 0.75
 """
-The share of the modules that every code has which a placement must have right before its modules are
-read by shade.
+The share of the modules that every code has which a placement must have right before its modules
+are read by shade.
 """
 
 _WORTHY = 2
@@ -91,6 +105,11 @@ What looking for one alignment pattern costs, in modules read.
 _FIT_COST = 8_333
 """
 What a fit costs, in modules read.
+"""
+
+_Grays = tuple['Image', 'Image']
+"""
+A picture in shades of grey and its negative.
 """
 
 
@@ -123,6 +142,10 @@ class _Guess(enum.Enum):
     """
     The sizes of the finders show how the code is tilted, and modules are read in their middle.
     """
+    UNTIMED = enum.auto()
+    """
+    The timing patterns are damaged, but the finders are clear and show how large the code is.
+    """
     SHADED = enum.auto()
     """
     Modules are read by their shade.
@@ -151,12 +174,13 @@ class _Candidate(NamedTuple):
 
 class _Progress:
     """
-    What was decoded in a picture and what was tried, shared by all readings of the picture.
+    What was decoded in a picture and what was tried, shared by all readings of the picture. How much
+    more may be tried is counted anew for each of its backgrounds.
     """
     def __init__(self):
         self.codes: list[Code] = []
         self.failed: set[int] = set()
-        self.left = {guess: guess.limit for guess in _Guess}
+        self.left: dict[_Guess, int] = {}
         self._places: list[Placement] = []
         self._finders: list[Finder] = []
         self._compared: dict[tuple[float, float], int | None] = {}
@@ -199,7 +223,8 @@ class _Progress:
 class _Reading:
     """
     The codes of one colour in one dark/light picture: dark ones on light ground, or, if `light` is
-    set, light ones on dark ground.
+    set, light ones on dark ground, for which `gray` is the negative. Each pixel of the dark/light
+    picture stands for a block that is `side` pixels wide.
     """
 
     def __init__(
@@ -210,26 +235,35 @@ class _Reading:
         columns: list[Crossing],
         light: bool,
         progress: _Progress,
+        side: int = 1,
     ):
-        from PIL import ImageOps
-        self._gray = ImageOps.invert(gray) if light else gray
+        self._gray = gray
         self._ones = dark
+        self._side = side
         self._light = light
         self._progress = progress
-        self._search = FinderSearch(self._gray, rows, columns)
-        self._known: set[frozenset[tuple[float, float]]] = set()
+        self._search = FinderSearch(
+            gray,
+            [row.scaled(side) for row in rows],
+            [column.scaled(side) for column in columns],
+        )
+        self._known: set[int] = set()
         self._finders = self._search.finders(Evidence.CROSSED, progress.used)
-
-    @property
-    def empty(self) -> bool:
-        return not self._search.rows and not self._search.columns
 
     @functools.cached_property
     def _dark(self) -> Image:
         """
         This is 255 where the picture has the colour of the dark modules.
         """
-        return self._ones.point([255] + [0] * 255 if self._light else [0] + [255] * 255)
+        dark = enlarged(self._ones, self._side, self._gray.size)
+        return dark.point([255] + [0] * 255 if self._light else [0] + [255] * 255)
+
+    @functools.cached_property
+    def _shades(self) -> Image:
+        return with_repeated_edges(self._gray)
+
+    def shows_finder(self) -> bool:
+        return self._search.any_finder(lambda x, y: False)
 
     def unexplained(self) -> bool:
         """
@@ -251,23 +285,48 @@ class _Reading:
             self._read(implied_groups(self._gray, left))
 
     def read_slanted(self):
-        finders = self._search.finders(Evidence.SLANTED, self._progress.explained, _SLANTED_FINDERS)
-        self._read(groups(finders, skewed=True))
+        search, explained = self._search, self._progress.explained
+        self._read_best(lambda: search.finders(Evidence.SLANTED, explained, _SLANTED_FINDERS), skewed=True)
 
     def read_weak(self):
-        self._read(groups(self._search.finders(Evidence.ANY, self._progress.explained, _WEAK_FINDERS)))
+        """
+        Reads codes from finders that only rows or only columns speak for. In a code with gaps between
+        its rows, as when it is drawn with text, many patterns of modules have as much support as the
+        finders, so those whose area looks most like a finder are combined as well.
+        """
+        search, explained = self._search, self._progress.explained
+        self._read_best(lambda: search.finders(Evidence.ANY, explained, _WEAK_FINDERS))
+        self._read_best(lambda: search.likeliest_finders(explained, _LIKELY_FINDERS))
+
+    def _read_best(self, best: Callable[[], list[Finder]], skewed: bool = False):
+        """
+        Reads codes from a limited number of finders that no code explains, and then from the next
+        ones for as long as there was a code among them.
+        """
+        codes = self._progress.codes
+        count = -1
+        while count < len(codes):
+            count = len(codes)
+            self._read(groups(best(), skewed))
 
     def _read(self, candidates: Iterable[Corners]):
+        """
+        Makes all kinds of guesses. After the plain ones, the candidates for which no placement was
+        found come first: they cost next to nothing unless the code is tilted, while codes that are
+        too damaged to be read, but have a placement, could use up every limit.
+        """
         work = []
         for corners in candidates:
-            key = frozenset((round(finder.x, 1), round(finder.y, 1)) for finder in corners)
+            key = hash(tuple(round(value, 1) for x, y, module, *_ in corners for value in (x, y, module)))
             if key not in self._known:
                 self._known.add(key)
                 work.append(_Candidate(corners, []))
         self._progress.left[_Guess.PLAIN] = _Guess.PLAIN.limit
+        work = self._try(_Guess.PLAIN, self._plain, work)
+        work.sort(key=lambda candidate: len(candidate.places) > 0)
         for guess, attempt in (
-            (_Guess.PLAIN, self._plain),
             (_Guess.TILTED, self._tilted),
+            (_Guess.UNTIMED, self._untimed),
             (_Guess.SHADED, self._shaded),
             (_Guess.WARPED, self._warped),
             (_Guess.FITTED, self._fitted),
@@ -281,25 +340,27 @@ class _Reading:
         candidates: list[_Candidate],
     ) -> list[_Candidate]:
         """
-        Makes one kind of guess for all candidates and returns those for which it failed. A decoded
-        code renews the limit.
+        Makes one kind of guess for all candidates and returns those that are left for the next kind.
+        A decoded code renews the limit. Once the limit is used up, the remaining candidates are left
+        for the next kind as well, unless not even a plain guess was made for them.
         """
         progress = self._progress
         skip = progress.used if guess is _Guess.PLAIN else progress.explained
-        failed = []
+        remaining = []
         tries = 0
         for candidate in candidates:
             if any(skip(finder.x, finder.y) for finder in candidate.corners):
                 continue
-            if progress.left[guess] <= 0 or tries > _GROUPS:
+            if progress.left[guess] > 0 and tries <= _GROUPS:
+                if attempt(candidate):
+                    progress.left[guess] = guess.limit
+                    tries = 0
+                    continue
+                tries += 1
+            elif guess is _Guess.PLAIN:
                 break
-            tries += 1
-            if attempt(candidate):
-                progress.left[guess] = guess.limit
-                tries = 0
-            else:
-                failed.append(candidate)
-        return failed
+            remaining.append(candidate)
+        return remaining
 
     def _decodes(self, guess: _Guess, place: Placement, grid: bytes) -> bool:
         progress = self._progress
@@ -329,13 +390,27 @@ class _Reading:
         candidate.places.extend(tilted)
         return self._any_decodes(guess, tilted, False) or self._any_decodes(guess, tilted, True)
 
+    def _untimed(self, candidate: _Candidate) -> bool:
+        """
+        Most of these placements are wrong, so they are not kept for the more costly kinds of guesses.
+        """
+        if any(finder.support <= CLEAR_SUPPORT for finder in candidate.corners):
+            return False
+        timed = {place.size for place in candidate.places}
+        places = [
+            place for tilted in (False, True)
+            for place in placements(self._dark, candidate.corners, tilted, timed=False)
+            if place.size not in timed
+        ]
+        return any(self._any_decodes(_Guess.UNTIMED, places, middles) for middles in (False, True))
+
     def _shaded(self, candidate: _Candidate) -> bool:
         likely = [
             place for place in self._worthy(candidate)
             if place.best_agreement >= _GOOD_AGREEMENT
         ]
         return any(
-            self._decodes(_Guess.SHADED, place, place.shaded(self._gray, sharpen))
+            self._decodes(_Guess.SHADED, place, place.shaded(self._shades, sharpen))
             for sharpen in (False, True)
             for place in likely
         )
@@ -354,7 +429,7 @@ class _Reading:
                 continue
             if self._decodes(guess, place, warp.sampled(self._dark, False)):
                 return True
-            if any(self._decodes(guess, place, warp.shaded(self._gray, sharpen)) for sharpen in (False, True)):
+            if any(self._decodes(guess, place, warp.shaded(self._shades, sharpen)) for sharpen in (False, True)):
                 return True
         return False
 
@@ -396,17 +471,17 @@ def _transposed(image: Image) -> Image:
     return image.transpose(Transpose.TRANSPOSE)
 
 
-def _first_readings(gray: Image, dark: Image, progress: _Progress) -> Iterator[_Reading]:
+def _first_readings(grays: _Grays, dark: Image, progress: _Progress) -> Iterator[_Reading]:
     """
     The dark and the light patterns of a picture, from every row and every column.
     """
     rows = crossings(dark)
     columns = crossings(_transposed(dark), turned=True)
     for light in (False, True):
-        yield _Reading(gray, dark, rows[light], columns[light], light, progress)
+        yield _Reading(grays[light], dark, rows[light], columns[light], light, progress)
 
 
-def _further_readings(gray: Image, dark: Image, progress: _Progress) -> Iterator[_Reading]:
+def _further_readings(grays: _Grays, dark: Image, progress: _Progress, side: int = 1) -> Iterator[_Reading]:
     """
     The patterns of another dark/light picture of the same picture. Only those are of use that rows
     and columns cross, so columns are read only near a pattern that rows have crossed.
@@ -418,7 +493,7 @@ def _further_readings(gray: Image, dark: Image, progress: _Progress) -> Iterator
     near = ImageChops.multiply(dark, _surroundings(itertools.chain(*rows), dark.size))
     columns = crossings(_transposed(near), turned=True, least=STRONG_SUPPORT)
     for light in (False, True):
-        yield _Reading(gray, dark, rows[light], columns[light], light, progress)
+        yield _Reading(grays[light], dark, rows[light], columns[light], light, progress, side)
 
 
 def _surroundings(rows: Iterable[Crossing], size: tuple[int, int]) -> Image:
@@ -445,21 +520,41 @@ def _read_all(readings: Iterable[_Reading]) -> list[_Reading]:
     return done
 
 
-def _read_picture(gray: Image, progress: _Progress):
-    from PIL import ImageChops
-    before = len(progress.codes)
-    dark = binarize(gray)
-    readings = _read_all(_first_readings(gray, dark, progress))
-    if all(reading.empty for reading in readings):
-        return
+def _all_explained(readings: list[_Reading]) -> bool:
+    """
+    Whether these readings show finders, and all of them belong to decoded codes.
+    """
+    return (
+        any(reading.shows_finder() for reading in readings)
+        and not any(reading.unexplained() for reading in readings)
+    )
 
-    def read_smoothed():
-        _read_all(_further_readings(gray, smoothed(dark), progress))
+
+def _read_picture(gray: Image, progress: _Progress):
+    """
+    Reads a picture with two thresholds, because a dim code beside a bright one may show with only
+    one of them. It is also read in blocks, because a code with noise or gaps in it may show only
+    there. The next steps are taken until all finders are explained. With no more than two shades,
+    no code is dim, and the second threshold is one of these steps: it can still detach a code from
+    a background that has the colour of its dark modules.
+    """
+    from PIL import ImageOps
+    progress.left.update((guess, guess.limit) for guess in _Guess)
+    grays = gray, ImageOps.invert(gray)
+    dark = binarize(gray)
+    readings = _read_all(_first_readings(grays, dark, progress))
+    two_shades = gray.getcolors(2) is not None
 
     def read_by_small_areas():
-        other = binarize_by_small_areas(gray)
-        if ImageChops.difference(other, dark).getbbox() is not None:
-            _read_all(_further_readings(gray, other, progress))
+        _read_all(_further_readings(grays, binarize_by_small_areas(gray), progress))
+
+    if not two_shades:
+        read_by_small_areas()
+    for side, blocks in in_blocks(dark):
+        _read_all(_further_readings(grays, blocks, progress, side))
+
+    def read_smoothed():
+        _read_all(_further_readings(grays, smoothed(dark), progress))
 
     def read_slanted():
         for reading in readings:
@@ -469,8 +564,11 @@ def _read_picture(gray: Image, progress: _Progress):
         for reading in readings:
             reading.read_weak()
 
-    for step in (read_smoothed, read_by_small_areas, read_slanted, read_weak):
-        if len(progress.codes) > before and not any(reading.unexplained() for reading in readings):
+    steps = [read_smoothed, read_slanted, read_weak]
+    if two_shades:
+        steps.insert(1, read_by_small_areas)
+    for step in steps:
+        if _all_explained(readings):
             return
         step()
 
@@ -479,6 +577,8 @@ def codes(image: Image) -> list[Code]:
     """
     All codes in a picture in the order in which they are found.
     """
+    if 0 in image.size:
+        return []
     progress = _Progress()
     for gray in shades_of(image):
         _read_picture(gray, progress)

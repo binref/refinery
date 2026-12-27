@@ -30,30 +30,73 @@ _EVEN_AREA_MARGIN = 2
 How many shades of grey the threshold from small areas is lowered, so that an even area is light.
 """
 
+_BLOCKS = 4, 8, 16
+"""
+The widths in pixels of the blocks in which a dark/light picture is also read.
+"""
+
 _ONES = [0] + [1] * 255
+_WHITE = [0] + [255] * 255
+_MOST = [0] * 128 + [1] * 128
 
 
 def shades_of(image: Image) -> Iterator[Image]:
     """
-    The picture in shades of grey. Pictures with more than 8 bits per pixel are scaled by the range
-    that they use. A picture with transparent parts is given twice, once on a white and once on a
-    black background, because a code may be drawn in either colour with nothing around it.
+    The picture in shades of grey. It is given in more than one way if each may show another code.
     """
-    from PIL.Image import new
     if image.mode.startswith(('I', 'F')):
-        image = image.convert('F')
-        low, high = cast('tuple[float, float]', image.getextrema())
-        scale = 255 / ((high - low) or 1)
-        yield image.point(lambda value: value * scale - low * scale).convert('L')
+        yield from _shades_of_wide_range(image.convert('F'))
     elif image.mode in ('RGBA', 'LA', 'PA', 'La', 'RGBa') or 'transparency' in image.info:
-        image = image.convert('RGBA')
-        opaque = image.getchannel('A').getextrema()[0] == 255
-        for shade in (255,) if opaque else (255, 0):
-            background = new('RGBA', image.size, (shade, shade, shade, 255))
-            background.alpha_composite(image)
-            yield background.convert('L')
+        yield from _shades_with_alpha(_with_alpha(image))
     else:
         yield image.convert('L')
+
+
+def _shades_of_wide_range(image: Image) -> Iterator[Image]:
+    """
+    A picture with more than 8 bits per pixel, scaled by the range that it uses. One odd value is
+    enough to make that range so wide that nothing else shows, so the picture is also given with
+    every value cut off that 8 bits do not hold.
+    """
+    low, high = cast('tuple[float, float]', image.getextrema())
+    scale = 255 / ((high - low) or 1)
+    yield image.point(lambda value: value * scale - low * scale).convert('L')
+    if not 0 <= low <= high <= 255:
+        yield image.convert('L')
+
+
+def _with_alpha(image: Image) -> Image:
+    """
+    The picture in mode `RGBA`. The transparency of a malformed file is ignored if it stands for no
+    colour of the picture.
+    """
+    image.load()
+    try:
+        return image.convert('RGBA')
+    except (TypeError, ValueError):
+        image = image.copy()
+        image.info.pop('transparency', None)
+        return image.convert('RGBA')
+
+
+def _shades_with_alpha(image: Image) -> Iterator[Image]:
+    """
+    A picture with transparent parts on a white and on a black background, because a code may be
+    drawn in either colour with nothing around it. If the parts that are too clear to stand out from
+    these hold more than one shade, then the picture is also given without its transparency.
+    """
+    from PIL.Image import new
+    shades, alpha = image.convert('L'), image.getchannel('A')
+    if alpha.getextrema()[0] == 255:
+        yield shades
+        return
+    for shade in (255, 0):
+        background = new('RGBA', image.size, (shade, shade, shade, 255))
+        background.alpha_composite(image)
+        yield background.convert('L')
+    clear = alpha.point([255] * _CONTRAST + [0] * (256 - _CONTRAST))
+    if sum(count > 0 for count in shades.histogram(clear)) > 1:
+        yield shades
 
 
 def _extremes(image: Image, reach: int) -> tuple[Image, Image]:
@@ -135,8 +178,28 @@ def smoothed(dark: Image) -> Image:
     changes slowly.
     """
     from PIL import ImageFilter
-    blurred = dark.point([0] + [255] * 255).filter(ImageFilter.BoxBlur(1))
-    return blurred.point([0] * 128 + [1] * 128)
+    return dark.point(_WHITE).filter(ImageFilter.BoxBlur(1)).point(_MOST)
+
+
+def in_blocks(dark: Image) -> Iterator[tuple[int, Image]]:
+    """
+    Smaller dark/light pictures in which each pixel is what most pixels of a block are, each with the
+    width of its blocks. In modules that are larger than the blocks, this removes noise that is too
+    coarse for `smoothed`, and it closes the gaps between the dots that a printer draws.
+    """
+    shares, last = dark.point(_WHITE), 1
+    for side in _BLOCKS:
+        shares, last = shares.reduce(side // last), side
+        yield side, shares.point(_MOST)
+
+
+def enlarged(blocks: Image, side: int, size: tuple[int, int]) -> Image:
+    """
+    The picture of this size in which each block is what its pixel in the smaller picture is.
+    """
+    from PIL.Image import Resampling
+    width, height = blocks.size
+    return blocks.resize((width * side, height * side), Resampling.NEAREST).crop((0, 0, *size))
 
 
 def rows_of(dark: Image) -> list[bytes]:

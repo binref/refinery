@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import functools
+
+from typing import Iterable
+
 _PRIMITIVE_POLY = 0x11D
 
 EXP_TABLE = [0] * 256
@@ -35,10 +39,19 @@ def gf_pow(a: int, n: int) -> int:
     return EXP_TABLE[(LOG_TABLE[a] * n) % 255]
 
 
-def gf_poly_eval(poly: list[int], x: int) -> int:
-    result = poly[0]
-    for coeff in poly[1:]:
-        result = gf_mul(result, x) ^ coeff
+@functools.lru_cache(maxsize=256)
+def _products(factor: int) -> bytes:
+    """
+    The product of each byte with this factor.
+    """
+    return bytes(gf_mul(value, factor) for value in range(256))
+
+
+def gf_poly_eval(poly: Iterable[int], x: int) -> int:
+    products = _products(x)
+    result = 0
+    for coeff in poly:
+        result = products[result] ^ coeff
     return result
 
 
@@ -67,7 +80,7 @@ def rs_calc_syndromes(
     data: bytes | bytearray | memoryview,
     nsym: int,
 ) -> list[int]:
-    return [gf_poly_eval(list(data), gf_pow(2, i)) for i in range(nsym)]
+    return [gf_poly_eval(data, gf_pow(2, i)) for i in range(nsym)]
 
 
 def rs_find_error_locator(syndromes: list[int], nsym: int) -> list[int]:
@@ -129,8 +142,7 @@ def rs_correct(
     x_list = [gf_pow(2, len(output) - 1 - p) for p in positions]
     for i, xi in enumerate(x_list):
         xi_inv = gf_div(1, xi)
-        error_eval = gf_poly_eval(
-            list(reversed(error_evaluator)), xi_inv)
+        error_eval = gf_poly_eval(reversed(error_evaluator), xi_inv)
         locator_prime = 1
         for j, xj in enumerate(x_list):
             if j != i:

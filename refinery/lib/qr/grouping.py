@@ -30,7 +30,13 @@ _IMPLYING = 8
 Among this many finders, every two are asked where the third would be.
 """
 
-_SIZE_RATIO = 1.7
+_NEAR_SIZE_RATIO = 1.7
+"""
+How many times as large as a finder its nearest neighbours may be, or the other way around. Among
+codes of different size, a wider range would let finders of other codes take the places of its own.
+"""
+
+_SIZE_RATIO = 2.4
 """
 How many times as large as another finder of the same code a finder may appear.
 """
@@ -70,7 +76,7 @@ class _Shape(NamedTuple):
 
 
 _UPRIGHT = _Shape(1.7, 0.87)
-_SKEWED = _Shape(2.6, 0.7)
+_SKEWED = _Shape(2.6, 0.55)
 
 
 def _neighbours(finders: list[Finder]) -> Iterator[tuple[Finder, Finder, Finder]]:
@@ -97,7 +103,7 @@ def _neighbours(finders: list[Finder]) -> Iterator[tuple[Finder, Finder, Finder]
                 dx = abs(other.x - finder.x)
                 if len(near) == _NEAR and dx > near[-1][0]:
                     break
-                if other.module < _SIZE_RATIO * finder.module and finder.module < _SIZE_RATIO * other.module:
+                if other.module < _NEAR_SIZE_RATIO * finder.module and finder.module < _NEAR_SIZE_RATIO * other.module:
                     insort(near, (math.hypot(dx, other.y - finder.y), order[n]))
                     del near[_NEAR:]
         for (_, j), (_, k) in itertools.combinations(near, 2):

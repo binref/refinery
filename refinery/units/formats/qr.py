@@ -15,6 +15,11 @@ class qr(Unit):
     A message can be split across a series of QR codes, which the specification calls structured
     append. Each code of a series is a separate output with the meta variables `part`, which
     counts from 1, `parts`, and `series`, a number that all codes of the same series share.
+
+    Codes that hold product data are marked with a symbol called FNC1, as in GS1 QR codes. Their
+    alphanumeric text separates fields by a percent sign, which is returned as the byte 1D, and
+    two percent signs in a row stand for a single one. If such a code names the industry that
+    defines its format, then the payload begins with this indicator, a letter or two digits.
     """
     @classmethod
     def handles(cls, data) -> bool | None:
