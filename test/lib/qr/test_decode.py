@@ -8,5 +8,64 @@ from . import pictures
 
 class TestKindsOfText(TestBase):
 
+    def test_text_of_every_kind_length_and_correction_level_is_read(self):
+        for name, code, payload in (
+            ('digits', pictures.DIGITS, b'01234567890123'),
+            ('one digit after a group of three', pictures.FOUR_DIGITS, b'0123'),
+            ('digits in version 10', pictures.DIGITS_V10, b'0123456789' * 4),
+            ('digits in version 30', pictures.DIGITS_V30, b'0123456789' * 4),
+            ('letters', pictures.LETTERS, b'HELLO WORLD'),
+            ('letters in version 10', pictures.LETTERS_V10, b'HELLO WORLD ' * 4),
+            ('letters in version 30', pictures.LETTERS_V30, b'HELLO WORLD ' * 4),
+            ('bytes at level Q', pictures.BYTES, b'binary\x00\xFF'),
+            ('bytes at level H', pictures.WORD, b'test'),
+            ('bytes in several blocks', pictures.LONG, b'A' * 120),
+            ('Japanese in version 10', pictures.KANJI_V10, b'\x93\xFA\x96\x7B\x8C\xEA' * 4),
+            ('character set 26', pictures.ECI_26, b'test'),
+            ('character set 899', pictures.ECI_899, b'test'),
+            ('character set 16384', pictures.ECI_16384, b'test'),
+        ):
+            with self.subTest(name):
+                self.assertEqual(load(pictures.plain(code)), [payload])
+
     def test_rare_japanese_characters_are_returned_as_shift_jis(self):
         self.assertEqual(load(pictures.plain(pictures.RARE_KANJI)), [b'\xE0\x40\x9F\xF7'])
+
+    def test_a_percent_sign_separates_the_fields_of_product_data_in_alphanumeric_text(self):
+        self.assertEqual(load(pictures.plain(pictures.PRODUCT)), [b'10AB\x1D21C%D'])
+
+    def test_a_percent_sign_in_plain_bytes_of_product_data_stays(self):
+        self.assertEqual(load(pictures.plain(pictures.PRODUCT_BYTES)), [b'10ab%21'])
+
+    def test_a_percent_sign_in_alphanumeric_text_without_product_data_stays(self):
+        self.assertEqual(load(pictures.plain(pictures.PERCENT_SIGNS)), [b'50%%OFF%'])
+
+    def test_the_industry_indicator_comes_before_the_payload(self):
+        for code, payload in (
+            (pictures.INDUSTRY_37, b'37hello'),
+            (pictures.INDUSTRY_05, b'05hello'),
+            (pictures.INDUSTRY_A, b'ahello'),
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(load(pictures.plain(code)), [payload])
+
+    def test_nothing_is_read_from_a_code_whose_alphanumeric_text_is_out_of_range(self):
+        self.assertEqual(load(pictures.plain(pictures.DAMAGED_LETTERS)), [])
+
+
+class TestErrorCorrection(TestBase):
+
+    def test_version_1_codes_are_corrected_up_to_the_number_of_damaged_codewords_the_specification_allows(self):
+        for code, count, payload in (
+            (pictures.LETTERS, 2, b'HELLO WORLD'),
+            (pictures.DIGITS, 4, b'01234567890123'),
+            (pictures.BYTES, 6, b'binary\x00\xFF'),
+        ):
+            with self.subTest(payload=payload, count=count):
+                self.assertEqual(load(pictures.with_damaged_codewords(code, count)), [payload])
+
+    def test_version_1_codes_with_more_damaged_codewords_than_the_specification_allows_are_refused(self):
+        for level, code, counts in (('L', pictures.LETTERS, (3, 4)), ('M', pictures.DIGITS, (5, 6))):
+            for count in counts:
+                with self.subTest(level=level, count=count):
+                    self.assertEqual(load(pictures.with_damaged_codewords(code, count)), [])
