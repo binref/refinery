@@ -106,7 +106,12 @@ class TestPicturesOfOneCode(TestBase):
         self._assert_codes_of_every_size_decode(pictures.with_covered_timing_patterns)
 
     def test_codes_with_red_squares_in_their_finders_decode(self):
-        self._assert_codes_of_every_size_decode(pictures.with_red_squares_in_the_finders)
+        self._assert_codes_of_every_size_decode(
+            lambda code: pictures.with_coloured_squares_in_the_finders(code, (230, 60, 50)))
+
+    def test_a_code_with_orange_squares_in_its_finders_decodes(self):
+        image = pictures.with_coloured_squares_in_the_finders(pictures.SMALL, (250, 150, 40))
+        self.assertEqual(load(image), [_SMALL])
 
     def test_codes_seen_from_the_side_at_a_short_distance_decode(self):
         self._assert_codes_of_every_size_decode(pictures.seen_from_a_short_distance)
@@ -137,6 +142,9 @@ class TestPicturesOfOneCode(TestBase):
     def test_a_dim_code_two_modules_away_from_a_bright_light_decodes(self):
         image = pictures.in_shade_two_modules_away_from_a_bright_light(pictures.SMALL)
         self.assertEqual(load(image), [_SMALL])
+
+    def test_a_dense_code_on_bent_paper_decodes(self):
+        self.assertEqual(load(pictures.on_bent_paper(pictures.LARGE)), [_LARGE])
 
     def test_a_code_whose_shades_differ_by_4_of_255_decodes(self):
         image = pictures.with_shades(pictures.drawn(pictures.MEDIUM, 4), 120, 124)

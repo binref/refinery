@@ -65,6 +65,15 @@ FOUR_DIGITS = (
     'rDgDLc0MAKUI0AH/Gj8CAkzgAH392AMHMOwCAEcgAUVDCAI43hgAAXrYL3YZlUQqQZkAAAAASUVORK5CYII='
 )
 
+DIGITS_V9 = (
+    'iVBORw0KGgoAAAANSUhEUgAAADUAAAA1AQAAAADJnZ7dAAABs0lEQVR42gGoAVf+AQFGQzD+pKQAfTIcsxcN8ALIIfMjmeAgAyOfA9U1eN4EAPnVrvgIAAQ4'
+    'L6Uety7gAQFUAAAA/6wA/xLccuFX+ATG8LGPA0HIAwEimu1u8QIANSU7vzcK0AF2ZNHN/mQmAdmfCxFXJGEC7f4PX9NLqALWESeu7bVAAMuCOXIB3wgBrGSF'
+    '9AsEWADnxB6TQcHoAwEB9a3GtewB+vgDA05huQNgUfow9ss8AmnODz8T1+gCDpH0zu0JSADLghW2FdsAAfAgAfSHBOAD78l1MeBg1QD1Pt1R6oUoAy0B0Q0Z'
+    'AREAMF4ZB5LwKADiZBZLJ6boAwBKNxc6LxcBIr89bA0fygIz8WTjUzTwAvKk85J1/MgA4IX8rMrraAS2CAwCreyQADnzmSxK6+gDt08x/QsBsQBg5QTUqsoo'
+    'AsLnMhSN3FADM+JSSigFrgBXUhXv3qj4A/Xf4o77pAYDj63u5i4jUwDs598AzOAoA4lGRQ64G/kEAuCC8FsOuAN9GlzOtyIFAwfbImlF58QDI+/Yiwqz0wFF'
+    '42OtE/wBBDijVz08IUYBAa7bNgy74dIxs7LoHzMZAAAAAElFTkSuQmCC'
+)
+
 DIGITS_V10 = (
     'iVBORw0KGgoAAAANSUhEUgAAADkAAAA5AQAAAACkY74oAAACDElEQVR42gEBAv79AAFU6PKATMAABHzy4eyf+x8AAwfrlQH7kASYAgBeAULbOgAAAgA2V5Ut'
     'vAAABDhQhigeBw4AAQFUAAAAAOvAAP9C8FyezP+AAcWxJiSbvfT0AWOBDE4Q/yATAwMCGbzx1iWMADvtVO8zqwUAAHGCvCii/UAAAy5Eu02REiYzANwviMT+'
@@ -73,6 +82,59 @@ DIGITS_V10 = (
     'DxnxAjJFIiiWCcsAAgljrewVPCMAA9Dn1xYACO0WAp9t1CfnzCuAAA5gAvbJu3UAAIRG9GxU59gAAPIJwS2RsyqAAxhJShXDP+cRA7oQX/o3L+77AKzvdTDD'
     'AA2AAhoZT327UtAAAFmz/GITBIAAAQfdfT7wHLqbAP0FMwAy/wAAAf8Ndhqbc8gOAgKnUrjjNeUAAX0/pTzv0RWOAUUH5w0CP4R7AyMtJ5fg104DAgC3+viW'
     'LUQABDhrANsGSS/BAQGYDbNT8g/TSJfGxMDEprQAAAAASUVORK5CYII='
+)
+
+DIGITS_V26 = (
+    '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'
+)
+
+DIGITS_V27 = (
+    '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'
 )
 
 DIGITS_V30 = (
@@ -422,13 +484,13 @@ def with_small_dots_for_modules(code: str) -> Image:
     return image
 
 
-def with_red_squares_in_the_finders(code: str) -> Image:
+def with_coloured_squares_in_the_finders(code: str, colour: tuple[int, int, int]) -> Image:
     scale, margin = 6, 4
     image = drawn(code, scale, margin).convert('RGB')
     pen = ImageDraw.Draw(image)
     for x, y in _finder_corners(modules(code).width):
         left, top = (x + 2 + margin) * scale, (y + 2 + margin) * scale
-        pen.rectangle((left, top, left + 3 * scale - 1, top + 3 * scale - 1), fill=(230, 60, 50))
+        pen.rectangle((left, top, left + 3 * scale - 1, top + 3 * scale - 1), fill=colour)
     return image
 
 
@@ -576,6 +638,22 @@ def slanted_so_that_two_sides_meet_at_138_degrees(code: str) -> Image:
 
 def slanted_along_one_axis(code: str) -> Image:
     return _transformed(drawn(code, 6, 20), (1.126, 0.877, -0.5015), (0.0, 1.3, -0.15), (0.0, 0.0))
+
+
+def on_bent_paper(code: str) -> Image:
+    image = drawn(code, 6, 6)
+    side, step, depth = image.width, 12, 7
+
+    def bent(x: int, y: int) -> tuple[float, float]:
+        return x + depth * math.sin(math.pi * y / side) ** 2, y + depth * math.sin(math.pi * x / side) ** 2
+
+    ends = [*range(0, side, step), side]
+    mesh = [
+        ((left, top, right, bottom), (*bent(left, top), *bent(left, bottom), *bent(right, bottom), *bent(right, top)))
+        for left, right in zip(ends, ends[1:])
+        for top, bottom in zip(ends, ends[1:])
+    ]
+    return image.transform(image.size, Transform.MESH, mesh, Resampling.BICUBIC, fillcolor=WHITE)
 
 
 def in_shade_two_modules_away_from_a_bright_light(code: str) -> Image:

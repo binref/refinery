@@ -12,7 +12,10 @@ class TestKindsOfText(TestBase):
         for name, code, payload in (
             ('digits', pictures.DIGITS, b'01234567890123'),
             ('one digit after a group of three', pictures.FOUR_DIGITS, b'0123'),
+            ('digits in version 9', pictures.DIGITS_V9, b'0123456789' * 4),
             ('digits in version 10', pictures.DIGITS_V10, b'0123456789' * 4),
+            ('digits in version 26', pictures.DIGITS_V26, b'0123456789' * 4),
+            ('digits in version 27', pictures.DIGITS_V27, b'0123456789' * 4),
             ('digits in version 30', pictures.DIGITS_V30, b'0123456789' * 4),
             ('letters', pictures.LETTERS, b'HELLO WORLD'),
             ('letters in version 10', pictures.LETTERS_V10, b'HELLO WORLD ' * 4),
