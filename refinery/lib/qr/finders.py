@@ -56,7 +56,7 @@ _WEAK_KEPT = 2000
 How many crossings with less than `STRONG_SUPPORT` are kept, those with the most clean lines first.
 """
 
-LOOKS = 240
+_LOOKS = 240
 """
 How many places are looked at when only a limited number of finders is wanted.
 """
@@ -101,14 +101,13 @@ the width of all five, and the width of the third.
 
 class Finder(NamedTuple):
     """
-    The center of a finder pattern, the width of its modules, all in pixels, the share of lines that
-    crossed it cleanly, and how much its area looks like one, from 0 to 1.
+    The center of a finder pattern, the width of its modules, all in pixels, and the share of lines
+    that crossed it cleanly.
     """
     x: float
     y: float
     module: float
     support: float
-    likeness: float
 
 
 class Crossing(NamedTuple):
@@ -374,9 +373,8 @@ def settle(gray: Image, seed: Seed) -> Finder | None:
         likeness, x, y = again
         found = likeness >= _SECOND_LOOK_SCORE or support > CLEAR_SUPPORT
     else:
-        likeness = 0.0
         found = support > CLEAR_SUPPORT and max(width, height) <= _CLEAR_SKEW * min(width, height)
-    return Finder(x, y, math.sqrt(width * height) / FINDER_SIZE, support, likeness) if found else None
+    return Finder(x, y, math.sqrt(width * height) / FINDER_SIZE, support) if found else None
 
 
 class FinderSearch:
@@ -459,7 +457,7 @@ class FinderSearch:
         places: list[tuple[float, Finder]] = []
         looks = 0
         for seed in seeds:
-            if limit is not None and (len(found) >= limit or looks >= LOOKS):
+            if limit is not None and (len(found) >= limit or looks >= _LOOKS):
                 break
             x, y = seed.x, seed.y
             size = math.sqrt(seed.width * seed.height) / FINDER_SIZE

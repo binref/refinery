@@ -32,7 +32,6 @@ from refinery.lib.qr.binarize import (
 from refinery.lib.qr.decode import Code, decode
 from refinery.lib.qr.finders import (
     CLEAR_SUPPORT,
-    LOOKS,
     STRONG_SUPPORT,
     Crossing,
     Finder,
@@ -47,7 +46,6 @@ from refinery.lib.qr.placement import (
     can_warp,
     fitted,
     placements,
-    with_repeated_edges,
 )
 
 if TYPE_CHECKING:
@@ -56,11 +54,6 @@ if TYPE_CHECKING:
 _WEAK_FINDERS = 24
 """
 How many finders are combined that only rows or only columns speak for.
-"""
-
-_LIKELY_FINDERS = 8
-"""
-How many of the finders whose area looks most like one are combined, whatever speaks for them.
 """
 
 _SLANTED_FINDERS = 96
@@ -125,7 +118,7 @@ class _Guess(enum.Enum):
     """
     TILTED = enum.auto()
     """
-    The sizes of the finders show how the code is tilted, and modules are read in their middle.
+    The sizes of the finders show how the code is tilted.
     """
     UNTIMED = enum.auto()
     """
@@ -236,10 +229,6 @@ class _Reading:
         dark = enlarged(self._picture, self._side, self._gray.size)
         return ImageOps.invert(dark) if self._light else dark
 
-    @functools.cached_property
-    def _shades(self) -> Image:
-        return with_repeated_edges(self._gray)
-
     def shows_finder(self) -> bool:
         return self._search.any_finder(lambda x, y: False)
 
@@ -267,15 +256,8 @@ class _Reading:
         self._read_best(lambda: search.finders(search.slanted, explained, _SLANTED_FINDERS), skewed=True)
 
     def read_weak(self):
-        """
-        Reads codes from finders that only rows or only columns speak for. In a code with gaps
-        between its rows, as when it is drawn with text, many patterns of modules have as much
-        support as the finders, so those whose area looks most like a finder are combined as well.
-        """
         search, explained = self._search, self._progress.explained
         self._read_best(lambda: search.finders(search.all, explained, _WEAK_FINDERS))
-        self._read_best(lambda: sorted(
-            search.finders(search.all, explained, LOOKS), key=lambda finder: -finder.likeness)[:_LIKELY_FINDERS])
 
     def _read_best(self, best: Callable[[], list[Finder]], skewed: bool = False):
         """
@@ -354,20 +336,17 @@ class _Reading:
         progress.add(code, place)
         return True
 
-    def _any_decodes(self, guess: _Guess, places: Iterable[Placement], middles: bool) -> bool:
-        return any(self._decodes(guess, place, place.sampled(self._dark, middles)) for place in places)
+    def _any_decodes(self, guess: _Guess, places: Iterable[Placement]) -> bool:
+        return any(self._decodes(guess, place, place.sampled(self._dark)) for place in places)
 
     def _plain(self, candidate: _Candidate) -> bool:
         candidate.places.extend(placements(self._dark, candidate.corners))
-        return self._any_decodes(_Guess.PLAIN, candidate.places, False)
+        return self._any_decodes(_Guess.PLAIN, candidate.places)
 
     def _tilted(self, candidate: _Candidate) -> bool:
-        guess = _Guess.TILTED
-        if self._any_decodes(guess, candidate.places, True):
-            return True
         tilted = placements(self._dark, candidate.corners, tilted=True)
         candidate.places.extend(tilted)
-        return self._any_decodes(guess, tilted, False) or self._any_decodes(guess, tilted, True)
+        return self._any_decodes(_Guess.TILTED, tilted)
 
     def _untimed(self, candidate: _Candidate) -> bool:
         """
@@ -377,12 +356,11 @@ class _Reading:
         if any(finder.support <= CLEAR_SUPPORT for finder in candidate.corners):
             return False
         timed = {place.size for place in candidate.places}
-        places = [
+        return self._any_decodes(_Guess.UNTIMED, (
             place for tilted in (False, True)
             for place in placements(self._dark, candidate.corners, tilted, timed=False)
             if place.size not in timed
-        ]
-        return any(self._any_decodes(_Guess.UNTIMED, places, middles) for middles in (False, True))
+        ))
 
     def _shaded(self, candidate: _Candidate) -> bool:
         likely = [
@@ -390,7 +368,7 @@ class _Reading:
             if place.best_agreement >= _GOOD_AGREEMENT
         ]
         return any(
-            self._decodes(_Guess.SHADED, place, place.shaded(self._shades, sharpen))
+            self._decodes(_Guess.SHADED, place, place.shaded(self._gray, sharpen))
             for sharpen in (False, True)
             for place in likely
         )
@@ -407,9 +385,9 @@ class _Reading:
             left[guess] -= _WARP_COST * warp.searched
             if warp.found * 2 < warp.wanted:
                 continue
-            if self._decodes(guess, place, warp.sampled(self._dark, False)):
+            if self._decodes(guess, place, warp.sampled(self._dark)):
                 return True
-            if any(self._decodes(guess, place, warp.shaded(self._shades, sharpen)) for sharpen in (False, True)):
+            if any(self._decodes(guess, place, warp.shaded(self._gray, sharpen)) for sharpen in (False, True)):
                 return True
         return False
 
@@ -424,7 +402,7 @@ class _Reading:
             left[guess] -= _FIT_COST
             if (better := fitted(self._dark, place)) is None:
                 continue
-            if self._any_decodes(guess, [better], False) or self._any_decodes(guess, [better], True):
+            if self._decodes(guess, better, better.sampled(self._dark)):
                 return True
         return False
 
