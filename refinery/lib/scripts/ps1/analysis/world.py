@@ -35,6 +35,7 @@ from typing import NamedTuple, TypeGuard
 
 from refinery.lib.scripts import Node, tree_version
 from refinery.lib.scripts.ps1.analysis.aliasdef import extract_alias_definition
+from refinery.lib.scripts.ps1.analysis.naming import environment_method
 from refinery.lib.scripts.ps1.ast import (
     assignment_target_variables,
     binds_parameter,
@@ -1613,15 +1614,10 @@ def _environment_call_writes_the_listing(call: Ps1InvokeMember) -> _ListingWrite
     `_writes_the_listing` for a call of `[Environment]`: `SetEnvironmentVariable` of a name the
     listing reads, of a name nobody can read, or a member nobody can read.
     """
-    receiver = call.object
-    if call.access is not Ps1AccessKind.STATIC or not isinstance(receiver, Ps1TypeExpression):
-        return _ListingWrite.NONE
-    if normalize_dotnet_type_name(receiver.name) != 'environment':
-        return _ListingWrite.NONE
-    member = get_member_name(call.member)
-    if member is None:
+    method = environment_method(call)
+    if method == '':
         return _ListingWrite.UNREADABLE
-    if member.lower() != 'setenvironmentvariable':
+    if method != 'setenvironmentvariable':
         return _ListingWrite.NONE
     name = string_value(call.arguments[0]) if call.arguments else None
     if name is None:

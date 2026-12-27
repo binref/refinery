@@ -469,12 +469,15 @@ BEHAVIOURS: tuple[str, ...] = (
     #: name is read as a write of it, so the read after it keeps the name: the stored value above
     #: does not answer, and neither does the default the engine gave the name before the script ran.
     #: `Remove-Item env:*` removes every name the drive holds and a .NET method writes a name no
-    #: `$env:` occurrence spells, and neither is read as a write, so the read after each observes
-    #: the value the write left, which the fold of a stored value does not.
+    #: `$env:` occurrence spells, and both are writes all the same. The last rows read a stored name
+    #: back through a .NET method, so the store is not one that nothing reads.
     "$env:zq = 'ab'; Set-Content env:zq 'cd'; Write-Output $env:zq",
     "Set-Content env:ComSpec 'cd'; Write-Output $env:ComSpec",
     "$env:zq = 'ab'; Remove-Item env:*; Write-Output ($env:zq + 1)",
     "[Environment]::SetEnvironmentVariable('ComSpec', 'x'); Write-Output $env:ComSpec",
+    "$env:zq = 'v'; Write-Output ([Environment]::GetEnvironmentVariable('zq'))",
+    "$env:ComSpec = 'x'; Write-Output ([Environment]::GetEnvironmentVariable('ComSpec'))",
+    "$env:zq = 'v'; Write-Output ([Environment]::ExpandEnvironmentVariables('a%zq%b'))",
 
     #: What an array handed on without being put anywhere is asked to preserve the behaviour of.
     #: Each hands the array itself to a second name — a comma-return, a switch that writes it as one

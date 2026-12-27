@@ -320,14 +320,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
         'function it is handed to, so the failing cast ends the call and the snippet writes the '
         'error and `after`; the output writes `f-rest` and `after`. Which bodies a call runs '
         'under a preference is the interprocedural milestone (cluster 1f).',
-    "$env:zq = 'ab'; Remove-Item env:*; Write-Output ($env:zq + 1)":
-        'The read is folded to `ab1` where the snippet writes `1`: `Remove-Item env:*` removes '
-        'every name the drive holds, so the name reads `$null`, which the addition converts to '
-        'the empty string.',
-    "[Environment]::SetEnvironmentVariable('ComSpec', 'x'); Write-Output $env:ComSpec":
-        'The read is folded to the path the machine gave `ComSpec` where the snippet writes `x`: '
-        'the .NET method writes the name of the host process, and no `$env:` occurrence spells '
-        'the store, so the name is read as never written and the ambient default answers.',
     "Get-Item -Filter x | Out-Null; Write-Output 'after'":
         'The lookup is removed where the snippet writes `MissingMandatoryParameter` before it '
         'runs: its output is discarded, and a removal does not ask whether the binder rejects it.',
@@ -5603,15 +5595,10 @@ class TestPs1DeobfuscationPreservesBehaviour(Ps1OracleTest):
 
 
 #: The defects the preserving model heals, which the class below measures the output of. Each is a
-#: write the analysis does not read — a `Remove-Item` over every name the drive holds — between a
-#: store and a read of the same name: that model keeps both the store and the read, so the write the
-#: snippet makes is the one the output makes. The .NET method row of the same group is not among
-#: them, for the model never sees that write at all: the name it writes is read as never written,
-#: and the ambient default answers in either model. A `Set-Content` onto a name is read as a write
-#: in either model, so the row that carries it is no defect at all.
-PRESERVED_ENVIRONMENT_HEALS: frozenset[str] = frozenset({
-    "$env:zq = 'ab'; Remove-Item env:*; Write-Output ($env:zq + 1)",
-})
+#: write the analysis does not read between a store and a read of the same name: that model keeps
+#: both the store and the read, so the write the snippet makes is the one the output makes. No row
+#: is known to hold such a write.
+PRESERVED_ENVIRONMENT_HEALS: frozenset[str] = frozenset()
 
 
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')

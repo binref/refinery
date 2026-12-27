@@ -46,9 +46,11 @@ from refinery.lib.scripts.ps1.analysis.arguments import (
 )
 from refinery.lib.scripts.ps1.analysis.identity import object_sources, passage_out_of
 from refinery.lib.scripts.ps1.analysis.naming import (
+    Ps1EnvironmentSweep,
     Ps1NamedReference,
     Ps1NameRole,
     Ps1NameTarget,
+    environment_sweeps,
     named_references,
     reads_unreadable_name,
     unreadable_name_target,
@@ -61,6 +63,7 @@ from refinery.lib.scripts.ps1.ast import (
     stored_value,
     target_constraints,
     unwrap_assignment_target,
+    variable_table_name,
 )
 from refinery.lib.scripts.ps1.dotnet import Ps1TypeName
 from refinery.lib.scripts.ps1.model import (
@@ -869,7 +872,11 @@ class Ps1SemanticModel:
         self._given_options: set[str] = set()
         self._doubts_every_scope = False
         self._doubt_sources: list[Node] = []
+        self._environment_keys: set[str] = set()
+        self._sweeps: list[Ps1EnvironmentSweep] = []
+        self._swept: dict[int, list[Ps1NamedReference]] = {}
         self._populate(self.root_scope)
+        self._declare_swept()
         if self._doubts_every_scope:
             for scope in self.scopes():
                 scope.writes_unreadable_names = True
@@ -1141,11 +1148,35 @@ class Ps1SemanticModel:
             elif isinstance(node, (Ps1CommandInvocation, Ps1InvokeMember, Ps1Variable)):
                 unreadable = unreadable_name_target(node)
                 references = named_references(node)
+                self._sweeps.extend(environment_sweeps(node))
+                self._environment_keys.update(
+                    reference.key for reference in references
+                    if variable_table_name(reference.key) is None
+                )
+                if isinstance(node, Ps1Variable) and node.scope is Ps1ScopeModifier.ENV:
+                    self._environment_keys.add(binding_key(node))
                 self._note_removals_and_constraints(unreadable, references)
                 if isinstance(node, Ps1Variable) and declares_binding(node):
                     self._declare(node, scope)
                 else:
                     self._declare_named(node, scope, unreadable, references)
+
+    def _declare_swept(self):
+        """
+        Resolve every `Ps1EnvironmentSweep` into a reference to each environment variable it matches
+        that the script spells anywhere, and create the bindings the writes among them need. A name
+        the script never spells is one no occurrence here reads or stores.
+        """
+        for sweep in self._sweeps:
+            references = list(sweep.matching(self._environment_keys))
+            self._swept.setdefault(id(sweep.node), []).extend(references)
+            if sweep.role is Ps1NameRole.READS:
+                continue
+            for reference in references:
+                self._removed.add(reference.key)
+                if reference.key not in self.root_scope.bindings:
+                    self.root_scope.bindings[reference.key] = Binding(
+                        name=reference.key, scope=self.root_scope)
 
     def _note_removals_and_constraints(
         self,
@@ -1553,7 +1584,7 @@ class Ps1SemanticModel:
         is in reach, and which one that is depends on what ran. A write resolves to the one scope
         the census placed it in.
         """
-        for reference in named_references(cmd):
+        for reference in (*named_references(cmd), *self._swept.get(id(cmd), ())):
             role = NAME_ROLES[reference.role]
             if reference.role is Ps1NameRole.READS:
                 cursor: Scope | None = scope

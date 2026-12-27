@@ -876,7 +876,6 @@ class TestPs1EnvironmentVariableFolding(TestPs1):
             """,
         )
 
-    @backlog
     def test_a_default_the_script_overwrote_is_not_read_back_by_name(self):
         self._assertDeobfuscatesToOneOf(
             """
@@ -893,7 +892,6 @@ class TestPs1EnvironmentVariableFolding(TestPs1):
             """,
         )
 
-    @backlog
     def test_a_default_the_script_overwrote_by_method_is_not_read_back(self):
         self._assertDeobfuscatesToOneOf(
             """
@@ -909,6 +907,50 @@ class TestPs1EnvironmentVariableFolding(TestPs1):
                 Write-Output $env:ComSpec
             """,
         )
+
+    def test_a_stored_value_does_not_answer_a_read_below_a_write_that_may_reach_the_name(self):
+        for write in (
+            'Remove-Item env:*',
+            'Remove-Item env:z*',
+            'Remove-Item env:zp, env:zq',
+            'Set-Item "env:$(Read-Host)" cd',
+            "[Environment]::SetEnvironmentVariable('zq', 'cd')",
+            "[System.Environment]::SetEnvironmentVariable('ZQ', 'cd', 'Process')",
+            "[Environment]::SetEnvironmentVariable('zq', 'cd', (Read-Host))",
+            "[Environment]::SetEnvironmentVariable((Read-Host), 'cd')",
+        ):
+            with self.subTest(write):
+                self._assertKept(inspect.cleandoc(F"""
+                    $env:zq = 'ab'
+                    {write}
+                    Write-Output $env:zq
+                """))
+
+    def test_a_stored_value_answers_a_read_below_a_write_that_cannot_reach_the_name(self):
+        for write in (
+            'Remove-Item env:p*',
+            'Remove-Item env:zp, env:zr',
+            "[Environment]::SetEnvironmentVariable('zp', 'cd')",
+            "[Environment]::SetEnvironmentVariable('zq', 'cd', 'User')",
+            "[Environment]::SetEnvironmentVariable('zq', 'cd', [EnvironmentVariableTarget]::Machine)",
+        ):
+            with self.subTest(write):
+                self.assertIn(
+                    "Write-Output 'ab'",
+                    self._deobfuscate(inspect.cleandoc(F"""
+                        $env:zq = 'ab'
+                        {write}
+                        Write-Output $env:zq
+                    """)),
+                )
+
+    def test_a_default_does_not_answer_a_read_below_a_removal_of_every_name(self):
+        for read in ('$env:ComSpec', "([Environment]::GetEnvironmentVariable('ComSpec'))"):
+            with self.subTest(read):
+                self._assertKept(inspect.cleandoc(F"""
+                    Remove-Item env:*
+                    Write-Output {read}
+                """))
 
 
 class TestPs1HashtableLookup(TestPs1):

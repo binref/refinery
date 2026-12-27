@@ -1305,6 +1305,16 @@ SIMPLIFIED: dict[str, Expectation] = {
         KeptAsWritten(),
     "Set-Content env:ComSpec 'cd'; Write-Output $env:ComSpec":
         KeptAsWritten(),
+    "$env:zq = 'ab'; Remove-Item env:*; Write-Output ($env:zq + 1)":
+        KeptAsWritten(),
+    "[Environment]::SetEnvironmentVariable('ComSpec', 'x'); Write-Output $env:ComSpec":
+        KeptAsWritten(),
+    "$env:zq = 'v'; Write-Output ([Environment]::GetEnvironmentVariable('zq'))":
+        KeptAsWritten(),
+    "$env:ComSpec = 'x'; Write-Output ([Environment]::GetEnvironmentVariable('ComSpec'))":
+        KeptAsWritten(),
+    "$env:zq = 'v'; Write-Output ([Environment]::ExpandEnvironmentVariables('a%zq%b'))":
+        KeptAsWritten(),
 }
 
 NOT_YET_SIMPLIFIED: frozenset[str] = frozenset({

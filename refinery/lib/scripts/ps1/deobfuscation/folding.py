@@ -100,7 +100,6 @@ from refinery.lib.scripts.ps1.model import (
     Ps1UnaryExpression,
     Ps1Variable,
 )
-from refinery.lib.scripts.ps1.options import environment_is_preserved
 
 _REGEX_OPTION_FLAGS: dict[str, int] = {
     'compiled'                : 0,
@@ -587,8 +586,7 @@ class Ps1ConstantFolding(Transformer):
         try:
             cache = model_cache(self, node)
             self._world = cache.world_reach
-            if environment_is_preserved(self.options):
-                self._model = cache.model
+            self._model = cache.model
             return super().visit(node)
         finally:
             self._entry = False
@@ -892,11 +890,9 @@ class Ps1ConstantFolding(Transformer):
 
     def _may_answer_a_default_for(self, name: str) -> bool:
         """
-        Whether this pass may answer a name the engine establishes before the script runs. Under the
-        preserving model the environment is the script's interface, so a name the script stores is
-        not the engine's to answer: a spelling this pass does not read — a `Set-Content` onto the
-        drive, a .NET method — may have rewritten it between the store and the read, and the read
-        keeps the name.
+        Whether this pass may answer a name the engine establishes before the script runs. A name the
+        script stores is not the engine's to answer: this pass does not order the store against the
+        read, so the read keeps the name wherever the store stands.
         """
         return self._model is None or not stores_the_environment_name(name, self._model)
 

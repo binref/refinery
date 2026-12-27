@@ -2672,7 +2672,6 @@ class TestPs1TheEnvironmentDriveIsWrittenByMoreThanItsAssignments(_Ps1Ledger):
         self.assertNotIn(
             'ab', _printed_values(tree), 'the read was folded past the write the command makes')
 
-    @todo
     def test_remove_item_over_the_drive_removes_the_name(self):
         tree = self._deobfuscated_tree(
             "$env:zq = 'ab'; Remove-Item env:*; Write-Host ($env:zq + 1)")
@@ -2681,7 +2680,6 @@ class TestPs1TheEnvironmentDriveIsWrittenByMoreThanItsAssignments(_Ps1Ledger):
         self.assertNotIn(
             'ab1', _printed_values(tree), 'the read was folded past the removal')
 
-    @todo
     def test_a_dot_net_method_writes_a_name_no_occurrence_spells(self):
         tree = self._deobfuscated_tree(
             "[Environment]::SetEnvironmentVariable('ComSpec', 'x'); Write-Host $env:ComSpec")

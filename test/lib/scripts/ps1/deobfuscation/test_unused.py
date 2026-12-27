@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import backlog, opportunity, todo, wontfix
+from test import opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
@@ -74,7 +74,6 @@ class TestPs1UnusedVariableRemoval(TestPs1):
         transform.visit(ast)
         self.assertEqual(Ps1Synthesizer().convert(ast), source)
 
-    @todo
     def test_an_environment_store_read_back_by_method_is_not_unread(self):
         self._assertDeobfuscatesToOneOf(
             """
@@ -91,7 +90,6 @@ class TestPs1UnusedVariableRemoval(TestPs1):
             """,
         )
 
-    @backlog
     def test_an_environment_store_a_listing_of_the_environment_reads_is_not_unread(self):
         for listing in (
             'Write-Output (Get-ChildItem Env:)',
@@ -102,6 +100,33 @@ class TestPs1UnusedVariableRemoval(TestPs1):
                     $env:Q = 'v'
                     {listing}
                 """))
+
+    def test_an_environment_store_an_expanded_text_reads_is_not_unread(self):
+        self._assertKept("""
+            $env:Q = 'v'
+            Write-Output ([Environment]::ExpandEnvironmentVariables('a%Q%b'))
+        """)
+
+    def test_an_environment_store_a_computed_name_may_read_is_not_unread(self):
+        for read in (
+            'Write-Output ([Environment]::GetEnvironmentVariable((Read-Host)))',
+            'Write-Output ([Environment]::ExpandEnvironmentVariables((Read-Host)))',
+            'Write-Output (Get-Content "env:$(Read-Host)")',
+        ):
+            with self.subTest(read):
+                self._assertKept(cleandoc(F"""
+                    $env:Q = 'v'
+                    {read}
+                """))
+
+    def test_an_environment_store_a_listing_of_other_names_passes_over_is_stripped(self):
+        self._assertDeobfuscatesTo(
+            """
+                $env:Q = 'v'
+                Write-Output (Get-ChildItem env:P*)
+            """,
+            'Write-Output (Get-ChildItem env:P*)',
+        )
 
     def test_parameter_preserved(self):
         result = self._deobfuscate(
