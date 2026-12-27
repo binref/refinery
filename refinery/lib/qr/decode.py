@@ -143,7 +143,6 @@ class _BitStream:
         return bits & (1 << count) - 1
 
 
-
 def _parse_bitstream(data: bytes, version: int) -> tuple[bytes, Series | None, int | None, int]:
     stream = _BitStream(data)
     result = bytearray()
