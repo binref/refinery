@@ -249,13 +249,15 @@ _KINDS: dict[int, _Kind] = {
 def _read_text(stream: _BitStream, kind: _Kind, count: int, text: bytearray) -> int:
     """
     Reads this many characters and returns how many of them are missing from the text: those of
-    groups whose number is out of range, and those that the data ends before.
+    groups whose number is out of range, and those that the data ends before. A group that the data
+    ends within uses up the bits that are left, so that they are not read as anything else.
     """
     missing = 0
     while count > 0:
         size = min(count, len(kind.bits))
         bits = kind.bits[size - 1]
         if stream.remaining < bits:
+            stream.read(bits)
             return missing + count
         count -= size
         if (group := kind.text(stream.read(bits), size)) is None:

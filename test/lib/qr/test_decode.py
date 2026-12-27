@@ -72,6 +72,13 @@ class TestMissingCharacters(TestBase):
     def test_characters_that_a_code_announces_beyond_the_end_of_its_data_are_counted(self):
         self.assertEqual(self._read(pictures.COUNT_BEYOND_THE_END), [(b'32 characters fill this code up.', 24)])
 
+    def test_a_group_of_characters_that_the_data_ends_within_is_missing_and_read_as_nothing_else(self):
+        picture = pictures.plain(pictures.END_WITHIN_A_GROUP_OF_DIGITS)
+        self.assertEqual(
+            [(found.payload, found.series, found.unknown, found.missing) for found in codes(picture)],
+            [(b'0123456789' * 7 + b'01234', None, None, 3)],
+        )
+
     def test_nothing_is_read_from_a_code_whose_only_characters_are_out_of_range(self):
         self.assertEqual(load(pictures.plain(pictures.DAMAGED_LETTERS)), [])
 

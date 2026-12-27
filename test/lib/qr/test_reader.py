@@ -56,6 +56,11 @@ class TestPicturesOfOneCode(TestBase):
     def test_a_blurred_medium_code_that_every_edge_of_the_picture_cuts_by_half_a_module_decodes(self):
         self.assertEqual(load(pictures.blurred_and_cut_by_half_a_module(pictures.MEDIUM)), [_MEDIUM])
 
+    @wontfix('a made-up picture: what lies outside of a picture is taken for white, also the part of a module that an edge cuts off')
+    def test_a_small_code_whose_last_column_the_edge_of_the_picture_cuts_by_most_of_a_module_decodes(self):
+        image = pictures.drawn(pictures.SMALL, 10)
+        self.assertEqual(load(image.crop((0, 0, image.width - 48, image.height))), [_SMALL])
+
     def test_codes_turned_by_more_than_a_right_angle_decode(self):
         self._assert_codes_of_every_size_decode(pictures.turned_by_any_angle)
 
