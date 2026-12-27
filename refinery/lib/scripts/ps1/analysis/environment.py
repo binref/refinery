@@ -49,10 +49,14 @@ def stores_the_environment_name(name: str, semantic: Ps1SemanticModel) -> bool:
     spelled some other way than `$env:` has to ask before it may fold to what the engine gave the
     name: the `$env:` spelling answers it by looking at the occurrence, and this answers it by the
     name. An `$env:` occurrence and a command that addresses the name as a string both count, and
-    both land on the one process-wide binding the drive holds, at the script scope.
+    both land on the one process-wide binding the drive holds, at the script scope. So does a write
+    that may reach any name, even where *name* is one the script assembles and so spells nowhere.
     """
-    binding = semantic.root_scope.bindings.get(F'env:{name.lower()}')
-    return binding is not None and bool(binding.writes)
+    key = F'env:{name.lower()}'
+    binding = semantic.root_scope.bindings.get(key)
+    if binding is not None and binding.writes:
+        return True
+    return semantic.sweeps_over(key)
 
 
 def reads_a_stored_environment_name(node: Node, flow: Ps1VariableFlow) -> bool:

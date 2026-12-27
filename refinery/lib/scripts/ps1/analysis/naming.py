@@ -34,9 +34,10 @@ variable occurrence uses, so a consumer asks one question of both kinds of refer
 from __future__ import annotations
 
 import enum
+import itertools
 
 from dataclasses import dataclass, replace
-from typing import Iterable, Iterator
+from typing import Iterator
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.ps1 import data
@@ -80,7 +81,7 @@ from refinery.lib.scripts.ps1.model import (
     Ps1UnaryExpression,
     Ps1Variable,
 )
-from refinery.lib.scripts.ps1.patterns import wildcard_regex
+from refinery.lib.scripts.ps1.patterns import literal_name, wildcard_regex
 
 
 class Ps1NameRole(enum.Enum):
@@ -139,27 +140,37 @@ class Ps1NamedReference:
 class Ps1EnvironmentSweep:
     """
     A reference to every environment variable whose name `pattern` matches: `Remove-Item env:*`
-    unbinds them all and `Get-ChildItem env:P*` reads some. The pattern is `*` where the source
-    computes the name, as `Set-Item "env:$n" 'v'` does, since the name may then be any of them.
+    unbinds them all and `Get-ChildItem env:P*` reads some. Where the source computes the name the
+    pattern is `*`, as in `Set-Item "env:$n" 'v'`, since the name may then be any of them, or `P*`,
+    as in `Set-Item "env:P$n" 'v'`, where it spells how the name begins.
 
     No write of a sweep is certain: the name may be another one, and a filter or a `-WhatIf` of the
-    command may leave it alone.
+    command may leave it alone. So a write is one that observes what the name held, whatever the
+    command does.
     """
     pattern: str
     role: Ps1NameRole
     node: Node
 
-    def matching(self, keys: Iterable[str]) -> Iterator[Ps1NamedReference]:
+    @property
+    def writes(self) -> bool:
+        return self.role is not Ps1NameRole.READS
+
+    @property
+    def key(self) -> str | None:
         """
-        The reference this makes to each of *keys*, the binding keys of environment variables, that
-        the pattern matches. A write observes what the name held, because it may not happen.
+        The binding key of the one variable the pattern names where it holds no wildcard, as an item
+        of a list does, or `None` where it may match several.
+        """
+        name = literal_name(self.pattern)
+        return None if name is None else F'{_ENVIRONMENT_PREFIX}{name.lower()}'
+
+    def matches(self, key: str) -> bool:
+        """
+        Whether the pattern matches the environment variable bound under *key*.
         """
         regex = wildcard_regex(self.pattern)
-        role = self.role if self.role is Ps1NameRole.READS else Ps1NameRole.APPENDS
-        for key in keys:
-            if regex is None or regex.match(key.removeprefix(_NAME_DRIVES['env'])):
-                yield Ps1NamedReference(
-                    key=key, role=role, target=Ps1NameTarget.SCRIPT, node=self.node)
+        return regex is None or regex.match(key.removeprefix(_ENVIRONMENT_PREFIX)) is not None
 
 
 #: Commands whose first argument is the *name* of a variable, mapped to what they do to it. Resolved
@@ -189,6 +200,13 @@ _ITEM_COMMANDS: dict[str, Ps1NameRole] = {
     'set-content': Ps1NameRole.WRITES,
     'set-item': Ps1NameRole.WRITES,
 }
+
+#: The item commands that write out the items they address, which a command behind them in a pipeline
+#: then addresses in turn.
+_ITEM_LISTING_COMMANDS = frozenset({
+    'get-childitem',
+    'get-item',
+})
 
 #: The item commands that write a second item besides the one their path names, and the parameter
 #: that names it, which is also their second positional argument: a copy or a move writes the
@@ -276,10 +294,16 @@ _VARIABLE_INTRINSIC_METHODS: dict[str, Ps1NameRole] = {
 }
 
 #: Provider drives whose items are the names this reasons about, mapped to the prefix the key takes.
+#: The provider behind `env:` has a name of its own, as `Environment::x` spells it, where the one
+#: behind `variable:` is called as its drive is.
 _NAME_DRIVES: dict[str, str] = {
     'env': 'env:',
+    'environment': 'env:',
     'variable': '',
 }
+
+#: The prefix the key of an environment variable takes.
+_ENVIRONMENT_PREFIX = _NAME_DRIVES['env']
 
 #: What each method of `[Environment]` that addresses environment variables does to them.
 _ENVIRONMENT_METHODS: dict[str, Ps1NameRole] = {
@@ -288,6 +312,16 @@ _ENVIRONMENT_METHODS: dict[str, Ps1NameRole] = {
     'getenvironmentvariables': Ps1NameRole.READS,
     'setenvironmentvariable': Ps1NameRole.WRITES,
 }
+
+#: The methods of `[Environment]` whose first argument is the name of one environment variable.
+_ONE_NAME_ENVIRONMENT_METHODS = frozenset({
+    'getenvironmentvariable',
+    'setenvironmentvariable',
+})
+
+#: The characters that may stand for others in the text ahead of what a source computes: those a
+#: wildcard pattern reads, and the braces a format string doubles.
+_UNCERTAIN_CHARACTERS = frozenset('*?[]`{}')
 
 #: The values of `EnvironmentVariableTarget` that name the registry, which `SetEnvironmentVariable`
 #: then writes instead of the environment of the process.
@@ -350,19 +384,25 @@ def named_references(node: Node) -> list[Ps1NamedReference]:
 def environment_sweeps(node: Node) -> list[Ps1EnvironmentSweep]:
     """
     Every reference *node* makes to environment variables it does not name one by one: a pattern over
-    the `Env:` drive, a list of its items, a name the source computes, and a call of `[Environment]`
-    that lists every variable or whose method the source does not spell.
+    the `Env:` drive, a list of its items, a name the source computes, be it of the item a command
+    is about or of the second one it writes, and a call of `[Environment]` that lists every variable
+    or whose method the source does not spell.
     """
     if isinstance(node, Ps1InvokeMember):
         return list(_environment_call_sweeps(node))
     if not isinstance(node, Ps1CommandInvocation):
         return []
-    return [
-        Ps1EnvironmentSweep(pattern=pattern, role=role, node=node)
-        for command in resolved_command_names(node)
-        if (role := _ITEM_COMMANDS.get(command)) is not None
-        for pattern in _swept_environment_items(node, command)
-    ]
+    found: list[Ps1EnvironmentSweep] = []
+    for command in resolved_command_names(node):
+        role = _ITEM_COMMANDS.get(command)
+        if role is None:
+            continue
+        for pattern in _swept_environment_items(node, command):
+            found.append(Ps1EnvironmentSweep(pattern=pattern, role=role, node=node))
+        pattern = _swept_second_item(node, command)
+        if pattern is not None:
+            found.append(Ps1EnvironmentSweep(pattern=pattern, role=Ps1NameRole.WRITES, node=node))
+    return found
 
 
 def unreadable_name_target(node: Node) -> Ps1NameTarget | None:
@@ -499,14 +539,7 @@ def _second_item_references(
     if _ITEM_COMMANDS.get(command) is Ps1NameRole.UNBINDS:
         for reference in _subject_references(cmd, command):
             yield replace(reference, role=Ps1NameRole.READS, hands_out=False)
-    value = bound_argument_value(cmd, parameter)
-    if value is None:
-        positional = free_positional_values(cmd, command)
-        index = 0 if bound_argument_value(cmd, 'path') is not None else 1
-        if bound_argument_value(cmd, 'literalpath') is not None:
-            index = 0
-        value = positional[index] if len(positional) > index else None
-    written = argument_text(value)
+    written = argument_text(_second_item_value(cmd, command, parameter))
     if written is None:
         return
     if parameter == 'newname':
@@ -521,6 +554,23 @@ def _second_item_references(
     if prefix is None or not rest or has_wildcard(rest):
         return
     yield _drive_reference(cmd, prefix, rest, Ps1NameRole.WRITES, _declared_target(cmd))
+
+
+def _second_item_value(
+    cmd: Ps1CommandInvocation, command: str, parameter: str,
+) -> Expression | None:
+    """
+    The argument that names the second item of a command of `_SECOND_ITEM_PARAMETERS`, written under
+    *parameter* or as the positional argument after the path, or `None` when it has none.
+    """
+    value = bound_argument_value(cmd, parameter)
+    if value is not None:
+        return value
+    positional = free_positional_values(cmd, command)
+    index = 0 if bound_argument_value(cmd, 'path') is not None else 1
+    if bound_argument_value(cmd, 'literalpath') is not None:
+        index = 0
+    return positional[index] if len(positional) > index else None
 
 
 def _out_variable_references(cmd: Ps1CommandInvocation) -> Iterator[Ps1NamedReference]:
@@ -724,17 +774,89 @@ def _swept_environment_items(cmd: Ps1CommandInvocation, command: str) -> Iterato
     """
     value = _subject_value(cmd, command, 'path')
     if value is None:
+        yield from _piped_environment_items(cmd)
         return
     listed = _listed_paths(value)
     for path in [value] if listed is None else listed:
-        if _drive_of(path) != 'env':
+        item = _environment_item(path)
+        if item is None:
             continue
-        written = argument_text(path)
-        item = '' if written is None else _drive_path(written)[1]
         if not item:
             yield '*'
         elif listed is not None or has_wildcard(item):
             yield item
+
+
+def _piped_environment_items(cmd: Ps1CommandInvocation) -> Iterator[str]:
+    """
+    The patterns over the `Env:` drive of the items a listing at the head of the pipeline hands
+    *cmd*, as `Get-ChildItem env: | Remove-Item` does. A filter between the two only hands on fewer.
+    """
+    element = cmd.parent
+    if not isinstance(element, Ps1PipelineElement) or not isinstance(element.parent, Ps1Pipeline):
+        return
+    source = element.parent.elements[0].expression
+    if source is cmd or not isinstance(source, Ps1CommandInvocation):
+        return
+    for command in resolved_command_names(source):
+        if command not in _ITEM_LISTING_COMMANDS:
+            continue
+        value = _subject_value(source, command, 'path')
+        if value is None:
+            continue
+        listed = _listed_paths(value)
+        for path in [value] if listed is None else listed:
+            item = _environment_item(path)
+            if item is not None:
+                yield item or '*'
+
+
+def _swept_second_item(cmd: Ps1CommandInvocation, command: str) -> str | None:
+    """
+    The pattern over the `Env:` drive that the second item of a command of `_SECOND_ITEM_PARAMETERS`
+    is one of, or `None` where the item is on no such drive or is the one name that
+    `_second_item_references` reads.
+    """
+    parameter = _SECOND_ITEM_PARAMETERS.get(command)
+    if parameter is None:
+        return None
+    value = _second_item_value(cmd, command, parameter)
+    if value is None:
+        return None
+    if parameter != 'newname':
+        item = _environment_item(value)
+    else:
+        source = _subject_value(cmd, command, 'path')
+        if source is None or _environment_item(source) is None:
+            return None
+        item = argument_text(value) or ''
+    if item is None:
+        return None
+    if not item:
+        return '*'
+    return item if has_wildcard(item) else None
+
+
+def _environment_item(path: Node) -> str | None:
+    """
+    The item of the `Env:` drive *path* names, the empty string for the whole drive, the pattern of
+    the names it may be where the source computes it, or `None` where *path* is on no such drive.
+    """
+    if _NAME_DRIVES.get(_drive_of(path) or '') != _ENVIRONMENT_PREFIX:
+        return None
+    written = argument_text(path)
+    if written is None:
+        return _names_beginning_with(_drive_path(_spelled_head(path))[1])
+    return _drive_path(written)[1]
+
+
+def _names_beginning_with(head: str) -> str:
+    """
+    The pattern that matches every name a source may compute behind the text *head*, which is cut at
+    the first character that may stand for another one.
+    """
+    certain = itertools.takewhile(lambda character: character not in _UNCERTAIN_CHARACTERS, head)
+    return ''.join((*certain, '*'))
 
 
 def _listed_paths(value: Node) -> list[Node] | None:
@@ -780,6 +902,15 @@ def _spelled_drive(value: Expression) -> str | None:
     where it spells none: `"variable:$n"`, `'variable:' + $n` and `'variable:{0}' -f $n` all name
     the `Variable:` drive, whatever `$n` holds.
     """
+    text = _spelled_head(value)
+    return _drive_path(text)[0] if ':' in text else None
+
+
+def _spelled_head(value: Node) -> str:
+    """
+    The text *value* begins with whatever it computes: `x` for `"x$n"`, `'x' + $n` and
+    `'x{0}' -f $n`, and the empty string where it spells none.
+    """
     head: Node = unwrap_parens(value)
     while (
         isinstance(head, Ps1BinaryExpression)
@@ -798,9 +929,7 @@ def _spelled_drive(value: Expression) -> str | None:
         text = string_value(head.parts[0])
     else:
         text = string_value(head)
-    if text is None or ':' not in text:
-        return None
-    return _drive_path(text)[0]
+    return text or ''
 
 
 def _drive_path(written: str) -> tuple[str, str]:
@@ -994,15 +1123,19 @@ def _intrinsic_references(call: Ps1InvokeMember) -> Iterator[Ps1NamedReference]:
 def environment_method(call: Ps1InvokeMember) -> str | None:
     """
     The lowercased static method *call* runs on `[Environment]`, the empty string for one whose name
-    the source does not spell, and `None` where *call* is no call of it.
+    the source does not spell, and `None` where *call* is no call of it. A type the source does not
+    spell where the call stands, as in `$e::SetEnvironmentVariable('x', 'v')`, is `[Environment]`
+    where the method is one of those that address environment variables.
     """
-    receiver = call.object
-    if call.access is not Ps1AccessKind.STATIC or not isinstance(receiver, Ps1TypeExpression):
-        return None
-    if normalize_dotnet_type_name(receiver.name) != 'environment':
+    if call.access is not Ps1AccessKind.STATIC:
         return None
     name = get_member_name(call.member)
-    return '' if name is None else name.lower()
+    method = '' if name is None else name.lower()
+    if not isinstance(call.object, Ps1TypeExpression):
+        return method if method in _ENVIRONMENT_METHODS else None
+    if normalize_dotnet_type_name(call.object.name) != 'environment':
+        return None
+    return method
 
 
 def _environment_role(call: Ps1InvokeMember) -> Ps1NameRole | None:
@@ -1019,14 +1152,30 @@ def _environment_role(call: Ps1InvokeMember) -> Ps1NameRole | None:
     role = _ENVIRONMENT_METHODS.get(method)
     if role is not Ps1NameRole.WRITES or len(call.arguments) < 3:
         return role
-    target = unwrap_parens(call.arguments[2])
-    if isinstance(target, Ps1MemberAccess):
-        spelled = get_member_name(target.member)
-    else:
-        spelled = string_value(target)
-    if spelled is None:
+    target = _environment_target(call.arguments[2])
+    if target is None:
         return Ps1NameRole.APPENDS
-    return None if spelled.lower() in _REGISTRY_TARGETS else role
+    return None if target in _REGISTRY_TARGETS else role
+
+
+def _environment_target(argument: Node) -> str | None:
+    """
+    The value of `EnvironmentVariableTarget` that *argument* spells, lowercased, as a member of that
+    type or as the text a call converts to one, or `None` where it spells none: the property
+    `$options.User` may hold any of them.
+    """
+    argument = unwrap_parens(argument)
+    if not isinstance(argument, Ps1MemberAccess):
+        spelled = string_value(argument)
+    elif (
+        argument.access is Ps1AccessKind.STATIC
+        and isinstance(argument.object, Ps1TypeExpression)
+        and normalize_dotnet_type_name(argument.object.name) == 'environmentvariabletarget'
+    ):
+        spelled = get_member_name(argument.member)
+    else:
+        spelled = None
+    return None if spelled is None else spelled.lower()
 
 
 def _environment_names(call: Ps1InvokeMember) -> list[str] | None:
@@ -1056,17 +1205,21 @@ def _environment_references(call: Ps1InvokeMember) -> Iterator[Ps1NamedReference
     if role is None:
         return
     for name in _environment_names(call) or ():
-        yield _drive_reference(call, _NAME_DRIVES['env'], name, role, Ps1NameTarget.SCRIPT)
+        yield _drive_reference(call, _ENVIRONMENT_PREFIX, name, role, Ps1NameTarget.SCRIPT)
 
 
 def _environment_call_sweeps(call: Ps1InvokeMember) -> Iterator[Ps1EnvironmentSweep]:
     """
-    The reference to every environment variable a call of `[Environment]` makes where it may address
-    any of them.
+    The reference to several environment variables a call of `[Environment]` makes where it may
+    address any of them, or any whose name begins as the one it computes does.
     """
     role = _environment_role(call)
-    if role is not None and _environment_names(call) is None:
-        yield Ps1EnvironmentSweep(pattern='*', role=role, node=call)
+    if role is None or _environment_names(call) is not None:
+        return
+    pattern = '*'
+    if call.arguments and environment_method(call) in _ONE_NAME_ENVIRONMENT_METHODS:
+        pattern = _names_beginning_with(_spelled_head(call.arguments[0]))
+    yield Ps1EnvironmentSweep(pattern=pattern, role=role, node=call)
 
 
 def _reference_references(var: Ps1Variable) -> Iterator[Ps1NamedReference]:

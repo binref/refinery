@@ -14,7 +14,7 @@ from refinery.lib.scripts import (
     _clone_node,
 )
 from refinery.lib.scripts.ps1.analysis.cache import model_cache
-from refinery.lib.scripts.ps1.analysis.dataflow import Ps1VariableFlow
+from refinery.lib.scripts.ps1.analysis.dataflow import Ps1ObservedWrite, Ps1VariableFlow
 from refinery.lib.scripts.ps1.analysis.environment import as_the_env_drive_holds
 from refinery.lib.scripts.ps1.analysis.errorstate import Ps1ErrorStateReach
 from refinery.lib.scripts.ps1.analysis.model import (
@@ -630,7 +630,7 @@ class _Inlining:
 
     def _value_at(self, var: Ps1Variable, key: str, chased: frozenset[int]) -> Expression | None:
         binding = self.binding_of(var)
-        if binding is None:
+        if binding is None or self._stands_above_every_write(var, key):
             value = self.table.ambient.get(key)
             if value is None or not self._reaches_the_default(var, key):
                 return None
@@ -693,6 +693,18 @@ class _Inlining:
         if constraint_converts(binding, folded):
             return None
         return folded
+
+    def _stands_above_every_write(self, var: Ps1Variable, key: str) -> bool:
+        """
+        Whether *key* names an environment variable the engine gave a default, and no write of it
+        can have run where *var* reads it: a `Remove-Item env:*` at the end of a script leaves the
+        default standing for every read before it.
+        """
+        return (
+            var.scope is Ps1ScopeModifier.ENV
+            and key in self.table.ambient
+            and self.flow.write_observed_at(key, var) is Ps1ObservedWrite.NOTHING
+        )
 
     def _reaches_the_default(self, var: Ps1Variable, key: str) -> bool:
         """

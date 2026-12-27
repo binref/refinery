@@ -874,7 +874,9 @@ class Ps1SemanticModel:
         self._doubt_sources: list[Node] = []
         self._environment_keys: set[str] = set()
         self._sweeps: list[Ps1EnvironmentSweep] = []
-        self._swept: dict[int, list[Ps1NamedReference]] = {}
+        self._swept_keys: dict[str, tuple[str, ...]] = {}
+        self._sweeps_at: dict[int, list[Ps1EnvironmentSweep]] = {}
+        self._write_patterns: dict[str, Ps1EnvironmentSweep] = {}
         self._populate(self.root_scope)
         self._declare_swept()
         if self._doubts_every_scope:
@@ -1163,20 +1165,35 @@ class Ps1SemanticModel:
 
     def _declare_swept(self):
         """
-        Resolve every `Ps1EnvironmentSweep` into a reference to each environment variable it matches
+        Resolve the pattern of every `Ps1EnvironmentSweep` into the environment variables it matches
         that the script spells anywhere, and create the bindings the writes among them need. A name
-        the script never spells is one no occurrence here reads or stores.
+        the script assembles is spelled nowhere yet, so `sweeps_over` answers for that one.
         """
+        spelled = self._environment_keys
+        spelled.update(key for sweep in self._sweeps if (key := sweep.key) is not None)
         for sweep in self._sweeps:
-            references = list(sweep.matching(self._environment_keys))
-            self._swept.setdefault(id(sweep.node), []).extend(references)
-            if sweep.role is Ps1NameRole.READS:
+            self._sweeps_at.setdefault(id(sweep.node), []).append(sweep)
+            if sweep.pattern not in self._swept_keys:
+                key = sweep.key
+                self._swept_keys[sweep.pattern] = (key,) if key is not None else tuple(
+                    key for key in spelled if sweep.matches(key))
+            if not sweep.writes or sweep.pattern in self._write_patterns:
                 continue
-            for reference in references:
-                self._removed.add(reference.key)
-                if reference.key not in self.root_scope.bindings:
-                    self.root_scope.bindings[reference.key] = Binding(
-                        name=reference.key, scope=self.root_scope)
+            self._write_patterns[sweep.pattern] = sweep
+            for key in self._swept_keys[sweep.pattern]:
+                self._removed.add(key)
+                if key not in self.root_scope.bindings:
+                    self.root_scope.bindings[key] = Binding(name=key, scope=self.root_scope)
+
+    def sweeps_over(self, key: str) -> bool:
+        """
+        Whether a write that names no single environment variable may reach the one bound under
+        *key*, which the script need not spell: `Remove-Item env:*` removes every name there is.
+        """
+        return any(
+            sweep.key is None and sweep.matches(key)
+            for sweep in self._write_patterns.values()
+        )
 
     def _note_removals_and_constraints(
         self,
@@ -1584,7 +1601,7 @@ class Ps1SemanticModel:
         is in reach, and which one that is depends on what ran. A write resolves to the one scope
         the census placed it in.
         """
-        for reference in (*named_references(cmd), *self._swept.get(id(cmd), ())):
+        for reference in named_references(cmd):
             role = NAME_ROLES[reference.role]
             if reference.role is Ps1NameRole.READS:
                 cursor: Scope | None = scope
@@ -1601,6 +1618,21 @@ class Ps1SemanticModel:
             binding = target.bindings.get(reference.key)
             if binding is not None:
                 binding.writes.append(Occurrence(node=cmd, role=role, key=reference.key))
+        for sweep in self._sweeps_at.get(id(cmd), ()):
+            self._attribute_sweep(sweep)
+
+    def _attribute_sweep(self, sweep: Ps1EnvironmentSweep):
+        """
+        File a sweep against the binding of each environment variable it matches, all of which are
+        bound at the script scope. A write is filed as one that observes what the name held, because
+        it may not happen.
+        """
+        role = Ps1OccurrenceRole.WRITE_OBSERVING if sweep.writes else Ps1OccurrenceRole.READ
+        for key in self._swept_keys[sweep.pattern]:
+            binding = self.root_scope.bindings.get(key)
+            if binding is not None:
+                into = binding.writes if sweep.writes else binding.reads
+                into.append(Occurrence(node=sweep.node, role=role, key=key))
 
     def _record(self, binding: Binding, var: Ps1Variable, into: list[Occurrence]) -> None:
         """

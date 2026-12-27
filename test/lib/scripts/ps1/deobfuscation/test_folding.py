@@ -952,6 +952,217 @@ class TestPs1EnvironmentVariableFolding(TestPs1):
                     Write-Output {read}
                 """))
 
+    def test_a_default_answers_a_read_above_every_write_that_may_reach_the_name(self):
+        for write in (
+            'Remove-Item env:*',
+            'Set-Item "env:$(Read-Host)" cd',
+            "[Environment]::SetEnvironmentVariable((Read-Host), 'cd')",
+        ):
+            with self.subTest(write):
+                self._assertDeobfuscatesTo(
+                    inspect.cleandoc(F"""
+                        Write-Output $env:OS
+                        {write}
+                    """),
+                    inspect.cleandoc(F"""
+                        Write-Output 'Windows_NT'
+                        {write}
+                    """),
+                )
+
+    def test_a_default_does_not_answer_a_read_that_a_loop_repeats_below_a_write(self):
+        self._assertKept("""
+            foreach ($i in 1, 2) {
+                Write-Output $env:OS
+                Remove-Item env:*
+            }
+        """)
+
+    def test_a_default_does_not_answer_a_read_below_a_call_of_a_function_that_removes_it(self):
+        self._assertKept("""
+            function f {
+                Remove-Item env:*
+            }
+            f
+            Write-Output $env:OS
+        """)
+
+    def test_a_default_does_not_answer_a_call_that_assembles_a_name_a_write_may_reach(self):
+        for write, settled in (
+            (
+                'Remove-Item env:*',
+                'Remove-Item env:*',
+            ),
+            (
+                "[Environment]::SetEnvironmentVariable('Com' + 'Spec', 'x')",
+                "[Environment]::SetEnvironmentVariable('ComSpec', 'x')",
+            ),
+            (
+                "Set-Item ('env:Com' + 'Spec') x",
+                "Set-Item 'env:ComSpec' x",
+            ),
+        ):
+            with self.subTest(write):
+                self._assertDeobfuscatesTo(
+                    inspect.cleandoc(F"""
+                        {write}
+                        Write-Output ([Environment]::GetEnvironmentVariable('Com' + 'Spec'))
+                    """),
+                    inspect.cleandoc(F"""
+                        {settled}
+                        Write-Output ([Environment]::GetEnvironmentVariable('ComSpec'))
+                    """),
+                )
+
+    def test_a_default_answers_a_call_that_assembles_a_name_no_write_reaches(self):
+        for write in (
+            'Remove-Item env:z*',
+            "[Environment]::SetEnvironmentVariable('zq', 'x')",
+        ):
+            with self.subTest(write):
+                self._assertDeobfuscatesTo(
+                    inspect.cleandoc(F"""
+                        {write}
+                        Write-Output ([Environment]::GetEnvironmentVariable('O' + 'S'))
+                    """),
+                    inspect.cleandoc(F"""
+                        {write}
+                        Write-Output 'Windows_NT'
+                    """),
+                )
+
+    def test_a_write_under_a_name_computed_from_its_beginning_leaves_other_names_alone(self):
+        for write in (
+            'Set-Item "env:z$(Read-Host)" x',
+            'Remove-Item "env:z$(Read-Host)"',
+            "Set-Item ('env:z{0}' -f (Read-Host)) x",
+            'Copy-Item env:zp "env:z$(Read-Host)"',
+            "[Environment]::SetEnvironmentVariable(\"z$(Read-Host)\", 'x')",
+        ):
+            for read in ('$env:OS', "([Environment]::GetEnvironmentVariable('OS'))"):
+                with self.subTest(write, read=read):
+                    self._assertDeobfuscatesTo(
+                        inspect.cleandoc(F"""
+                            {write}
+                            Write-Output {read}
+                        """),
+                        inspect.cleandoc(F"""
+                            {write}
+                            Write-Output 'Windows_NT'
+                        """),
+                    )
+
+    def test_a_write_under_a_name_computed_from_its_beginning_may_reach_every_name_that_has_it(self):
+        for write in (
+            'Set-Item "env:z$(Read-Host)" cd',
+            'Set-Item "env:Z$(Read-Host)" cd',
+            'Set-Item "env:\\z$(Read-Host)" cd',
+            'Set-Item "env:[yz]$(Read-Host)" cd',
+            'Set-Item "env:?$(Read-Host)" cd',
+            "Set-Item ('env:z{0}' -f (Read-Host)) cd",
+            'Copy-Item env:zp "env:z$(Read-Host)"',
+            "[Environment]::SetEnvironmentVariable(\"z$(Read-Host)\", 'cd')",
+        ):
+            with self.subTest(write):
+                self._assertKept(inspect.cleandoc(F"""
+                    $env:zq = 'ab'
+                    {write}
+                    Write-Output $env:zq
+                """))
+
+    def test_a_stored_value_does_not_answer_a_read_below_an_item_put_under_a_computed_name(self):
+        for write in (
+            'Copy-Item env:zp "env:$(Read-Host)"',
+            'Copy-Item env:zp -Destination "env:$(Read-Host)"',
+            'Move-Item env:zp "env:$(Read-Host)"',
+            'Rename-Item env:zp (Read-Host)',
+            'Rename-Item env:zp -NewName (Read-Host)',
+        ):
+            with self.subTest(write):
+                self._assertKept(inspect.cleandoc(F"""
+                    $env:zq = 'ab'
+                    {write}
+                    Write-Output $env:zq
+                """))
+
+    def test_a_stored_value_does_not_answer_a_read_below_a_write_whose_target_a_property_holds(self):
+        self._assertKept("""
+            $env:zq = 'ab'
+            [Environment]::SetEnvironmentVariable('zq', 'cd', (Get-Content x | ConvertFrom-Json).User)
+            Write-Output $env:zq
+        """)
+
+    def test_a_stored_value_does_not_answer_a_read_below_a_write_through_a_type_a_variable_holds(self):
+        self._assertDeobfuscatesTo(
+            """
+                $env:zq = 'ab'
+                $e = [Environment]
+                $e::SetEnvironmentVariable('zq', 'cd')
+                Write-Output $env:zq
+            """,
+            """
+                $env:zq = 'ab'
+                [Environment]::SetEnvironmentVariable('zq', 'cd')
+                Write-Output $env:zq
+            """,
+        )
+
+    def test_a_stored_value_does_not_answer_a_read_below_a_removal_that_names_the_provider(self):
+        for path in (
+            'Environment::zq',
+            'Environment::*',
+            'Microsoft.PowerShell.Core\\Environment::zq',
+        ):
+            with self.subTest(path):
+                self.assertNotIn(
+                    "'ab'",
+                    self._deobfuscate(inspect.cleandoc(F"""
+                        $env:zq = 'ab'
+                        Remove-Item {path}
+                        Write-Output $env:zq
+                    """)).splitlines()[-1],
+                )
+
+    def test_a_stored_value_does_not_answer_a_read_below_a_removal_of_the_items_piped_to_it(self):
+        for removal in (
+            'Get-ChildItem env: | Remove-Item',
+            'Get-ChildItem env:z* | Remove-Item',
+            'Get-Item env:zq | Remove-Item',
+            "Get-ChildItem env: | Where-Object Name -Like 'z*' | Remove-Item",
+        ):
+            with self.subTest(removal):
+                self._assertKept(inspect.cleandoc(F"""
+                    $env:zq = 'ab'
+                    {removal}
+                    Write-Output $env:zq
+                """))
+
+    def test_a_stored_value_answers_a_read_below_a_removal_of_other_items_piped_to_it(self):
+        self._assertDeobfuscatesTo(
+            """
+                $env:zq = 'ab'
+                Get-ChildItem env:p* | Remove-Item
+                Write-Output $env:zq
+            """,
+            """
+                Get-ChildItem env:p* | Remove-Item
+                Write-Output 'ab'
+            """,
+        )
+
+    @opportunity
+    def test_a_default_answers_a_read_in_a_block_that_runs_above_every_write(self):
+        self._assertDeobfuscatesTo(
+            """
+                1..2 | ForEach-Object { Write-Output $env:OS }
+                Remove-Item env:*
+            """,
+            """
+                1, 2 | ForEach-Object { Write-Output 'Windows_NT' }
+                Remove-Item env:*
+            """,
+        )
+
 
 class TestPs1HashtableLookup(TestPs1):
 
