@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from test import backlog, lines_executed, opportunity, todo, wontfix
+from test import backlog, lines_executed, opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
@@ -60,7 +60,12 @@ class TestPs1InvokeCommandInlining(TestPs1):
             Invoke-Command -ScriptBlock { $x = 'b' }
             Write-Host $x
         """)
-        self._assertDeobfuscatesToOneOf(source, source, "Write-Host 'a'")
+        block_kept = inspect.cleandoc("""
+            $x = 'a'
+            Invoke-Command -ScriptBlock { $x = 'b' }
+            Write-Host 'a'
+        """)
+        self._assertDeobfuscatesToOneOf(source, source, block_kept, "Write-Host 'a'")
 
     def test_a_return_in_the_block_ends_only_the_block(self):
         source = inspect.cleandoc("""
@@ -129,14 +134,56 @@ class TestPs1CodeThatRunsInAScopeOfItsOwnKeepsIt(TestPs1):
             Invoke-Command -ScriptBlock { Write-Host 'decoy' }
         """)
 
-    @todo
+    def test_what_an_alias_of_iex_writes_in_the_block_ends_with_it(self):
+        for definition in ('Set-Alias x iex', "iex 'Set-Alias x iex'"):
+            with self.subTest(definition):
+                result = self._deobfuscate(inspect.cleandoc(F"""
+                    {definition}
+                    Invoke-Command -ScriptBlock {{ x '$y = 1' }}
+                    Write-Host "[$y]"
+                """))
+                self.assertEqual(result, inspect.cleandoc("""
+                    Set-Alias x iex
+                    Invoke-Command -ScriptBlock {
+                      $y = 1
+                    }
+                    Write-Host "[${y}]"
+                """))
+
+    def test_code_from_a_string_that_calls_such_an_alias_keeps_its_scope(self):
+        result = self._deobfuscate(inspect.cleandoc("""
+            Set-Alias x iex
+            & ([scriptblock]::Create('x ''$y = 1'''))
+            Write-Host "[$y]"
+        """))
+        self.assertEqual(result, inspect.cleandoc("""
+            & {
+              $y = 1
+            }
+            Write-Host "[${y}]"
+        """))
+
+    def test_an_alias_of_a_command_that_writes_no_variable_keeps_no_block(self):
+        for code in (
+            'Invoke-Command -ScriptBlock { w hi }',
+            "& ([scriptblock]::Create('w hi'))",
+        ):
+            with self.subTest(code):
+                self.assertEqual(
+                    self._deobfuscate(F'Set-Alias w Write-Host\n{code}'), 'Write-Host hi')
+
     def test_an_alias_of_iex_the_script_sets_writes_the_block(self):
         source = """
             Set-Alias x iex
             Invoke-Command -ScriptBlock { x '$y = 1' }
             Write-Host "[$y]"
         """
-        self._assertDeobfuscatesToOneOf(source, source, "Write-Host '[]'")
+        block_kept = """
+            Set-Alias x iex
+            Invoke-Command -ScriptBlock { $y = 1 }
+            Write-Host "[$y]"
+        """
+        self._assertDeobfuscatesToOneOf(source, source, block_kept, "Write-Host '[]'")
 
     @wontfix('scripts do not call a function that writes its caller by scope number from a block')
     def test_a_function_writing_by_scope_number_counts_from_the_block_that_calls_it(self):

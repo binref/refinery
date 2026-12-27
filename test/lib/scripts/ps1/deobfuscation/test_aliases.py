@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import backlog, opportunity, todo, wontfix
+from test import backlog, opportunity, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 
@@ -626,7 +626,6 @@ class TestPs1ARenameOfACommandTheEngineInvokesIsNotUnused(TestPs1):
 
 class TestPs1AnAliasTheScriptRebindsIsNotSpelledAsItsDefaultTarget(TestPs1):
 
-    @todo
     def test_a_rebound_shorthand_keeps_its_own_spelling(self):
         result = self._deobfuscate(cleandoc(
             """
@@ -768,6 +767,29 @@ class TestPs1AnAliasABlockRunInTheCallersScopeRebindsIsTheNewTarget(TestPs1):
     def test_an_alias_rebound_inside_a_block_of_its_own_scope_does_not_reach_past_it(self):
         output = self._deobfuscate_iterative(
             "Set-Alias zzq Write-Host; & { Set-Alias zzq Write-Output }; zzq 'x'")
+        self.assertIn("Write-Host 'x'", output.splitlines())
+
+
+class TestPs1AnAliasBoundInAScopeAroundTheBlockOutlivesIt(TestPs1):
+
+    def test_a_use_after_the_binding_is_not_resolved_to_the_first_target(self):
+        for binding in (
+            '& { Set-Alias zzq Write-Output -Scope Global }',
+            '& { Set-Alias -Scope Script zzq Write-Output }',
+            'Invoke-Command -ScriptBlock { Set-Alias zzq Write-Output -Scope 1 }',
+            'function f { Set-Alias zzq Write-Output -Scope Script }; f',
+            'function f { Set-Alias -Scope Script zzq Write-Output }; f',
+        ):
+            with self.subTest(binding):
+                output = self._deobfuscate(F"Set-Alias zzq Write-Host; {binding}; zzq 'x'")
+                self.assertIn("zzq 'x'", output.splitlines())
+
+    def test_it_says_nothing_about_another_alias(self):
+        output = self._deobfuscate(cleandoc("""
+            Set-Alias zza Write-Host
+            & { Set-Alias zzq Write-Output -Scope Global }
+            zza 'x'
+        """))
         self.assertIn("Write-Host 'x'", output.splitlines())
 
 

@@ -80,7 +80,18 @@ class TestPs1BlockFacts(TestBase):
         blocks, block = self._facts("f { $x = 'b' }")
         self.assertIs(blocks.facts(block).reach, Ps1BlockReach.UNKNOWN)
 
-    @opportunity
+    def test_a_block_invoke_command_runs_in_the_scope_around_it_writes_the_caller(self):
+        source = "Invoke-Command -NoNewScope -ScriptBlock { $x = 'b' }"
+        blocks, block = self._facts(source)
+        facts = blocks.facts(block)
+        self.assertIs(facts.reach, Ps1BlockReach.IMMEDIATE)
+        self.assertIs(facts.scope, Ps1BlockScope.CALLER)
+        self.assertEqual(self._written_names(source), ['x'])
+
+    def test_a_block_invoke_command_sends_to_another_computer_is_not_claimed_to_run_here(self):
+        blocks, block = self._facts("Invoke-Command -ComputerName h -ScriptBlock { $x = 'b' }")
+        self.assertIs(blocks.facts(block).reach, Ps1BlockReach.UNKNOWN)
+
     def test_a_block_invoke_command_is_handed_runs_where_it_is_written_in_a_child_scope(self):
         source = "Invoke-Command -ScriptBlock { $x = 'b' }"
         blocks, block = self._facts(source)

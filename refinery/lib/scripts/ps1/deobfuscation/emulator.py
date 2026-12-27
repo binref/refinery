@@ -669,11 +669,13 @@ class _FunctionTable(NamedTuple):
     script defines: a call of one that `live` lacks is refused, because the name may denote a
     definition of the script there, and reading it as the cmdlet the name would otherwise run
     guesses. `denotes` answers, for a call standing in the tree the table was built for, what the
-    script's command model says its name denotes there, and `None` for any other call.
+    script's command model says its name denotes there, and `None` for any other call. `aliases` is
+    `refinery.lib.scripts.ps1.analysis.commands.Ps1CommandModel.alias_targets` of that script.
     """
     live: Mapping[str, Ps1FunctionDefinition]
     defined: frozenset[str]
     denotes: Callable[[Ps1CommandInvocation], Denotation | None]
+    aliases: Mapping[str, str | None]
 
     def runs_a_function(self, call: Ps1CommandInvocation) -> bool:
         """
@@ -717,17 +719,18 @@ def _no_functions(cache: Ps1ModelCache, script: Node) -> _FunctionTable:
     The table of a run that may call no function of the script but reads the names of the commands
     it calls by the command model of *script*.
     """
-    return _FunctionTable({}, frozenset(), _denotations(cache.commands, script))
+    commands = cache.commands
+    return _FunctionTable({}, frozenset(), _denotations(commands, script), commands.alias_targets())
 
 
-_NO_FUNCTIONS = _FunctionTable({}, frozenset(), _denotations(None, None))
+_NO_FUNCTIONS = _FunctionTable({}, frozenset(), _denotations(None, None), {})
 
 
 def _runs_alike_where_the_call_stands(
     parsed: Ps1Script,
     function: Ps1FunctionDefinition,
     bound: Iterable[str],
-    functions: Mapping[str, Ps1FunctionDefinition],
+    functions: _FunctionTable,
     own_scope: bool = True,
 ) -> bool:
     """
@@ -749,7 +752,7 @@ def _runs_alike_where_the_call_stands(
     *functions* that the code calls reads the names of whatever scope calls it. The body must not
     set a variable the engine reads by itself either, which the code reads without naming it.
     """
-    if not runs_alike_in_the_scope_around_it(parsed, own_scope):
+    if not runs_alike_in_the_scope_around_it(parsed, functions.aliases, own_scope):
         return False
     written = set() if function.body is None else {
         node.name.lower()
@@ -772,7 +775,7 @@ def _runs_alike_where_the_call_stands(
             if not isinstance(node, Ps1CommandInvocation):
                 continue
             name = get_command_name(node)
-            callee = None if name is None else functions.get(normalize_command_name(name))
+            callee = None if name is None else functions.live.get(normalize_command_name(name))
             if callee is None or callee.body is None or id(callee) in reached:
                 continue
             reached.add(id(callee))
@@ -1521,7 +1524,7 @@ class _Ps1Interpreter:
         except InvokeExpression as iex:
             parsed = iex.parsed
             if parsed is None or not _runs_alike_where_the_call_stands(
-                parsed.script, funcdef, child._env, self._functions.live
+                parsed.script, funcdef, child._env, self._functions
             ):
                 raise _Ps1InterpreterError
             written: list[Ps1Fact] = []
@@ -2247,6 +2250,7 @@ class Ps1FunctionEvaluator(Transformer):
             live,
             frozenset(self._definitions),
             _denotations(self._commands, self._script),
+            {} if self._commands is None else self._commands.alias_targets(),
         )
 
     def _statement_running(self, site: Node) -> Node | None:
@@ -2338,7 +2342,7 @@ class Ps1FunctionEvaluator(Transformer):
             else:
                 for own_scope in (True, False):
                     if _runs_alike_where_the_call_stands(
-                        parsed.script, funcdef, interpreter._env, functions.live, own_scope
+                        parsed.script, funcdef, interpreter._env, functions, own_scope
                     ):
                         break
                 else:

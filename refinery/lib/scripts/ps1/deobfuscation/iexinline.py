@@ -11,15 +11,17 @@ from __future__ import annotations
 import gzip
 import zlib
 
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from refinery.lib.scripts import Expression, Node, Statement, Transformer
 from refinery.lib.scripts.ps1.analysis.blocks import (
     CALL_BOUND_VARIABLES,
     PROVENANCE_VARIABLES,
+    block_invoke_command_runs,
     reads_one_of,
     runs_alike_in_the_scope_around_it,
 )
+from refinery.lib.scripts.ps1.analysis.aliasdef import extract_alias_definition
 from refinery.lib.scripts.ps1.analysis.cache import model_cache
 from refinery.lib.scripts.ps1.analysis.textops import dotnet_from_base64, stream_reader_text
 from refinery.lib.scripts.ps1.analysis.values import collect_byte_array, integer_of, is_fault_free, read
@@ -82,8 +84,6 @@ _IEX_NAMES = frozenset({'iex', 'invoke-expression'})
 
 _INVOKE_METHODS = frozenset({'invoke', 'invokereturnasis'})
 
-_INVOKE_COMMAND_NAMES = frozenset({'invoke-command', 'icm'})
-
 
 def _runs_the_command_it_names(cmd: Ps1CommandInvocation, shadowed: frozenset[str]) -> bool:
     """
@@ -127,14 +127,13 @@ def _returns_from_the_code(script: Ps1Script) -> bool:
 
 def _try_extract_invoke_command_body(
     cmd: Ps1CommandInvocation,
-    shadowed: frozenset[str] = frozenset(),
+    shadowed: frozenset[str],
+    aliases: Mapping[str, str | None],
 ) -> list | None:
     """
     If `cmd` is `Invoke-Command` handed a literal block as `-ScriptBlock`, optionally with
     `-NoNewScope`, and the statements of the block do the same in place of the call, return them.
-
-    Any other argument refuses the call. A remoting parameter runs the block somewhere else, and an
-    argument list or input object binds values the statements would no longer receive. Without
+    `refinery.lib.scripts.ps1.analysis.blocks.block_invoke_command_runs` reads the call. Without
     `-NoNewScope` the block runs in a child scope, which only statements that
     `refinery.lib.scripts.ps1.analysis.blocks.runs_alike_in_the_scope_around_it` clears may leave.
     The block is not otherwise rewritten: it is written out in the source already, and the call
@@ -145,38 +144,13 @@ def _try_extract_invoke_command_body(
     pass's. It is reported as nothing resolved, the same answer `_try_parse` gives for a string that
     parses to an empty script.
     """
-    name = get_command_name(cmd)
-    if name is None or name.lower() not in _INVOKE_COMMAND_NAMES:
+    invoked = None if cmd.redirections else block_invoke_command_runs(cmd, shadowed)
+    if invoked is None:
         return None
-    if cmd.redirections or not _runs_the_command_it_names(cmd, shadowed):
+    scriptblock, own_scope = invoked
+    if not scriptblock.body:
         return None
-    scriptblock: Ps1ScriptBlock | None = None
-    own_scope = True
-    index = 0
-    args = cmd.arguments
-    while index < len(args):
-        arg = args[index]
-        if not isinstance(arg, Ps1CommandArgument) or arg.kind != Ps1CommandArgumentKind.SWITCH:
-            return None
-        name_lower = arg.name.lower() if isinstance(arg.name, str) else ''
-        if name_lower == '-nonewscope':
-            own_scope = False
-            index += 1
-            continue
-        if name_lower != '-scriptblock' or scriptblock is not None or index + 1 >= len(args):
-            return None
-        next_arg = args[index + 1]
-        if isinstance(next_arg, Ps1CommandArgument):
-            if next_arg.kind != Ps1CommandArgumentKind.POSITIONAL:
-                return None
-            next_arg = next_arg.value
-        if not isinstance(next_arg, Ps1ScriptBlock):
-            return None
-        scriptblock = next_arg
-        index += 2
-    if scriptblock is None or not scriptblock.body:
-        return None
-    if not runs_alike_in_the_scope_around_it(scriptblock, own_scope):
+    if not runs_alike_in_the_scope_around_it(scriptblock, aliases, own_scope):
         return None
     return list(scriptblock.body)
 
@@ -514,6 +488,7 @@ class Ps1IexInlining(Transformer):
     def __init__(self):
         super().__init__()
         self._shadowed: frozenset[str] = frozenset()
+        self._aliases: dict[str, str | None] = {}
 
     def visit(self, node):
         """
@@ -525,8 +500,12 @@ class Ps1IexInlining(Transformer):
         must see it or it inlines what 5.1 never runs. Measuring the script again after every
         inline instead costs the whole script per payload. A payload taking the place of the call
         removes no name: the set may keep a name only the call's text spelled, which refuses more.
+        An alias such a payload defines is held as one whose command is not known, until the next
+        walk measures the script with the payload in it.
         """
-        self._shadowed = model_cache(self, node).closed_world.shadowed_names
+        cache = model_cache(self, node)
+        self._shadowed = cache.closed_world.shadowed_names
+        self._aliases = dict(cache.commands.alias_targets())
         self._inline_statements(node)
         self._inline_expressions(node)
         self._delete_code_that_runs_as_nothing(node)
@@ -535,6 +514,9 @@ class Ps1IexInlining(Transformer):
     def _took_in(self, code: Iterable[Node]) -> None:
         for part in code:
             self._shadowed |= names_taken_over(part)
+            for node in part.walk():
+                if isinstance(node, Ps1CommandInvocation) and (alias := extract_alias_definition(node)):
+                    self._aliases[alias.name] = None
 
     def _delete_code_that_runs_as_nothing(self, node):
         """
@@ -630,7 +612,7 @@ class Ps1IexInlining(Transformer):
         code = self._try_extract_scriptblock_create_string(stmt, shadowed)
         if code is not None:
             return self._splice_or_call(code, isinstance(stmt.expression, Ps1CommandInvocation))
-        return self._try_extract_invoke_command(stmt, shadowed)
+        return self._try_extract_invoke_command(stmt)
 
     def _inline_expressions(self, node):
         for expr in list(node.walk()):
@@ -796,14 +778,13 @@ class Ps1IexInlining(Transformer):
             return None
         return _resolve_to_string(sb_arg, shadowed)
 
-    @staticmethod
-    def _try_extract_invoke_command(stmt, shadowed: frozenset[str] = frozenset()) -> list | None:
+    def _try_extract_invoke_command(self, stmt) -> list | None:
         if not isinstance(stmt, Ps1ExpressionStatement):
             return None
         cmd = stmt.expression
         if not isinstance(cmd, Ps1CommandInvocation):
             return None
-        return _try_extract_invoke_command_body(cmd, shadowed)
+        return _try_extract_invoke_command_body(cmd, self._shadowed, self._aliases)
 
     @classmethod
     def _try_parse(cls, code: str) -> list | None:
@@ -820,8 +801,7 @@ class Ps1IexInlining(Transformer):
             return None
         return list(parsed.body)
 
-    @classmethod
-    def _try_parse_in_a_scope_of_its_own(cls, code: str) -> list | None:
+    def _try_parse_in_a_scope_of_its_own(self, code: str) -> list | None:
         """
         The statements of code that runs in a scope of its own, where they do the same in place of
         the call that runs it; `None` where they do not, or where the code does not parse to any.
@@ -829,7 +809,7 @@ class Ps1IexInlining(Transformer):
         parsed = parsed_code(code)
         if parsed is None or not parsed.body or _holds_a_using_statement(parsed):
             return None
-        if not runs_alike_in_the_scope_around_it(parsed):
+        if not runs_alike_in_the_scope_around_it(parsed, self._aliases):
             return None
         return list(parsed.body)
 
@@ -849,8 +829,7 @@ class Ps1IexInlining(Transformer):
             names = names | CALL_BOUND_VARIABLES
         return not any(reads_one_of(node, names) for node in parsed.walk())
 
-    @classmethod
-    def _splice_or_call(cls, code: str, called: bool) -> list | None:
+    def _splice_or_call(self, code: str, called: bool) -> list | None:
         """
         What a statement that runs `code` in a scope of its own becomes: the statements of the code
         where they do the same in place of the call, and otherwise a call of the code as a block,
@@ -863,9 +842,9 @@ class Ps1IexInlining(Transformer):
             return None
         if _holds_a_using_statement(parsed):
             return None
-        if parsed.body and runs_alike_in_the_scope_around_it(parsed):
+        if parsed.body and runs_alike_in_the_scope_around_it(parsed, self._aliases):
             return list(parsed.body)
-        if not cls._runs_alike_as_a_block(parsed, called):
+        if not self._runs_alike_as_a_block(parsed, called):
             return None
         block = Ps1ScriptBlock(
             param_block=parsed.param_block,

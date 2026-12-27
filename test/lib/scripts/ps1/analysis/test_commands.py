@@ -602,19 +602,19 @@ class TestExtractAliasDefinition(TestBase):
             """), 'gci'),
             Denotation(CommandKind.UNKNOWN, None))
 
-    def test_an_unrecognized_switch_ends_the_reading_of_positional_arguments(self):
+    def test_an_option_before_the_name_is_a_refusal_that_still_names_the_alias_and_its_target(self):
         for source in (
             'Set-Alias -Description d zzq Write-Output',
             'Set-Alias -Option ReadOnly zzq Write-Output',
             'Set-Alias -Scope Global zzq Write-Output',
         ):
             with self.subTest(source):
-                self.assertIsNone(_binding(source))
+                self.assertEqual(_binding(source), ('zzq', 'Write-Output', True, False, False))
 
-    def test_a_name_bound_before_an_unrecognized_switch_is_left_without_a_target(self):
+    def test_an_option_after_the_name_is_a_refusal_that_still_names_the_target(self):
         self.assertEqual(
             _binding('Set-Alias -Name zzq -Description d Write-Output'),
-            ('zzq', None, True, False, False))
+            ('zzq', 'Write-Output', True, False, False))
 
     def test_a_wildcard_target_is_noted_wherever_the_target_is_written(self):
         for source, target in (
@@ -1074,9 +1074,7 @@ class TestPs1EveryAliasDefinition(TestBase):
                 self.assertEqual(_every_definition(source), (expected,))
 
     def test_a_definition_this_could_not_read_is_absent(self):
-        for source in ('Set-Alias $n Write-Output', 'Set-Alias -Description d zzq Write-Output'):
-            with self.subTest(source):
-                self.assertEqual(_every_definition(source), ())
+        self.assertEqual(_every_definition('Set-Alias $n Write-Output'), ())
 
     def test_a_defining_command_reached_under_the_scripts_own_alias_is_absent(self):
         self.assertEqual(
@@ -1337,7 +1335,6 @@ class TestPs1UnreadAliasBindings(TestBase):
             Set-Alias sx Set-Alias
             sx zzq Get-Date
         """),
-        'Set-Alias -Description d zzq Get-Date',
         'Set-Alias $n Get-Date',
         '& $c zzq Get-Date',
         'Set-Item alias:zzq Get-Date',

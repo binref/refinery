@@ -90,7 +90,7 @@ from __future__ import annotations
 import enum
 import re
 
-from typing import NamedTuple, Sequence
+from typing import Mapping, NamedTuple, Sequence
 
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.analysis.cfg import (
@@ -105,6 +105,7 @@ from refinery.lib.scripts.ps1.analysis.aliasdef import (
     ALIAS_DEFINING_COMMANDS,
     AliasDefinition,
     extract_alias_definition,
+    names_the_scope_it_binds_in,
 )
 from refinery.lib.scripts.ps1.analysis.blocks import Ps1BlockModel, Ps1BlockReach, Ps1BlockScope
 from refinery.lib.scripts.ps1.analysis.session import a_stop_may_be_in_force
@@ -513,9 +514,11 @@ class Ps1CommandModel:
         self._binders_run_unordered = any(reach.unordered for reach in self._binder_reach)
         self._sites_by_graph: dict[int, list[CfgNode]] = {}
         self._rebinding_sites: dict[str, dict[int, list[CfgNode]]] = {}
+        self._rebound_at_no_known_place: set[str] = set()
         self._placed_definitions: dict[tuple[str, int], _PlacedDefinitions] = {}
         self._memo: dict[int, _Resolution] = {}
         self._roles: dict[int, WorldRole] = {}
+        self._alias_targets: dict[str, str | None] | None = None
         self._introspected: frozenset[str] | None = None
         self._introspected_known = False
         self._reads_success: bool | None = None
@@ -598,6 +601,40 @@ class Ps1CommandModel:
         caller that needs that guarantee asks `world_role` of every invocation instead.
         """
         return [definition for group in self._alias_defs.values() for definition in group]
+
+    def alias_targets(self) -> Mapping[str, str | None]:
+        """
+        Each alias the script binds, with the command it names wherever it is bound at all, or
+        `None` where that cannot be told: a definition this will not act on, a name the host binds
+        too, several definitions that disagree, a cycle, and a name bound through the `alias:` or
+        `function:` drive. For a caller asking what code that is not in the tree yet would call.
+        """
+        if self._alias_targets is None:
+            self._alias_targets = self._follow_alias_targets()
+        return self._alias_targets
+
+    def _follow_alias_targets(self) -> dict[str, str | None]:
+        direct: dict[str, str | None] = {
+            name: None for name in self._shadowed.difference(self._functions)
+        }
+        for name, definitions in self._alias_defs.items():
+            targets = {
+                None if definition.refuse or definition.wildcard else definition.target
+                for definition in definitions
+            }
+            direct[name] = targets.pop() if len(targets) == 1 and name not in KNOWN_ALIAS else None
+        followed: dict[str, str | None] = {}
+        for name in direct:
+            target = direct[name]
+            seen = {name}
+            while target is not None and (link := normalize_command_name(target)) in direct:
+                if link in seen:
+                    target = None
+                    break
+                seen.add(link)
+                target = direct[link]
+            followed[name] = target
+        return followed
 
     def implicated_definitions(self, invocation: Ps1CommandInvocation) -> Sequence[AliasDefinition]:
         """
@@ -1159,15 +1196,14 @@ class Ps1CommandModel:
         definitions = self._alias_defs.get(name, ())
         if not definitions:
             return _Binding(None, False)
-        if self._binders_run_unordered:
+        sites = self._rebinding_sites_of(name)
+        if self._binders_run_unordered or name in self._rebound_at_no_known_place:
             return _Binding(None, True)
         located = self._flow.locate(invocation)
         while located is not None:
             graph, use = located
             here = self._placed_in(name, graph)
-            rebinding = [
-                site for site in self._rebinding_sites_in(name, graph) if site is not use
-            ]
+            rebinding = [site for site in sites.get(id(graph), ()) if site is not use]
             if (
                 not here.candidates
                 and any(id(use) in self._reach.reachable(site, forward=True) for site in rebinding)
@@ -1203,9 +1239,10 @@ class Ps1CommandModel:
             located = self._flow.locate(facts.site)
         return _Binding(None, False)
 
-    def _rebinding_sites_in(self, name: str, graph: ControlFlowGraph) -> list[CfgNode]:
+    def _rebinding_sites_of(self, name: str) -> dict[int, list[CfgNode]]:
         """
-        Where in `graph` a block runs that may rebind `name` in the scope `graph` is the body of:
+        Where in each graph, by its identity, a block runs that may rebind `name` in the scope the
+        graph is the body of:
         the site of a block holding a definition of `name`, or holding a block that does, where each
         of those blocks runs where it is written and binds in the scope that runs it. Measured on
         5.1, `Set-Alias zzq Write-Output` inside `1 | ForEach-Object { }` or `. { }` rebinds `zzq`
@@ -1213,28 +1250,31 @@ class Ps1CommandModel:
         `refinery.lib.scripts.ps1.analysis.blocks.Ps1BlockScope`. How often such a block runs is
         not known here, `@() | ForEach-Object { }` runs it never, so the site is a binding this
         model did not read: a kill of what reached before it, and a refusal where it reaches the
-        use.
+        use. A definition given `-Scope` may bind in any scope around it, so a block with a scope of
+        its own does not contain it, and one in a body that runs elsewhere, such as a function's,
+        rebinds the name at no place this can tell.
         """
         found = self._rebinding_sites.get(name)
         if found is None:
             found = self._rebinding_sites[name] = {}
             for definition in self._alias_defs.get(name, ()):
                 located = self._flow.locate(definition.node)
+                outward = names_the_scope_it_binds_in(definition)
                 while located is not None:
                     owner = located[0].owner
                     if not isinstance(owner, Ps1ScriptBlock):
                         break
                     facts = self._blocks.facts(owner)
-                    if (
-                        facts.reach is not Ps1BlockReach.IMMEDIATE
-                        or facts.scope is Ps1BlockScope.CHILD
-                        or facts.site is None
-                    ):
+                    if facts.reach is not Ps1BlockReach.IMMEDIATE or facts.site is None:
+                        if outward:
+                            self._rebound_at_no_known_place.add(name)
+                        break
+                    if facts.scope is Ps1BlockScope.CHILD and not outward:
                         break
                     located = self._flow.locate(facts.site)
                     if located is not None:
                         found.setdefault(id(located[0]), []).append(located[1])
-        return found.get(id(graph), [])
+        return found
 
     def _binding_has_taken(
         self,

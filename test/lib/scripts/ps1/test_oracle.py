@@ -351,9 +351,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     'Set-Alias step Write-Host; 1..3 | ForEach-Object { step $_; Set-Alias step Write-Output }':
         'The output writes all three numbers to the host where the snippet writes the second and '
         'third to the output: the block rebinds the alias for the next object.',
-    'Set-Alias zzq Write-Output; & { Set-Alias zzq Write-Host -Scope 1 }; zzq 1':
-        'The output writes `1` to the output where the snippet writes it to the host: the block '
-        'rebinds the alias in the scope of its caller.',
     "Write-Error 'e' -ErrorAction SilentlyContinue; Set-Alias zzq Write-Host; "
     "$s = Get-Variable '?' -ValueOnly; zzq $s":
         'The output writes `False` where the snippet writes `True`: the success flag is read by '

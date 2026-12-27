@@ -394,7 +394,6 @@ class TestPs1AnAliasIsRebound(TestPs1):
         self._assertKept(
             'Set-Alias step Write-Host; 1..3 | ForEach-Object { step $_; Set-Alias step Write-Output }')
 
-    @wontfix('no script rebinds an alias in the scope of its caller from a child block')
     def test_a_child_block_rebinding_the_alias_of_its_caller(self):
         self._assertKept('Set-Alias zzq Write-Output; & { Set-Alias zzq Write-Host -Scope 1 }; zzq 1')
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from refinery.lib.scripts.ps1.ast import (
+    binds_parameter,
     consumes_a_value,
     get_command_name,
     has_wildcard,
@@ -52,6 +53,9 @@ _BINDS_ONLY_WHEN_UNBOUND = frozenset({'new-alias'})
 _NAME_PARAMS = frozenset({'n', 'na', 'nam', 'name'})
 _VALUE_PARAMS = frozenset({'v', 'va', 'val', 'valu', 'value'})
 
+#: Stands for every other parameter that takes a value, whose word names neither.
+_OTHER_PARAMS = frozenset()
+
 
 class AliasDefinition(NamedTuple):
     """
@@ -74,6 +78,20 @@ class AliasDefinition(NamedTuple):
     throws_if_bound: bool
 
 
+def names_the_scope_it_binds_in(definition: AliasDefinition) -> bool:
+    """
+    Whether *definition* is given `-Scope`, so that the alias may be bound in a scope around the one
+    the statement runs in: measured, `& { Set-Alias -Scope Global zzq Write-Output }; zzq 'x'` runs
+    `Write-Output`.
+    """
+    return any(
+        isinstance(argument, Ps1CommandArgument)
+        and argument.kind is not Ps1CommandArgumentKind.POSITIONAL
+        and binds_parameter(argument.name, 'scope')
+        for argument in definition.node.arguments
+    )
+
+
 def extract_alias_definition(cmd: Ps1CommandInvocation) -> AliasDefinition | None:
     """
     Read `cmd` as an alias definition, or `None` when it is not one or this could not tell which of
@@ -89,14 +107,11 @@ def extract_alias_definition(cmd: Ps1CommandInvocation) -> AliasDefinition | Non
     uninteresting.** `-PassThru` writes the alias object to the output stream, `-Scope` binds it
     somewhere the reaching-definition question was never asked about, `-Option` and `-Force` decide
     a rebind this model does not resolve, and `-WhatIf` means no alias is created at all. Each is
-    refused. More than that, the parser hands over a value-taking parameter as a switch followed by
-    a bare word, and which of the two it is cannot be told apart here — `Set-Alias -Description d
-    zzq Write-Output` binds `zzq`, because `-Description` took the `d` (measured). So an
-    unrecognized switch does not merely add a reason to refuse: it ends the positional reading,
-    and a name that had not been found by then is not found at all. Reading on regardless is how
-    that same script came to be read as binding `d` to `zzq`.
+    refused. The parser hands over a value-taking parameter as a switch followed by a bare word, and
+    that word is the parameter's and not a positional argument: `Set-Alias -Description d zzq
+    Write-Output` binds `zzq`, because `-Description` took the `d` (measured).
 
-    **Which switches those are is asked of the command's own parameter metadata**, through
+    **Which switches take a word is asked of the command's own parameter metadata**, through
     `refinery.lib.scripts.ps1.ast.consumes_a_value`, rather than assumed of every switch. A genuine
     switch takes no argument, so `Set-Alias -Force ls Get-Content` binds `ls` exactly where
     `Set-Alias ls Get-Content -Force` does; reading the two differently loses the binding for the
@@ -115,7 +130,6 @@ def extract_alias_definition(cmd: Ps1CommandInvocation) -> AliasDefinition | Non
     target: str | None = None
     target_seen = False
     refuse = False
-    reading_positionals = True
     awaiting: frozenset[str] | None = None
     positional: list[str | None] = []
     for arg in cmd.arguments:
@@ -136,7 +150,7 @@ def extract_alias_definition(cmd: Ps1CommandInvocation) -> AliasDefinition | Non
                     arg.kind is Ps1CommandArgumentKind.SWITCH
                     and consumes_a_value(command, arg.name)
                 ):
-                    reading_positionals = False
+                    awaiting = _OTHER_PARAMS
             elif arg.kind is Ps1CommandArgumentKind.SWITCH:
                 awaiting = wanted
             elif wanted is _NAME_PARAMS:
@@ -151,7 +165,9 @@ def extract_alias_definition(cmd: Ps1CommandInvocation) -> AliasDefinition | Non
             alias_name, awaiting = written, None
         elif awaiting is _VALUE_PARAMS:
             target, target_seen, awaiting = written, True, None
-        elif reading_positionals:
+        elif awaiting is not None:
+            awaiting = None
+        else:
             positional.append(written)
     if alias_name is None and positional:
         alias_name = positional.pop(0)

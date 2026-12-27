@@ -40,9 +40,9 @@ from __future__ import annotations
 import enum
 
 from dataclasses import dataclass
-from typing import Collection, Iterator
+from typing import Collection, Iterator, Mapping
 
-from refinery.lib.scripts import Node
+from refinery.lib.scripts import Node, _clone_node
 from refinery.lib.scripts.ps1.analysis.model import (
     NAME_ROLES,
     Occurrence,
@@ -70,8 +70,10 @@ from refinery.lib.scripts.ps1.ast import (
     binds_parameter,
     bound_argument_value,
     free_positional_values,
+    get_command_name,
     get_named_blocks,
     get_param_block,
+    normalize_command_name,
     resolve_command_name,
 )
 from refinery.lib.scripts.ps1.data import (
@@ -345,6 +347,46 @@ def _fills_a_scriptblock_slot(
     )
 
 
+def block_invoke_command_runs(
+    cmd: Ps1CommandInvocation,
+    shadowed: frozenset[str] = frozenset(),
+) -> tuple[Ps1ScriptBlock, bool] | None:
+    """
+    The literal block that *cmd*, an `Invoke-Command` handed it as `-ScriptBlock` and optionally
+    given `-NoNewScope`, runs where it stands, and whether it runs in a scope of its own; `None` for
+    every other call. Any other argument refuses the call: a remoting parameter runs the block
+    somewhere else, and an argument list or input object binds values for it. *shadowed* is the
+    whole-run set of command names the script takes over, under which the name runs something else.
+    """
+    name = resolve_command_name(cmd)
+    if name != 'invoke-command' or name in shadowed:
+        return None
+    block: Ps1ScriptBlock | None = None
+    own_scope = True
+    arguments = iter(cmd.arguments)
+    for argument in arguments:
+        if (
+            not isinstance(argument, Ps1CommandArgument)
+            or argument.kind is not Ps1CommandArgumentKind.SWITCH
+        ):
+            return None
+        parameter = argument.name.lower()
+        if parameter == '-nonewscope':
+            own_scope = False
+            continue
+        if parameter != '-scriptblock' or block is not None:
+            return None
+        value = next(arguments, None)
+        if isinstance(value, Ps1CommandArgument):
+            if value.kind is not Ps1CommandArgumentKind.POSITIONAL:
+                return None
+            value = value.value
+        if not isinstance(value, Ps1ScriptBlock):
+            return None
+        block = value
+    return None if block is None else (block, own_scope)
+
+
 def classify_block(
     block: Ps1ScriptBlock,
     shadowed: frozenset[str] = frozenset(),
@@ -386,6 +428,15 @@ def classify_block(
                 reach=Ps1BlockReach.IMMEDIATE,
                 scope=Ps1BlockScope.CALLER,
                 iteration=Ps1BlockIteration.REPEATED,
+                site=command,
+            )
+        invoked = block_invoke_command_runs(command, shadowed)
+        if invoked is not None:
+            _, own_scope = invoked
+            return Ps1BlockFacts(
+                reach=Ps1BlockReach.IMMEDIATE,
+                scope=Ps1BlockScope.CHILD if own_scope else Ps1BlockScope.CALLER,
+                iteration=Ps1BlockIteration.ONCE,
                 site=command,
             )
         return _UNPLACED
@@ -454,13 +505,19 @@ _SCOPE_NAMING_QUALIFIERS = frozenset({
 })
 
 
-def runs_alike_in_the_scope_around_it(code: Ps1Code, own_scope: bool = True) -> bool:
+def runs_alike_in_the_scope_around_it(
+    code: Ps1Code,
+    aliases: Mapping[str, str | None],
+    own_scope: bool = True,
+) -> bool:
     """
     Whether the statements of *code*, a block or a script parsed from a string, do the same when
     they stand in the code that runs *code* as when *code* runs them; that is, whether the call can
     be replaced by the statements. *own_scope* says whether *code* runs in a scope of its own, as a
     block called with `&` does, or in the scope of its caller, as `Invoke-Command` runs it when
-    given `-NoNewScope`.
+    given `-NoNewScope`. *aliases* maps each alias of the script to the command it names
+    (`refinery.lib.scripts.ps1.analysis.commands.Ps1CommandModel.alias_targets`), and a call of one
+    is judged as a call of that command, or refused where the command cannot be told.
 
     A scope of its own is what makes most of the difference. A variable, an alias, a function, a
     drive, an imported module and the strict-mode setting that the statements make in it are gone
@@ -481,6 +538,13 @@ def runs_alike_in_the_scope_around_it(code: Ps1Code, own_scope: bool = True) -> 
     while stack:
         node = stack.pop()
         stack.extend(node.children())
+        if isinstance(node, Ps1CommandInvocation):
+            alias = normalize_command_name(get_command_name(node) or '')
+            if alias in aliases:
+                target = aliases[alias]
+                if target is None:
+                    return False
+                node = _called_as(node, target)
         if isinstance(node, (
             Ps1ReturnStatement,
             Ps1TrapStatement,
@@ -529,6 +593,17 @@ def runs_alike_in_the_scope_around_it(code: Ps1Code, own_scope: bool = True) -> 
         if _runs_a_block_it_is_handed(node):
             return False
     return True
+
+
+def _called_as(cmd: Ps1CommandInvocation, name: str) -> Ps1CommandInvocation:
+    """
+    A copy of *cmd* that calls the command *name* with the same arguments, for a question that is
+    asked of a call by its name. The tree does not hold the copy.
+    """
+    copy = _clone_node(cmd)
+    copy.name = Ps1StringLiteral(value=name, raw=name)
+    copy.name.parent = copy
+    return copy
 
 
 def reads_one_of(node: Node, names: Collection[str]) -> bool:
