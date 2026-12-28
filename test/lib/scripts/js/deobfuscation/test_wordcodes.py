@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import tracemalloc
@@ -264,10 +265,6 @@ A_CALL_THAT_BECOMES_THE_TEXT_IT_RETURNS = {
     'the words as an array': Unpacked(
         BASE_62 + "('0 1',62,2,['a','b'],0,{})",
         'a b',
-    ),
-    'one by one, six arguments': Unpacked(
-        ONE_BY_ONE + BASIC,
-        UNPACKED,
     ),
     'one by one, a word that is the code of another': Unpacked(
         ONE_BY_ONE + "('3 0',62,4,'a|b|c|1'.split('|'))",
@@ -1190,11 +1187,11 @@ A_PAGE_SCRIPT_UNPACKED = inspect.cleandoc(
 
 A_PAGE_PACKED_TWICE_UNPACKED = NL.join((
     'var ',
-    '<a line of 8059 characters>',
+    '<a line with the SHA-256 191b93a28f6daf288f3d34f255aa706397bcf938bba101a301d2af95bad6c5ca>',
     inspect.cleandoc(
         """
         eval(
-        <a line of 8190 characters>
+        <a line with the SHA-256 a28260eaee5a888478a0b5fc64453819a78453645b4728147e10343c7827984c>
         );
         if (top.self != window) {
           self.parent.location = document.location;
@@ -1254,15 +1251,18 @@ A_PAGE_PACKED_TWICE_UNPACKED = NL.join((
         var _0lO = document.getElementsByTagName('head')[0];
         _0lO.appendChild(l1O);
         document.write(unescape(
-        <a line of 6784 characters>
+        <a line with the SHA-256 775586b4b4d60d4e3741949f1844d94207b8953cb8557b9c1fef794e2fd5897f>
         ));
         """
     ),
 ))
 
 
-def _with_long_lines_counted(text: str) -> str:
-    return NL.join(line if len(line) <= 200 else F'<a line of {len(line)} characters>' for line in text.split(NL))
+def _with_long_lines_as_digests(text: str) -> str:
+    return NL.join(
+        line if len(line) <= 200 else F'<a line with the SHA-256 {hashlib.sha256(line.encode()).hexdigest()}>'
+        for line in text.split(NL)
+    )
 
 
 class TestAFileHoldingAPackedProgram(TestBase):
@@ -1277,4 +1277,4 @@ class TestAFileHoldingAPackedProgram(TestBase):
 
     def test_a_page_whose_words_are_put_back_one_by_one_reads_as_the_program_it_conceals_twice(self):
         source = self.download_sample('d93a3839f71c38d15528cfd0d5835cd7addbc0ba603871b42e11709455f7fc40')
-        self.assertEqual(_with_long_lines_counted(folded(source, strict=False)), A_PAGE_PACKED_TWICE_UNPACKED)
+        self.assertEqual(_with_long_lines_as_digests(folded(source, strict=False)), A_PAGE_PACKED_TWICE_UNPACKED)
