@@ -103,6 +103,9 @@ _pipeline = DeobfuscationPipeline(
         TransformerGroup(
             'unpack',
             JsReflectionInlining,
+        ),
+        TransformerGroup(
+            'decode',
             JsWordCodeDecoder,
         ),
         TransformerGroup(
@@ -152,7 +155,8 @@ _pipeline = DeobfuscationPipeline(
         ),
     ],
     dependencies={
-        'normalize': {'unpack'},
+        'decode': {'unpack'},
+        'normalize': {'decode'},
         'fold': {'normalize'},
         'resolve': {'fold'},
         'cleanup': {'fold'},

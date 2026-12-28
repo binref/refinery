@@ -6,11 +6,15 @@ runs the text it returns:
     eval(function(p,a,c,k,e,d){...}('2 0="1";3.4(0)',62,5,'x|hi|var|console|log'.split('|'),0,{}))
 
 A call of the decoder with literal arguments becomes the string it returns, which the pass reading
-the text handed to `eval` then turns into code. The decoder is recognized by its normal form
-(`refinery.lib.scripts.js.deobfuscation.templates`), in which a name it reads as a global is one
-that resolves to no binding, and the string is computed from the arguments: the code of a word is
-its number in the list, written in one of three ways (`Codes`), and a decoder either puts every
-word back in one pass over the text or one word after the other (`Form`).
+the text handed to `eval` then turns into code. That pass runs first and to its end, in a group
+this one depends on, so that a text handed to `eval`, however many such texts it stands in, is code
+when a call is decided.
+
+The decoder is recognized by its normal form (`refinery.lib.scripts.js.deobfuscation.templates`),
+in which a name it reads as a global is one that resolves to no binding, and the string is computed
+from the arguments: the code of a word is its number in the list, written in one of three ways
+(`Codes`), and a decoder either puts every word back in one pass over the text or one word after
+the other (`Form`).
 
 The call stays as written where the text does not settle what the decoder returns: an argument
 is not the literal a call of the decoder is written with, a word of the text is no code of the
@@ -441,30 +445,28 @@ def _built_ins_as_written(cache: ModelCache, form: Form, split: bool) -> bool:
     )
 
 
-def _built_as_written(cache: ModelCache, form: Form, split: bool, length: int) -> bool:
-    """
-    Whether a text of *length* is one a fold builds in this program
-    (`refinery.lib.scripts.js.values.longer_than_a_fold_builds`) and a call of the decoder *form*
-    runs on the built-ins of the language (`_built_ins_as_written`). Both read the whole program.
-    """
-    return not longer_than_a_fold_builds(length) and _built_ins_as_written(cache, form, split)
-
-
 def _unpacked(cache: ModelCache, call: JsCallExpression) -> str | None:
     """
     The string *call* returns where it calls a decoder with literal arguments and the text of the
-    program settles what that returns, or `None`. The questions are asked in the order of what they
-    cost: the arguments, the function called, the text returned and its length, and last what reads
-    the whole program (`_built_as_written`). The text is built only then.
+    program settles what that returns, or `None`. The arguments and the function called are asked
+    first, which read the call alone. What reads the whole program follows, and is asked again
+    wherever the program changes: whether the built-ins are those of the language
+    (`_built_ins_as_written`) is asked ahead of the text returned, so that a call left for a
+    built-in the program replaces is not unpacked again for every such change, and whether the
+    text is one a fold builds in this program
+    (`refinery.lib.scripts.js.values.longer_than_a_fold_builds`) is asked behind it, of its length.
+    The text is built only then.
     """
     model = cache.model
     if (arguments := _arguments(call)) is None or (form := _decoder(model, call)) is None:
         return None
     if model.stands_in_a_with_body(call):
         return None
+    if not model.reading_the_whole_program(partial(_built_ins_as_written, cache, form, arguments.split)):
+        return None
     if (returned := _returned(form, arguments)) is None:
         return None
-    if not model.reading_the_whole_program(partial(_built_as_written, cache, form, arguments.split, returned.length)):
+    if model.reading_the_whole_program(partial(longer_than_a_fold_builds, returned.length)):
         return None
     return ''.join(returned.pieces)
 
@@ -478,7 +480,10 @@ class JsWordCodeDecoder(ReplacingUnitTransformer):
     decides about every call of its code (`_unpacked`), every decision of a sweep reads the tree the
     sweep started on, and the calls are replaced once its last look ends. A replacement puts a
     literal in the place of one call, which writes nothing and reads nothing, so no decision of the
-    sweep about another call is changed by it.
+    sweep about another call is changed by it, with one exception: the text put in counts as text
+    the program spells, so a call left only because its text is longer than a fold builds
+    (`refinery.lib.scripts.js.values.longest_text`) may be unpacked by the sweep after, which the
+    group runs before any other pass takes that text away.
     """
 
     asks = True

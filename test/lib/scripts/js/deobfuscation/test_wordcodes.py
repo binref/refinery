@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import inspect
 import json
+import tracemalloc
 
 from typing import NamedTuple
 
-from test import TestBase, lines_executed, opportunity, skipped_without_pin, todo, wontfix
+from test import TestBase, backlog, lines_executed, opportunity, skipped_without_pin, todo, wontfix
 from test.lib.scripts.js.differential import (
     BOTH_MODELS,
     FileProgram,
@@ -78,17 +79,17 @@ ONE_BY_ONE = (
 )
 
 A_SEMICOLON_AFTER_THE_LAST_STATEMENT_OF_A_BLOCK = (
-    r"""function(p,a,c,k,e,d){e=function(c){return(c<a?"":e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):"""
-    r"""c.toString(36))};if(!''.replace(/^/,String)){while(c--)d[e(c)]=k[c]||e(c);k=[function(e){return d[e]}];"""
-    r"""e=function(){return'\\w+'};c=1;};while(c--)if(k[c])p=p.replace(new RegExp('\\b'+e(c)+'\\b','g'),k[c]);"""
-    r"""return p;}"""
+    r'function(p,a,c,k,e,d){e=function(c){return(c<a?"":e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):'
+    r"c.toString(36))};if(!''.replace(/^/,String)){while(c--)d[e(c)]=k[c]||e(c);k=[function(e){return d[e]}];"
+    r"e=function(){return'\\w+'};c=1;};while(c--)if(k[c])p=p.replace(new RegExp('\\b'+e(c)+'\\b','g'),k[c]);"
+    r'return p;}'
 )
 
 A_SEMICOLON_AFTER_EVERY_STATEMENT = (
-    r"""function(p,a,c,k,e,r){e=function(c){return(c<a?"":e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):"""
-    r"""c.toString(36));};if(!"".replace(/^/,String)){while(c--){r[e(c)]=k[c]||e(c);}k=[function(e){return r[e];}];"""
-    r"""e=function(){return"\\w+";};c=1;}while(c--){if(k[c]){p=p.replace(new RegExp("\\b"+e(c)+"\\b","g"),k[c]);}}"""
-    r"""return p;}"""
+    r'function(p,a,c,k,e,r){e=function(c){return(c<a?"":e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):'
+    r'c.toString(36));};if(!"".replace(/^/,String)){while(c--){r[e(c)]=k[c]||e(c);}k=[function(e){return r[e];}];'
+    r'e=function(){return"\\w+";};c=1;}while(c--){if(k[c]){p=p.replace(new RegExp("\\b"+e(c)+"\\b","g"),k[c]);}}'
+    r'return p;}'
 )
 
 A_SEMICOLON_AFTER_THE_LAST_LOOP = (
@@ -99,10 +100,10 @@ A_SEMICOLON_AFTER_THE_LAST_LOOP = (
 )
 
 THE_INNER_FUNCTIONS_IN_PARENTHESES = (
-    r"""function(p,a,c,k,e,d){e=function(c){return(c<a?"":e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):"""
-    r"""c.toString(36))};if(!''.replace(/^/,String)){while(c--){d[e(c)]=k[c]||e(c)}k=[(function(e){return d[e]})];"""
-    r"""e=(function(){return'\\w+'});c=1};while(c--){if(k[c]){p=p.replace(new RegExp('\\b'+e(c)+'\\b','g'),k[c])}}"""
-    r"""return p}"""
+    r'function(p,a,c,k,e,d){e=function(c){return(c<a?"":e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):'
+    r"c.toString(36))};if(!''.replace(/^/,String)){while(c--){d[e(c)]=k[c]||e(c)}k=[(function(e){return d[e]})];"
+    r"e=(function(){return'\\w+'});c=1};while(c--){if(k[c]){p=p.replace(new RegExp('\\b'+e(c)+'\\b','g'),k[c])}}"
+    r'return p}'
 )
 
 OTHER_NAMES = (
@@ -353,6 +354,9 @@ def with_escapes(text: str) -> str:
 
 QS = "function () { return ['q', 'q', 'q', 'q', 'q']; }"
 ZZ = "function () { return 'zz'; }"
+STORE_OF_SPLIT = F'String.prototype.split = {QS}'
+EVAL_OF_THE_STORE_OF_SPLIT = F'eval({quoted(STORE_OF_SPLIT)});'
+A_FUNCTION_RETURNING_THAT_SPLIT = F'function made() {{ return {QS}; }}'
 
 SPLIT_GIVES_Q = prints('"q q=%"q%";q.q(q)"'.replace('%', ESC))
 REPLACE_GIVES_ZZ = prints('"zz"')
@@ -474,6 +478,16 @@ A_CALL_THE_TEXT_DOES_NOT_SETTLE = {
         F'eval("String.prototype.split = {QS}");' + shown(BASE_62 + BASIC),
         SPLIT_GIVES_Q,
         SPLIT_GIVES_Q,
+    ),
+    'split replaced by a text handed to eval inside a text handed to eval': FileProgram(
+        F'eval({quoted(EVAL_OF_THE_STORE_OF_SPLIT)});' + shown(BASE_62 + BASIC),
+        SPLIT_GIVES_Q,
+        SPLIT_GIVES_Q,
+    ),
+    'split replaced by a text handed to eval that calls a function another such text declares': FileProgram(
+        F'eval({quoted(A_FUNCTION_RETURNING_THAT_SPLIT)}); eval("String.prototype.split = made();");' + shown(BASE_62 + BASIC),
+        SPLIT_GIVES_Q,
+        ('', 'ReferenceError'),
     ),
     'split replaced by the text a function is made from': FileProgram(
         F'Function("String.prototype.split = {QS}")();' + shown(BASE_62 + BASIC),
@@ -637,6 +651,11 @@ A_CALL_THE_TEXT_DOES_NOT_SETTLE = {
 }
 
 
+A_CALL_THE_TEXT_SETTLES_ONLY_FOR_A_FILE_THAT_IS_NO_MODULE = frozenset({
+    'split replaced by the text a function is made from',
+})
+
+
 @requires_node
 class TestACallOfTheDecoderStillPrintsWhatItPrints(TestBase):
 
@@ -651,6 +670,20 @@ class TestACallOfTheDecoderStillPrintsWhatItPrints(TestBase):
 
     def test_each_call_the_text_does_not_settle_still_prints_what_it_prints(self):
         each_reading_still_prints(self, A_CALL_THE_TEXT_DOES_NOT_SETTLE, (Reading.COMMONJS,))
+
+    def test_each_unpacked_call_still_prints_what_it_prints_as_a_module(self):
+        each_reading_still_prints(self, EVERY_CALL_THAT_IS_UNPACKED, (Reading.MODULE, Reading.ES_MODULE))
+
+    def test_each_call_the_text_does_not_settle_still_prints_what_it_prints_as_a_module(self):
+        each_reading_still_prints(
+            self,
+            {
+                label: row
+                for label, row in A_CALL_THE_TEXT_DOES_NOT_SETTLE.items()
+                if label not in A_CALL_THE_TEXT_SETTLES_ONLY_FOR_A_FILE_THAT_IS_NO_MODULE
+            },
+            (Reading.MODULE, Reading.ES_MODULE),
+        )
 
 
 class TestACallOfTheDecoderBecomesTheTextItReturns(TestBase):
@@ -704,6 +737,12 @@ class TestACallOfTheDecoderBecomesTheTextItReturns(TestBase):
                     F'console.log({quoted(UNPACKED)});',
                 )
 
+    def test_a_text_held_by_a_variable_is_unpacked_once_it_is_put_in_for_a_call_with_four_arguments(self):
+        self.assertEqual(
+            folded(F'var t = {PACKED}; console.log({ONE_BY_ONE}(t,62,5,{WORDS}));', commonjs=True),
+            F'console.log({quoted(UNPACKED)});',
+        )
+
 
 def _left_as_written(source: str) -> tuple[str, str]:
     written = JsSynthesizer().convert(JsParser(source).parse())
@@ -730,6 +769,26 @@ class TestTheWorkOfUnpacking(TestBase):
             with self.subTest(decoder=decoder):
                 left, written = _left_as_written(_one_word_put_in_often(decoder, 16000, 'a' * 16000))
                 self.assertEqual(left, written)
+
+    def test_a_result_as_long_as_the_square_of_the_input_is_refused_in_less_memory_than_an_eighth_of_it_takes(self):
+        for decoder in (BASE_62, ONE_BY_ONE):
+            with self.subTest(decoder=decoder):
+                ast = JsParser(_one_word_put_in_often(decoder, 16000, 'a' * 16000)).parse()
+                with checks(on=False):
+                    tracemalloc.start()
+                    try:
+                        deobfuscate_with_only(ast, wordcodes.JsWordCodeDecoder)
+                        _, peak = tracemalloc.get_traced_memory()
+                    finally:
+                        tracemalloc.stop()
+                self.assertLess(peak, 16000 * 16000 // 8)
+
+    @backlog
+    def test_a_program_that_unpacks_to_more_text_than_a_fold_builds_in_a_small_program_is_unpacked(self):
+        unpacked = ' '.join(['abcdef'] * 200_001)
+        source = _one_word_put_in_often(BASE_62, 200_001, 'abcdef')
+        left = JsSynthesizer().convert(deobfuscate_with_only(JsParser(source).parse(), wordcodes.JsWordCodeDecoder))
+        self.assertTrue(left == printed(quoted(unpacked)))
 
     def test_a_count_the_decoder_never_finishes_counting_down_from_is_left_as_written(self):
         for count in ('1.5', '2147483648', '1e21'):
@@ -812,6 +871,37 @@ class TestALaterRunOfThePass(TestBase):
             )
 
         self.assertWorkDoesNotGrow(work, 10)
+
+    def _work_after_an_edit_beside_a_call_left_packed(self, before: str, packed: str) -> int:
+        return lines_of_a_later_run(
+            F'{before} {packed} use(0);',
+            lambda ast: lambda: top_statement_replaced(ast, len(ast.body) - 1, 'use(1);'),
+            wordcodes.JsWordCodeDecoder,
+            wordcodes,
+        )
+
+    @skipped_without_pin
+    def test_a_call_left_packed_for_a_built_in_the_file_replaces_is_not_unpacked_again_after_an_edit_beside_it(self):
+        self.assertWorkDoesNotGrow(
+            lambda size: self._work_after_an_edit_beside_a_call_left_packed(
+                STORE_OF_SPLIT + ';',
+                _one_word_put_in_often(BASE_62, size),
+            ),
+            500,
+        )
+
+    @wontfix(
+        'the packing tool writes no text that holds a word it did not count, so no call of a real file is left '
+        'packed for its text; such a call is unpacked again wherever the program changed'
+    )
+    def test_a_call_left_packed_for_a_word_that_is_not_counted_is_not_unpacked_again_after_an_edit_beside_it(self):
+        self.assertWorkDoesNotGrow(
+            lambda size: self._work_after_an_edit_beside_a_call_left_packed(
+                '',
+                printed(F"{BASE_62}('{' '.join(['0'] * size)} 7',36,1,'a'.split('|'),0,{{}})"),
+            ),
+            500,
+        )
 
 
 A_DECODER_THAT_CALLS_A_FUNCTION_OF_THE_FILE = BASE_62.replace('function(p,a,c,k,e,r){', 'function(p,a,c,k,e,r){N();', 1)
@@ -905,6 +995,93 @@ A_BUILT_IN_REPLACED_BY_TEXT_THAT_BECOMES_CODE_LATER = {
 @one_expected_failure_per_program(A_BUILT_IN_REPLACED_BY_TEXT_THAT_BECOMES_CODE_LATER, todo)
 class TestABuiltInReplacedByTextThatBecomesCodeLater(TestBase):
     pass
+
+
+A_BUILT_IN_REPLACED_WHERE_ONLY_A_LATER_PASS_SPELLS_IT = {
+    'split replaced under a key a variable holds': Program(
+        F"var p = 'prototype'; String[p].split = {QS};" + shown(BASE_62 + BASIC),
+        SPLIT_GIVES_Q,
+        Reading.COMMONJS,
+    ),
+    'RegExp given another value under a name a variable holds': Program(
+        "var k = 'RegExp'; globalThis[k] = function () { return 'x'; };" + shown(BASE_62 + BASIC),
+        THE_TEXT_STAYS_PACKED,
+        Reading.COMMONJS,
+    ),
+    'split replaced by a text a variable hands to eval': Program(
+        F'var s = {quoted(STORE_OF_SPLIT)}; eval(s);' + shown(BASE_62 + BASIC),
+        SPLIT_GIVES_Q,
+        Reading.COMMONJS,
+    ),
+    'split replaced by the text a function is made from in a module': Program(
+        A_CALL_THE_TEXT_DOES_NOT_SETTLE['split replaced by the text a function is made from'].text,
+        SPLIT_GIVES_Q,
+        Reading.ES_MODULE,
+    ),
+}
+
+
+@requires_node
+@one_expected_failure_per_program(A_BUILT_IN_REPLACED_WHERE_ONLY_A_LATER_PASS_SPELLS_IT, todo)
+class TestABuiltInReplacedWhereOnlyALaterPassSpellsIt(TestBase):
+    pass
+
+
+A_BUILT_IN_REPLACED_BY_A_FUNCTION_HANDED_THE_OBJECT_AND_THE_KEY = {
+    'split copied onto the prototype from an object': FileProgram(
+        F'function patch(o, m) {{ for (var k in m) o[k] = m[k]; }} patch(String.prototype, {{split: {QS}}});'
+        + shown(BASE_62 + BASIC),
+        SPLIT_GIVES_Q,
+        SPLIT_GIVES_Q,
+    ),
+    'split stored under a key handed beside the prototype': FileProgram(
+        F"function patch(o, k, v) {{ o[k] = v; }} patch(String.prototype, 'split', {QS});" + shown(BASE_62 + BASIC),
+        SPLIT_GIVES_Q,
+        SPLIT_GIVES_Q,
+    ),
+}
+
+
+@requires_node
+class TestABuiltInReplacedByAFunctionHandedTheObjectAndTheKey(TestBase):
+
+    def test_node_prints_what_each_row_pins(self):
+        node_prints_what_each_row_pins(self, A_BUILT_IN_REPLACED_BY_A_FUNCTION_HANDED_THE_OBJECT_AND_THE_KEY)
+
+    @wontfix(
+        'code handed the prototype of strings is trusted with a key it computes, as code handed the prototype of '
+        'arrays is for the string array; no library replaces split or replace this way'
+    )
+    def test_each_program_still_prints_what_it_prints(self):
+        each_reading_still_prints(
+            self,
+            A_BUILT_IN_REPLACED_BY_A_FUNCTION_HANDED_THE_OBJECT_AND_THE_KEY,
+            (Reading.COMMONJS,),
+        )
+
+
+WHAT_AN_EARLIER_MATCH_LEFT_READ_BEHIND_A_CALL = {
+    'the first group of an earlier match': FileProgram(
+        "if (/(%d+)/.test('abc 123')) {".replace('%', ESC) + printed(BASE_62 + BASIC) + " console.log('$1=' + RegExp.$1); }",
+        prints(UNPACKED, '$1='),
+        prints(UNPACKED, '$1='),
+    ),
+}
+
+
+@requires_node
+class TestWhatAnEarlierMatchLeftReadBehindACall(TestBase):
+
+    def test_node_prints_what_each_row_pins(self):
+        node_prints_what_each_row_pins(self, WHAT_AN_EARLIER_MATCH_LEFT_READ_BEHIND_A_CALL)
+
+    @wontfix(
+        'no file reads what a match left on RegExp across a call that unpacks a program; five of six real files '
+        'hold a library that reads it right behind a match of its own, so asking whether the text reads it '
+        'would leave them packed'
+    )
+    def test_each_program_still_prints_what_it_prints(self):
+        each_reading_still_prints(self, WHAT_AN_EARLIER_MATCH_LEFT_READ_BEHIND_A_CALL, (Reading.COMMONJS,))
 
 
 class TestTheWorkOfAPackedProgramBesideOtherCode(TestBase):
