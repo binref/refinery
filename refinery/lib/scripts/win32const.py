@@ -69,10 +69,16 @@ the connection for one over remote desktop. An emulator reads them as the one si
 through; no script can be assumed to see these values.
 """
 
-DEFAULT_ENVIRONMENT_TEMPLATE = {
-    **INSTALLATION_ENVIRONMENT,
-    **VARYING_ENVIRONMENT_TEMPLATE,
-}
+DEFAULT_ENVIRONMENT_TEMPLATE = dict(
+    sorted(
+        (INSTALLATION_ENVIRONMENT | VARYING_ENVIRONMENT_TEMPLATE).items(),
+        key=lambda variable: variable[0].upper(),
+    )
+)
+"""
+Both tables as the one environment an emulator starts with, in the order Windows keeps the
+variables of a process: by name, ignoring case.
+"""
 
 DEFAULT_PROGRAMS: dict[str, tuple[str, ...]] = {
     'C:\\Windows\\System32': (
