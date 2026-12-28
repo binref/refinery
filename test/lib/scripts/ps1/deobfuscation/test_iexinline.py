@@ -67,6 +67,13 @@ class TestPs1InvokeCommandInlining(TestPs1):
         """)
         self._assertDeobfuscatesToOneOf(source, source, block_kept, "Write-Host 'a'")
 
+    def test_what_a_block_given_piped_input_writes_is_not_claimed_to_stay_in_it(self):
+        self._assertKept("""
+            $y = 'a'
+            'b' | Invoke-Command -ScriptBlock { Set-Variable y }
+            Write-Host $y
+        """)
+
     def test_a_return_in_the_block_ends_only_the_block(self):
         source = inspect.cleandoc("""
             Invoke-Command -ScriptBlock { return }
@@ -184,6 +191,59 @@ class TestPs1CodeThatRunsInAScopeOfItsOwnKeepsIt(TestPs1):
             Write-Host "[$y]"
         """
         self._assertDeobfuscatesToOneOf(source, source, block_kept, "Write-Host '[]'")
+
+    def test_a_command_that_only_later_code_names_an_alias_after_still_writes_the_block(self):
+        self._assertNotSpliced("""
+            Invoke-Command -ScriptBlock { Set-Variable y 1 }
+            Set-Alias Set-Variable Write-Host
+        """)
+        self._assertNotSpliced("""
+            & ([scriptblock]::Create('Set-Variable y 1'))
+            Set-Alias Set-Variable Write-Host
+        """, """
+            & { Set-Variable y 1 }
+            Set-Alias Set-Variable Write-Host
+        """)
+
+    def test_a_command_whose_alias_ended_with_another_scope_still_writes_the_block(self):
+        self._assertNotSpliced("""
+            & { Set-Alias Set-Variable Write-Host }
+            Invoke-Command -ScriptBlock { Set-Variable y 1 }
+        """)
+
+    def test_a_file_or_a_command_of_another_module_named_like_invoke_command_is_not_it(self):
+        for call in ('.\\icm', 'Foo\\Invoke-Command'):
+            with self.subTest(call):
+                self._assertNotSpliced(F"{call} -ScriptBlock {{ Write-Host 'x' }}")
+
+    def test_an_alias_named_like_invoke_command_takes_the_call(self):
+        for definition, call in (
+            ('Set-Alias -Force icm zzk', 'icm'),
+            ('Set-Alias -Option ReadOnly Invoke-Command zzk', 'Invoke-Command'),
+        ):
+            with self.subTest(definition):
+                self._assertNotSpliced(F"""
+                    {definition}
+                    {call} -ScriptBlock {{ Write-Host 'x' }}
+                """)
+
+    def test_an_alias_inlined_code_writes_to_the_alias_drive_may_be_iex_writing_the_block(self):
+        self._assertNotSpliced("""
+            iex 'Set-Item alias:x iex'
+            Invoke-Command -ScriptBlock { x '$y = 1' }
+        """, """
+            Set-Item alias:x iex
+            Invoke-Command -ScriptBlock { x '$y = 1' }
+        """)
+
+    def test_a_path_piped_to_an_alias_of_an_item_command_names_a_variable_of_the_block(self):
+        self._assertNotSpliced("""
+            Set-Alias zzs Set-Item
+            & ([scriptblock]::Create('''variable:y'' | zzs -Value:''x'''))
+        """, """
+            Set-Alias zzs Set-Item
+            & { 'variable:y' | zzs -Value:'x' }
+        """)
 
     @wontfix('scripts do not call a function that writes its caller by scope number from a block')
     def test_a_function_writing_by_scope_number_counts_from_the_block_that_calls_it(self):

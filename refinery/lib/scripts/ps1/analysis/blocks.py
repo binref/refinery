@@ -73,11 +73,13 @@ from refinery.lib.scripts.ps1.ast import (
     get_command_name,
     get_named_blocks,
     get_param_block,
+    is_piped_into,
     normalize_command_name,
     resolve_command_name,
 )
 from refinery.lib.scripts.ps1.data import (
     EVERY_PARAMETER_SET,
+    module_qualified_command,
     parameter_sets,
     positional_scriptblock_sets,
     scriptblock_parameters,
@@ -347,19 +349,34 @@ def _fills_a_scriptblock_slot(
     )
 
 
+_INVOKE_COMMAND = 'invoke-command'
+_INVOKE_COMMAND_NAMES = frozenset({_INVOKE_COMMAND, 'icm'})
+
+
 def block_invoke_command_runs(
     cmd: Ps1CommandInvocation,
-    shadowed: frozenset[str] = frozenset(),
+    shadowed: Collection[str] = frozenset(),
 ) -> tuple[Ps1ScriptBlock, bool] | None:
     """
     The literal block that *cmd*, an `Invoke-Command` handed it as `-ScriptBlock` and optionally
     given `-NoNewScope`, runs where it stands, and whether it runs in a scope of its own; `None` for
     every other call. Any other argument refuses the call: a remoting parameter runs the block
-    somewhere else, and an argument list or input object binds values for it. *shadowed* is the
-    whole-run set of command names the script takes over, under which the name runs something else.
+    somewhere else, and an argument list or input object binds values for it. Input piped into the
+    call refuses it too: it binds the input object, and the cmdlet then runs a block that is one
+    pipeline as the commands of that pipeline, which is not a call of the block in a scope of its
+    own.
+
+    The answer grants that the block runs, so the name is matched as it is written, under its own
+    module at most, and not resolved toward a bare name: `.\\icm` is a file, and
+    `Foo\\Invoke-Command` is a command of another module. *shadowed* holds the command names the
+    script takes over, as a function or as an alias, and the call is refused where it holds the
+    name the call is written under or the name of the cmdlet: either then runs something else.
     """
-    name = resolve_command_name(cmd)
-    if name != 'invoke-command' or name in shadowed:
+    written = get_command_name(cmd)
+    if written is None or is_piped_into(cmd):
+        return None
+    name = (module_qualified_command(written) or written).lower()
+    if name not in _INVOKE_COMMAND_NAMES or name in shadowed or _INVOKE_COMMAND in shadowed:
         return None
     block: Ps1ScriptBlock | None = None
     own_scope = True
@@ -517,7 +534,10 @@ def runs_alike_in_the_scope_around_it(
     block called with `&` does, or in the scope of its caller, as `Invoke-Command` runs it when
     given `-NoNewScope`. *aliases* maps each alias of the script to the command it names
     (`refinery.lib.scripts.ps1.analysis.commands.Ps1CommandModel.alias_targets`), and a call of one
-    is judged as a call of that command, or refused where the command cannot be told.
+    is judged as a call of that command, or refused where the command cannot be told. The map says
+    what the script binds somewhere and not what is bound where the call stands, so such a call is
+    judged as the command it is written as too: `Set-Variable` writes the block wherever an alias of
+    that name is defined only later, or in a scope that has ended.
 
     A scope of its own is what makes most of the difference. A variable, an alias, a function, a
     drive, an imported module and the strict-mode setting that the statements make in it are gone
@@ -538,71 +558,83 @@ def runs_alike_in_the_scope_around_it(
     while stack:
         node = stack.pop()
         stack.extend(node.children())
-        if isinstance(node, Ps1CommandInvocation):
-            alias = normalize_command_name(get_command_name(node) or '')
-            if alias in aliases:
-                target = aliases[alias]
-                if target is None:
-                    return False
-                node = _called_as(node, target)
-        if isinstance(node, (
-            Ps1ReturnStatement,
-            Ps1TrapStatement,
-            Ps1FunctionDefinition,
-            Ps1ClassDefinition,
-            Ps1EnumDefinition,
-        )):
-            return False
-        if reads_one_of(node, _INVOCATION_VARIABLES):
-            return False
-        if own_scope and unreadable_name_target(node) is not None:
-            return False
-        if own_scope and isinstance(node, Ps1DataSection) and node.name:
-            return False
-        if isinstance(node, Ps1Variable):
-            if own_scope and node.scope in _READS_OF_THE_OWN_SCOPE_ONLY:
-                return False
-            if (
-                own_scope
-                and is_write_occurrence(node)
-                and node.scope not in _SCOPE_NAMING_QUALIFIERS
-            ):
-                return False
-            continue
-        if own_scope and _fills_the_match_table(node):
-            return False
-        if not isinstance(node, (Ps1CommandInvocation, Ps1InvokeMember)):
-            continue
-        if writes_nobody_can_attribute(node):
-            return False
-        if own_scope and any(map(_counts_from_its_own_scope, named_references(node))):
+        if not _does_the_same_outside_its_block(node, own_scope):
             return False
         if not isinstance(node, Ps1CommandInvocation):
             continue
-        name = resolve_command_name(node)
-        if name is None and not isinstance(node.name, Ps1ScriptBlock):
-            return False
-        if runs_code_in_the_calling_scope(node, name):
-            return False
-        if not own_scope:
+        alias = normalize_command_name(get_command_name(node) or '')
+        if alias not in aliases:
             continue
-        if name in _SCOPED_STATE_COMMANDS or may_touch_identity_provider(node):
+        target = aliases[alias]
+        if target is None:
             return False
-        if name is not None and command_role(name) is WorldRole.IDENTITY:
-            return False
-        if _runs_a_block_it_is_handed(node):
+        if not _does_the_same_outside_its_block(_called_as(node, target), own_scope):
             return False
     return True
+
+
+def _does_the_same_outside_its_block(node: Node, own_scope: bool) -> bool:
+    """
+    Whether *node* by itself, apart from the nodes it holds, does the same in the code that runs its
+    block as in the block: what `runs_alike_in_the_scope_around_it` asks of every node of the code,
+    where *own_scope* is explained.
+    """
+    if isinstance(node, (
+        Ps1ReturnStatement,
+        Ps1TrapStatement,
+        Ps1FunctionDefinition,
+        Ps1ClassDefinition,
+        Ps1EnumDefinition,
+    )):
+        return False
+    if reads_one_of(node, _INVOCATION_VARIABLES):
+        return False
+    if own_scope and unreadable_name_target(node) is not None:
+        return False
+    if own_scope and isinstance(node, Ps1DataSection) and node.name:
+        return False
+    if isinstance(node, Ps1Variable):
+        if own_scope and node.scope in _READS_OF_THE_OWN_SCOPE_ONLY:
+            return False
+        return not (
+            own_scope
+            and is_write_occurrence(node)
+            and node.scope not in _SCOPE_NAMING_QUALIFIERS
+        )
+    if own_scope and _fills_the_match_table(node):
+        return False
+    if not isinstance(node, (Ps1CommandInvocation, Ps1InvokeMember)):
+        return True
+    if writes_nobody_can_attribute(node):
+        return False
+    if own_scope and any(map(_counts_from_its_own_scope, named_references(node))):
+        return False
+    if not isinstance(node, Ps1CommandInvocation):
+        return True
+    name = resolve_command_name(node)
+    if name is None and not isinstance(node.name, Ps1ScriptBlock):
+        return False
+    if runs_code_in_the_calling_scope(node, name):
+        return False
+    if not own_scope:
+        return True
+    if name in _SCOPED_STATE_COMMANDS or may_touch_identity_provider(node):
+        return False
+    if name is not None and command_role(name) is WorldRole.IDENTITY:
+        return False
+    return not _runs_a_block_it_is_handed(node)
 
 
 def _called_as(cmd: Ps1CommandInvocation, name: str) -> Ps1CommandInvocation:
     """
     A copy of *cmd* that calls the command *name* with the same arguments, for a question that is
-    asked of a call by its name. The tree does not hold the copy.
+    asked of a call by its name. The tree does not hold the copy, which stands where *cmd* does all
+    the same: such a question also reads what is around the call, the pipeline that hands it a path.
     """
     copy = _clone_node(cmd)
     copy.name = Ps1StringLiteral(value=name, raw=name)
     copy.name.parent = copy
+    copy.parent = cmd.parent
     return copy
 
 

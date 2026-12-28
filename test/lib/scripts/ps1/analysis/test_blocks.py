@@ -92,6 +92,12 @@ class TestPs1BlockFacts(TestBase):
         blocks, block = self._facts("Invoke-Command -ComputerName h -ScriptBlock { $x = 'b' }")
         self.assertIs(blocks.facts(block).reach, Ps1BlockReach.UNKNOWN)
 
+    def test_a_block_handed_to_a_file_or_another_modules_command_is_not_claimed_to_run_here(self):
+        for call in ('.\\icm', "& 'C:\\t\\icm'", 'Foo\\Invoke-Command'):
+            with self.subTest(call):
+                blocks, block = self._facts(F"{call} -ScriptBlock {{ $x = 'b' }}")
+                self.assertIs(blocks.facts(block).reach, Ps1BlockReach.UNKNOWN)
+
     def test_a_block_invoke_command_is_handed_runs_where_it_is_written_in_a_child_scope(self):
         source = "Invoke-Command -ScriptBlock { $x = 'b' }"
         blocks, block = self._facts(source)
@@ -325,3 +331,29 @@ class TestPs1AShadowedIteratingCommandRunsItsOwnBodyNotTheBlock(TestBase):
             """))
         self.assertIs(blocks.facts(block).reach, Ps1BlockReach.IMMEDIATE)
         self.assertIsNotNone(binds_the_pipeline_variable(block, shadowed))
+
+
+class TestPs1AnInvokeCommandTheScriptTookOverIsNotClaimedToRunItsBlock(TestBase):
+
+    def _reach(self, source: str) -> Ps1BlockReach:
+        tree = Ps1Parser(source).parse()
+        blocks = build_block_model(tree, measure_world(tree).world.shadowed_names)
+        block = next(
+            node for node in tree.walk()
+            if isinstance(node, Ps1ScriptBlock)
+            and not isinstance(node.parent, Ps1FunctionDefinition))
+        return blocks.facts(block).reach
+
+    def test_a_function_named_like_the_cmdlet_takes_the_block_under_both_spellings(self):
+        for call in ('Invoke-Command', 'icm'):
+            with self.subTest(call):
+                source = F"function Invoke-Command {{ 'k' }}; {call} -ScriptBlock {{ $x = 'b' }}"
+                self.assertIs(self._reach(source), Ps1BlockReach.UNKNOWN)
+
+    def test_an_item_of_the_alias_drive_takes_the_block_under_the_spelling_it_binds(self):
+        self.assertIs(
+            self._reach("Set-Item alias:icm zzk; icm -ScriptBlock { $x = 'b' }"),
+            Ps1BlockReach.UNKNOWN)
+        self.assertIs(
+            self._reach("Set-Item alias:icm zzk; Invoke-Command -ScriptBlock { $x = 'b' }"),
+            Ps1BlockReach.IMMEDIATE)

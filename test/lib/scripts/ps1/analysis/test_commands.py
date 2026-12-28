@@ -616,6 +616,11 @@ class TestExtractAliasDefinition(TestBase):
             _binding('Set-Alias -Name zzq -Description d Write-Output'),
             ('zzq', 'Write-Output', True, False, False))
 
+    def test_a_switch_cut_to_a_prefix_that_a_common_parameter_shares_takes_no_word(self):
+        self.assertEqual(
+            _binding('Set-Alias -P zzq Write-Output'),
+            ('zzq', 'Write-Output', True, False, False))
+
     def test_a_wildcard_target_is_noted_wherever_the_target_is_written(self):
         for source, target in (
             ('Set-Alias zzq Get-*', 'Get-*'),

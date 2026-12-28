@@ -397,6 +397,21 @@ class TestPs1AnAliasIsRebound(TestPs1):
     def test_a_child_block_rebinding_the_alias_of_its_caller(self):
         self._assertKept('Set-Alias zzq Write-Output; & { Set-Alias zzq Write-Host -Scope 1 }; zzq 1')
 
+    @wontfix('no script binds icm or Invoke-Command to a command of its own')
+    def test_a_block_handed_to_an_alias_named_like_invoke_command_may_run_later(self):
+        self._assertKept("""
+            function zzk { param($ScriptBlock) $script:b = $ScriptBlock }
+            Set-Alias -Force icm zzk
+            $x = 'a'
+            icm -ScriptBlock { $z = 1; Write-Host $x }
+            $x = 'c'
+            & $b
+        """)
+
+    @wontfix('no script rebinds a built-in alias through the alias drive')
+    def test_a_built_in_alias_rebound_through_the_alias_drive_is_not_the_cmdlet(self):
+        self._assertKept("Set-Item alias:gci zzk; gci 'x'")
+
     @wontfix('no script reads the success flag by name through Get-Variable')
     def test_a_read_of_the_success_flag_by_name_keeps_the_alias_definition_that_sets_it(self):
         self._assertKept(

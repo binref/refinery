@@ -1638,6 +1638,8 @@ CLAIMS: tuple[str, ...] = (
     "$x = 'a'; $sb = { Write-Host $x }; $x = 'c'; & $sb",
     "$x = 'a'; $sb = { Write-Host $x }; $sb.Invoke(); $x = 'c'",
     "$x = 'a'; Invoke-Command -ScriptBlock { Write-Host $x }; $x = 'c'",
+    "$y = 'a'; 'b' | Invoke-Command -ScriptBlock { Set-Variable y }; Write-Host $y",
+    "$null = Set-Alias -P zzq Write-Output; zzq 'x'",
     "$x = 'a'; 1..2 | ForEach-Object { Write-Host $x }; $x = 'c'",
     "$x = 'a'; $ExecutionContext.InvokeCommand.InvokeScript('Write-Host $x'); $x = 'c'",
     "$x = 'a'; $c = 'Write-Host $x'; function f { iex $c }; f; $x = 'c'",

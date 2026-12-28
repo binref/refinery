@@ -917,13 +917,21 @@ def consumes_a_value(command: str, written: str) -> bool:
     canonical name `resolve_command_name` reports.
 
     The parser has no parameter metadata, so it hands `-Name x` and `-Force C:\\` over in the same
-    shape — a switch followed by a positional. This is the metadata that tells them apart, read
-    through `binds_parameter` because PowerShell binds any unambiguous abbreviation. A caller
-    deciding what an unrecognized parameter did to the argument list needs exactly this: a genuine
-    switch leaves every following word where it stands, so reading the list on past one is safe,
-    and only a value-taking parameter moves the words after it.
+    shape — a switch followed by a positional. This is the metadata that tells them apart. The
+    parameter the binder resolves the spelling to answers, because PowerShell binds any unambiguous
+    abbreviation and a cmdlet's own parameters before the common ones: `Set-Alias -P` is the switch
+    `-PassThru` although the common `-PipelineVariable` shares the prefix. A spelling the binder
+    resolves to no parameter is read through `binds_parameter`, as taking a word wherever a
+    parameter it may abbreviate takes one. A caller deciding what an unrecognized parameter did to
+    the argument list needs exactly this: a genuine switch leaves every following word where it
+    stands, so reading the list on past one is safe, and only a value-taking parameter moves the
+    words after it.
     """
-    return any(binds_parameter(written, parameter) for parameter in value_parameters(command))
+    taking = value_parameters(command)
+    bound = abbreviated_parameter(command, written)
+    if bound is not None:
+        return bound.lower() in taking
+    return any(binds_parameter(written, parameter) for parameter in taking)
 
 
 def binding_fails(cmd: Ps1CommandInvocation) -> bool:

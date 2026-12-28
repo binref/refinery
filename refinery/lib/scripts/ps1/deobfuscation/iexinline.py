@@ -133,8 +133,10 @@ def _try_extract_invoke_command_body(
     """
     If `cmd` is `Invoke-Command` handed a literal block as `-ScriptBlock`, optionally with
     `-NoNewScope`, and the statements of the block do the same in place of the call, return them.
-    `refinery.lib.scripts.ps1.analysis.blocks.block_invoke_command_runs` reads the call. Without
-    `-NoNewScope` the block runs in a child scope, which only statements that
+    `refinery.lib.scripts.ps1.analysis.blocks.block_invoke_command_runs` reads the call, and is
+    told of *aliases*, the aliases of the script, beside the names in *shadowed*: a script that
+    binds `icm` to a function of its own hands the block to that function. Without `-NoNewScope` the
+    block runs in a child scope, which only statements that
     `refinery.lib.scripts.ps1.analysis.blocks.runs_alike_in_the_scope_around_it` clears may leave.
     The block is not otherwise rewritten: it is written out in the source already, and the call
     around it hides nothing an analyst has to decode.
@@ -144,7 +146,7 @@ def _try_extract_invoke_command_body(
     pass's. It is reported as nothing resolved, the same answer `_try_parse` gives for a string that
     parses to an empty script.
     """
-    invoked = None if cmd.redirections else block_invoke_command_runs(cmd, shadowed)
+    invoked = None if cmd.redirections else block_invoke_command_runs(cmd, shadowed.union(aliases))
     if invoked is None:
         return None
     scriptblock, own_scope = invoked
@@ -500,8 +502,9 @@ class Ps1IexInlining(Transformer):
         must see it or it inlines what 5.1 never runs. Measuring the script again after every
         inline instead costs the whole script per payload. A payload taking the place of the call
         removes no name: the set may keep a name only the call's text spelled, which refuses more.
-        An alias such a payload defines is held as one whose command is not known, until the next
-        walk measures the script with the payload in it.
+        An alias such a payload defines, and every name it takes over, since the `alias:` drive
+        binds one too, is held as an alias whose command is not known, until the next walk measures
+        the script with the payload in it.
         """
         cache = model_cache(self, node)
         self._shadowed = cache.closed_world.shadowed_names
@@ -513,7 +516,9 @@ class Ps1IexInlining(Transformer):
 
     def _took_in(self, code: Iterable[Node]) -> None:
         for part in code:
-            self._shadowed |= names_taken_over(part)
+            taken = names_taken_over(part)
+            self._shadowed |= taken
+            self._aliases.update(dict.fromkeys(taken))
             for node in part.walk():
                 if isinstance(node, Ps1CommandInvocation) and (alias := extract_alias_definition(node)):
                     self._aliases[alias.name] = None

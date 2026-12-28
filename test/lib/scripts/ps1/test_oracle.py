@@ -535,6 +535,10 @@ CLAIM_TRANSCRIPTS: dict[str, tuple[str, ...]] = {
         ('INFO\ta',),
     "$x = 'a'; Invoke-Command -ScriptBlock { Write-Host $x }; $x = 'c'":
         ('INFO\ta',),
+    "$y = 'a'; 'b' | Invoke-Command -ScriptBlock { Set-Variable y }; Write-Host $y":
+        ('INFO\tb',),
+    "$null = Set-Alias -P zzq Write-Output; zzq 'x'":
+        ('OUT\tSystem.String\tx',),
     "$x = 'a'; 1..2 | ForEach-Object { Write-Host $x }; $x = 'c'":
         ('INFO\ta', 'INFO\ta'),
     "$x = 'a'; $ExecutionContext.InvokeCommand.InvokeScript('Write-Host $x'); $x = 'c'":
