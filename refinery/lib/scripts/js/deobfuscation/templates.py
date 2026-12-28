@@ -27,6 +27,7 @@ from refinery.lib.scripts.js.analysis.model import (
     SemanticModel,
     statement_list_of,
 )
+from refinery.lib.scripts.js.analysis.reads import apart
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     names_global_value,
     self_disabling_wrapper_calls,
@@ -39,6 +40,7 @@ from refinery.lib.scripts.js.model import (
     JsBlockStatement,
     JsBooleanLiteral,
     JsCallExpression,
+    JsEmptyStatement,
     JsExpressionStatement,
     JsForStatement,
     JsFunctionDeclaration,
@@ -56,6 +58,7 @@ from refinery.lib.scripts.js.model import (
     static_property_key,
 )
 from refinery.lib.scripts.js.parser import JsParser
+from refinery.lib.scripts.js.strict import is_bare_string_statement, is_prologue_host
 
 
 class Shuffle(NamedTuple):
@@ -142,11 +145,13 @@ class NormalForm:
     makes, a statement evaluating a sequence becomes the statements its parts make, as the normalize
     group writes them (`refinery.lib.scripts.js.deobfuscation.sequences.statement_parts`), a call
     that only evaluates its arguments in statement position becomes one statement per argument, a
-    negated number literal becomes the negative number constant folding leaves, and `!0` and `!1`
-    become the `true` and `false` a minifier spells that way.
+    negated number literal becomes the negative number constant folding leaves, `!0` and `!1`
+    become the `true` and `false` a minifier spells that way, and an empty statement goes.
     Those are the changes minifying, moving declarations and the other transforms of the obfuscator
     make to a helper. A negated zero stays negated, since a literal compares by its value and zero
-    equals its negation.
+    equals its negation. One empty statement stays: the one that ends the Directive Prologue of a
+    function ahead of a statement that is nothing but a string, since `;'use strict';` leaves the
+    function sloppy and `'use strict';` makes it strict.
 
     The names *placeholders* maps by the identity of their binding stand for the placeholder they
     are mapped to, and so does every node *nodes* maps by its identity, whatever it spells: the
@@ -175,20 +180,27 @@ class NormalForm:
         The normal form of *function*, or `None` where a statement *left_out* holds cannot be left
         out.
         """
-        clone = self.normalized(function)
-        return None if clone is None else _shape_of(clone)
+        if (clone := self.normalized(function)) is None:
+            return None
+        with apart():
+            return _shape_of(clone)
 
     def normalized(self, function: JsFunctionNode) -> Node | None:
         """
         A copy of *function* written in its normal form, its own names spelled `#v0`, `#v1` and so
-        on in the order they first appear, or `None` as for `of`.
+        on in the order they first appear, or `None` as for `of`. What the names of *function* are
+        is read of the model in the computation in progress, which reads no code but that of
+        *function*; the copy is a tree of its own, written apart from it
+        (`refinery.lib.scripts.js.analysis.reads.apart`).
         """
         renames: dict[int, str] = {}
         own: dict[int, str] = {}
         undefined: set[int] = set()
         left_out = {id(statement) for statement in self.left_out}
         unread = {id(node) for statement in self.left_out for node in statement.walk()}
-        for node in function.walk():
+        written = list(function.walk())
+        inside = {id(node) for node in written}
+        for node in written:
             if not isinstance(node, JsIdentifier) or id(node) in unread:
                 continue
             binding = self.model.resolve(node) or self.model.binding_of(node)
@@ -204,10 +216,20 @@ class NormalForm:
                 renames[id(node)] = self.placeholders[id(binding)]
             elif id(binding) in self.empty:
                 renames[id(node)] = '#empty'
-            elif binding.declared_within(function):
+            elif binding.declared_among(inside):
                 renames[id(node)] = own.setdefault(id(binding), F'#own:{len(own)}')
             else:
                 renames[id(node)] = '#outer'
+        with apart():
+            return self._copied(function, renames, undefined, left_out)
+
+    def _copied(
+        self,
+        function: JsFunctionNode,
+        renames: dict[int, str],
+        undefined: set[int],
+        left_out: set[int],
+    ) -> Node | None:
         clone = _clone_node(function)
         swaps: list[tuple[Node, str]] = []
         voided: list[Node] = []
@@ -286,7 +308,15 @@ class NormalForm:
             if (statements := statement_list_of(node)) is None:
                 continue
             body: list[Node] = []
-            for statement in statements:
+            prologue = is_prologue_host(node)
+            for index, statement in enumerate(statements):
+                if isinstance(statement, JsEmptyStatement):
+                    behind = statements[index + 1:index + 2]
+                    if prologue and behind and is_bare_string_statement(behind[0]):
+                        prologue = False
+                        body.append(statement)
+                    continue
+                prologue = prologue and is_bare_string_statement(statement)
                 assignments = None
                 if isinstance(statement, JsVariableDeclaration):
                     assignments = self._assignments(statement)
@@ -375,8 +405,15 @@ def template_form(template: Template) -> Shape:
     does not match a template calling the placeholder `IMUL`; a placeholder the template writes is
     a name the model binds, and it is renamed to itself as well. A template one of whose own names
     first appears in a statement the obfuscator writes in an order of its choosing is refused
-    (`Shuffle`).
+    (`Shuffle`). The form is that of a program of the template's own, computed apart from every
+    computation in progress (`refinery.lib.scripts.js.analysis.reads.apart`): it reads nothing of
+    the program a function is compared in.
     """
+    with apart():
+        return _form_of_its_own_program(template)
+
+
+def _form_of_its_own_program(template: Template) -> Shape:
     script = JsParser(template.text).parse()
     function = script.body[0]
     assert isinstance(function, JsFunctionDeclaration)

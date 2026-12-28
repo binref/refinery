@@ -119,6 +119,57 @@ class TestTemplates(TestBase):
                     matched,
                 )
 
+    def test_an_empty_statement_is_no_part_of_the_form(self):
+        template = Template('function F(s) { if (s) { s++; } while (s--) { s += 2; } switch (s) { case 1: s++; } return s; }')
+        for source, matched in {
+            'function g(t) { if (t) { t++; } while (t--) { t += 2; } switch (t) { case 1: t++; } return t; }': True,
+            'function g(t) { if (t) { t++; }; while (t--) { t += 2; } switch (t) { case 1: t++; } return t; }': True,
+            'function g(t) { if (t) { t++;; } while (t--) { ; t += 2; }; switch (t) { case 1: ; t++; } return t;; }': True,
+            'function g(t) { ; if (t) { t++; } while (t--) { t += 2; } switch (t) { case 1: t++; } return t; }': True,
+            'function g(t) { if (t); { t++; } while (t--) { t += 2; } switch (t) { case 1: t++; } return t; }': False,
+            'function g(t) { if (t) { t++; } while (t--); { t += 2; } switch (t) { case 1: t++; } return t; }': False,
+        }.items():
+            with self.subTest(source):
+                self.assertEqual(_matches(JsParser(source).parse(), template), matched)
+
+    def test_an_empty_statement_matches_an_empty_body(self):
+        template = Template('function F(s) { while (s--) {} return s; }')
+        self.assertTrue(_matches(JsParser('function g(t) { while (t--); return t; }').parse(), template))
+
+    def test_an_empty_statement_that_keeps_a_string_from_being_a_directive_is_part_of_the_form(self):
+        strict = 'function F(s) { "use strict"; return this === s; }'
+        sloppy = 'function F(s) { ; "use strict"; return this === s; }'
+        behind = 'function F(s) { "a"; ; "use strict"; return this === s; }'
+        for template, source, matched in (
+            (strict, 'function g(t) { "use strict"; return this === t; }', True),
+            (strict, 'function g(t) { "use strict"; ; return this === t; }', True),
+            (strict, 'function g(t) { ; "use strict"; return this === t; }', False),
+            (strict, 'function g(t) { ; ; "use strict"; return this === t; }', False),
+            (sloppy, 'function g(t) { ; "use strict"; return this === t; }', True),
+            (sloppy, 'function g(t) { ; ; "use strict"; return this === t; }', True),
+            (sloppy, 'function g(t) { "use strict"; return this === t; }', False),
+            (behind, 'function g(t) { "a"; ; "use strict"; return this === t; }', True),
+            (behind, 'function g(t) { "a"; "use strict"; return this === t; }', False),
+        ):
+            with self.subTest(template=template, source=source):
+                self.assertEqual(_matches(JsParser(source).parse(), Template(template)), matched)
+
+    def test_an_empty_statement_ahead_of_a_string_no_directive_could_stand_at_is_no_part_of_the_form(self):
+        template = Template('function F(s) { s++; "use strict"; { "use strict"; } return s; }')
+        self.assertTrue(_matches(
+            JsParser('function g(t) { t++; ; "use strict"; { ; "use strict"; } return t; }').parse(),
+            template,
+        ))
+
+    def test_an_empty_statement_keeps_a_string_from_being_a_directive_of_an_inner_function(self):
+        template = Template('function F(s) { return function () { "use strict"; return this === s; }; }')
+        for source, matched in {
+            'function g(t) { return function () { "use strict"; return this === t; }; }': True,
+            'function g(t) { return function () { ; "use strict"; return this === t; }; }': False,
+        }.items():
+            with self.subTest(source):
+                self.assertEqual(_matches(JsParser(source).parse(), template), matched)
+
     def test_a_sequence_matches_its_parts_written_as_statements_wherever_a_list_holds_it(self):
         template = Template(
             'function F(s, u) { switch (s) { case 1: u++, s = u; break; } { u++, s = u; } return s; }'
