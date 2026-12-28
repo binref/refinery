@@ -1673,6 +1673,21 @@ class TestEitherModelReadsTheTextAFoldWouldWrite(_EachModel):
             ),
         })
 
+    @todo
+    def test_a_text_decoded_from_a_name_that_writes_a_var_runs_as_the_program_runs_it(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a name holding base64': (
+                "var x = 1; var k = 'eCA9IDI='; eval(atob(k)); console.log(x);"
+            ),
+            'a name holding an escaped text': (
+                "var x = 1; var k = '%78%20%3D%20%32'; eval(unescape(k)); console.log(x);"
+            ),
+            'a name holding what a function of the file decodes': (
+                "var x = 1; var k = d('=IDI9ACe'); eval(atob(k)); console.log(x);"
+                " function d(s) { return s.split('').reverse().join(''); }"
+            ),
+        })
+
     def test_a_text_the_fold_gate_refuses_leaves_the_folds_of_the_run_that_assumes_writes_followed(self):
         self.assertEachModelPrints({
             "atob = function () { return 'q = 2'; }; eval(atob('cSA9IDE=')); console.log([][(false + [])[0] + 'oo']);": inspect.cleandoc("""
