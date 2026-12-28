@@ -5833,3 +5833,19 @@ class TestASliceOfABufferSharesItsBytes(TestBase):
                 ' return e.toString(); } console.log(f());': 'bacd\n',
             },
         )
+
+
+class TestCodeAConditionalCompilationCommentRunsReadsTheProgram(TestBase):
+
+    @todo
+    def test_a_function_only_a_conditional_compilation_comment_calls_is_kept(self):
+        self.assertEqual(
+            folded('function f() { WScript.Echo(1); } WScript.Echo(2); /*@cc_on f(); @*/', strict=False),
+            inspect.cleandoc("""
+                function f() {
+                  WScript.Echo(1);
+                }
+                WScript.Echo(2);
+                /*@cc_on f(); @*/
+                """),
+        )
