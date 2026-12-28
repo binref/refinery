@@ -625,6 +625,9 @@ class DelayedArgument(LazyEvaluation):
     When `reverse` is set to `True`, the multibin expression is expected to have suffixes for handlers
     rather than prefixes. If the `seed` value is specified, the expression is expected to only contain
     a chain of handlers, and the given seed will be used as the initial value to be passed to them.
+    A seed is a value and not an expression: It is never passed to the default handler, which means
+    that it is neither evaluated nor used as the name of a file. A seed that is a string is passed
+    to the handlers as its UTF-8 encoding.
     """
     _ARG_BEGIN_TOKEN = '['
     _ARG_CLOSE_TOKEN = ']'
@@ -633,10 +636,12 @@ class DelayedArgument(LazyEvaluation):
 
     def __init__(self, expression: str, reverse: bool = False, seed=None):
         requires_seed = seed is None
+        if isinstance(seed, str):
+            seed = utf8(seed)
         self.expression = expression
         self.modifiers = []
-        self.finalized = False
-        while not self.finalized:
+        finalized = False
+        while not finalized:
             name, arguments, newexpr = self._split_modifier(
                 expression,
                 reverse,
@@ -647,11 +652,12 @@ class DelayedArgument(LazyEvaluation):
             self.modifiers.append((name, arguments))
             expression = newexpr
             if self.handler.terminates(name):
-                self.finalized = True
-        if self.finalized:
+                finalized = True
+        if finalized:
             if not expression and seed is not None:
-                expression = seed
-            self.seed = expression
+                self.seed = seed
+            else:
+                self.seed = expression
         elif not requires_seed:
             if expression:
                 rt = 'reverse ' if reverse else ''
@@ -659,6 +665,7 @@ class DelayedArgument(LazyEvaluation):
             self.seed = seed
         else:
             self.seed = expression
+            self.modifiers.append((None, ()))
         self.modifiers.reverse()
 
     @classmethod
@@ -756,10 +763,7 @@ class DelayedArgument(LazyEvaluation):
 
     def __call__(self, data: buf | None = None) -> bytes:
         arg = self.seed
-        mod = iter(self.modifiers)
-        if not self.finalized:
-            mod = itertools.chain(((None, ()),), mod)
-        for name, arguments in mod:
+        for name, arguments in self.modifiers:
             if isbuffer(arg):
                 arg = Chunk(arg)
                 with suppress(AttributeError):

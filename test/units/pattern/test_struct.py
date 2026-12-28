@@ -2,6 +2,7 @@ from struct import pack
 from zlib import crc32
 
 from refinery.lib.loader import load_pipeline as L
+from test import todo
 
 from .. import TestUnitBase
 
@@ -170,3 +171,24 @@ class TestStructUnit(TestUnitBase):
     def test_peek_marker_with_a_byte_count(self):
         unit = self.load(':{v:2}{r:}', '{v},{r}')
         self.assertEqual(bytes(b'ABXY' | unit), b'AB,ABXY')
+
+    def test_a_step_on_a_text_field_gets_the_text_whatever_it_looks_like(self):
+        unit = self.load('{x:w:rev}', '{x}')
+        for text, backwards in (
+            ('hello', b'olleh'),
+            ('size', b'ezis'),
+            ('1234', b'4321'),
+            ('0x41', b'14x0'),
+            ('4KB', b'BK4'),
+            ('50%', b'%05'),
+            ('1+2', b'2+1'),
+            ("len('ab')", b")'ba'(nel"),
+        ):
+            with self.subTest(text=text):
+                data = text.encode('utf-16le') + b'\0\0'
+                self.assertEqual(bytes(data | unit), backwards)
+
+    @todo
+    def test_a_step_on_a_field_can_use_an_earlier_field(self):
+        unit = self.load('{k:B}{x:3:xor[var:k]}', '{x}')
+        self.assertEqual(bytes(b'\x01ABC' | unit), b'@CB')

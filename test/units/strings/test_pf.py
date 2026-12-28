@@ -1,6 +1,10 @@
+import contextlib
+import os
+
 from .. import TestUnitBase
 
-from refinery.lib.loader import load_commandline
+from refinery.lib.loader import load_commandline, load_pipeline
+from test import todo
 
 
 class TestFormatter(TestUnitBase):
@@ -37,3 +41,20 @@ class TestFormatter(TestUnitBase):
 
     def test_formatting_something_that_is_also_a_handler(self):
         self.assertEqual(B'access.h' | self.load('{:px}') | str, 'h')
+
+    def test_a_step_on_a_number_variable_never_reads_the_file_descriptor_of_that_number(self):
+        reader, writer = os.pipe()
+        try:
+            os.write(writer, b'content of the pipe')
+            os.close(writer)
+            pipeline = load_pipeline(F'put n {reader} [| pf {{n:itob}} ]')
+            self.assertEqual(pipeline(b''), bytes([reader]))
+            self.assertEqual(os.read(reader, 19), b'content of the pipe')
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(reader)
+
+    @todo
+    def test_a_step_on_a_number_variable_of_64_bits_gets_the_number(self):
+        pipeline = load_pipeline('put n 0xFFFFFFFFFFFFFFFF [| pf {n:itob} ]')
+        self.assertEqual(pipeline(b''), b'\xFF' * 8)
