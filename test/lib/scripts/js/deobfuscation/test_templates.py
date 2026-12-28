@@ -171,6 +171,29 @@ class TestTemplates(TestBase):
             with self.subTest(source):
                 self.assertEqual(_matches(JsParser(source).parse(), template), matched)
 
+    def test_a_string_that_is_no_directive_of_a_function_does_not_make_it_equal_a_strict_template(self):
+        strict = Template('function F(s) { "use strict"; return this === s; }')
+        sloppy = Template('function F(s) { ; "use strict"; return this === s; }')
+        wrapper = 'function W() { W = function () {}; } g(1);'
+        for source in (
+            'function g(t) { ("use strict"); return this === t; }',
+            'function g(t) { var q; "use strict"; return this === t; }',
+            'function g(t) { ; var q; "use strict"; return this === t; }',
+            'function g(t) { ; let q; "use strict"; return this === t; }',
+            F'function g(t) {{ W(); "use strict"; return this === t; }} {wrapper}',
+            F'function g(t) {{ ; W(); "use strict"; return this === t; }} {wrapper}',
+        ):
+            with self.subTest(source):
+                self.assertFalse(_matches(JsParser(source).parse(), strict))
+                self.assertTrue(_matches(JsParser(source).parse(), sloppy))
+
+    def test_a_string_spelling_use_strict_with_an_escape_does_not_make_a_function_equal_a_strict_template(self):
+        escaped = F'function g(t) {{ "use{chr(92)}x20strict"; return this === t; }}'
+        self.assertFalse(_matches(
+            JsParser(escaped).parse(),
+            Template('function F(s) { "use strict"; return this === s; }'),
+        ))
+
     def test_a_sequence_matches_its_parts_written_as_statements_wherever_a_list_holds_it(self):
         template = Template(
             'function F(s, u) { switch (s) { case 1: u++, s = u; break; } { u++, s = u; } return s; }'

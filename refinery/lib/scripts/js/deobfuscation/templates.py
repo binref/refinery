@@ -24,6 +24,7 @@ from refinery.lib.scripts import (
 )
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
 from refinery.lib.scripts.js.analysis.model import (
+    Binding,
     SemanticModel,
     statement_list_of,
 )
@@ -58,7 +59,7 @@ from refinery.lib.scripts.js.model import (
     static_property_key,
 )
 from refinery.lib.scripts.js.parser import JsParser
-from refinery.lib.scripts.js.strict import is_bare_string_statement, is_prologue_host
+from refinery.lib.scripts.js.strict import declares_use_strict, is_prologue_host
 
 
 class Shuffle(NamedTuple):
@@ -149,9 +150,12 @@ class NormalForm:
     become the `true` and `false` a minifier spells that way, and an empty statement goes.
     Those are the changes minifying, moving declarations and the other transforms of the obfuscator
     make to a helper. A negated zero stays negated, since a literal compares by its value and zero
-    equals its negation. One empty statement stays: the one that ends the Directive Prologue of a
-    function ahead of a statement that is nothing but a string, since `;'use strict';` leaves the
-    function sloppy and `'use strict';` makes it strict.
+    equals its negation. Whether a body declares itself strict is part of the form: a body whose
+    Directive Prologue holds the Use Strict Directive
+    (`refinery.lib.scripts.js.strict.declares_use_strict`) opens with a statement of its own, the
+    name `#strict`. A string that only comes to stand where a directive would, as in
+    `;'use strict';`, `('use strict');` and `var q; 'use strict';`, is a statement like any other:
+    each of these leaves a function sloppy where `'use strict';` makes it strict.
 
     The names *placeholders* maps by the identity of their binding stand for the placeholder they
     are mapped to, and so does every node *nodes* maps by its identity, whatever it spells: the
@@ -231,6 +235,9 @@ class NormalForm:
         left_out: set[int],
     ) -> Node | None:
         clone = _clone_node(function)
+        strict = {
+            id(node) for node in clone.walk() if is_prologue_host(node) and declares_use_strict(node)
+        }
         swaps: list[tuple[Node, str]] = []
         voided: list[Node] = []
         dropped: list[Node] = []
@@ -253,14 +260,14 @@ class NormalForm:
         for copy in dropped:
             if not _remove_from_parent(copy):
                 return None
-        self._normalize(clone)
+        self._normalize(clone, strict)
         numbers: dict[str, str] = {}
         for node in clone.walk_in_order():
             if isinstance(node, JsIdentifier) and node.name.startswith('#own:'):
                 set_value(node, 'name', numbers.setdefault(node.name, F'#v{len(numbers)}'))
         return clone
 
-    def _normalize(self, root: Node) -> None:
+    def _normalize(self, root: Node, strict: Collection[int]) -> None:
         for node in list(root.walk()):
             if isinstance(node, JsParenthesizedExpression) and node.expression is not None:
                 _replace_in_parent(node, node.expression)
@@ -308,15 +315,11 @@ class NormalForm:
             if (statements := statement_list_of(node)) is None:
                 continue
             body: list[Node] = []
-            prologue = is_prologue_host(node)
-            for index, statement in enumerate(statements):
+            if id(node) in strict:
+                body.append(JsExpressionStatement(expression=JsIdentifier(name='#strict')))
+            for statement in statements:
                 if isinstance(statement, JsEmptyStatement):
-                    behind = statements[index + 1:index + 2]
-                    if prologue and behind and is_bare_string_statement(behind[0]):
-                        prologue = False
-                        body.append(statement)
                     continue
-                prologue = prologue and is_bare_string_statement(statement)
                 assignments = None
                 if isinstance(statement, JsVariableDeclaration):
                     assignments = self._assignments(statement)
@@ -451,23 +454,37 @@ def empty_functions_called(model: SemanticModel, function: Node) -> set[int]:
     obfuscator puts around a sequence of statements, by the identity of their binding: a name
     holding one function with no parameters and an empty body, and a self-disabling wrapper
     (`refinery.lib.scripts.js.deobfuscation.helpers.self_disabling_wrapper_calls`), which empties
-    itself on its first call.
+    itself on its first call. What a name declared outside *function* holds, and what calls it, is
+    code that may stand anywhere, and is read as the whole program is
+    (`refinery.lib.scripts.js.analysis.model.SemanticModel.reading_the_whole_program`).
     """
+    written = list(function.walk())
+    inside = {id(node) for node in written}
     empty: set[int] = set()
     asked: set[int] = set()
-    for node in function.walk():
+    for node in written:
         if not isinstance(node, JsCallExpression) or not isinstance(node.callee, JsIdentifier):
             continue
         if (binding := model.resolve(node.callee)) is None or id(binding) in asked:
             continue
         asked.add(id(binding))
-        value = model.singular_value(binding)
-        if (
-            (isinstance(value, FUNCTION_NODES) and not value.params and statement_list_of(value) == [])
-            or self_disabling_wrapper_calls(model, binding) is not None
-        ):
+        only_evaluates = functools.partial(_calls_only_evaluate_their_arguments, model, binding)
+        if not binding.declared_among(inside):
+            only_evaluates = functools.partial(model.reading_the_whole_program, only_evaluates)
+        if only_evaluates():
             empty.add(id(binding))
     return empty
+
+
+def _calls_only_evaluate_their_arguments(model: SemanticModel, binding: Binding) -> bool:
+    """
+    Whether a call of the name *binding* does nothing but evaluate its arguments, as
+    `empty_functions_called` asks of every name a function calls.
+    """
+    value = model.singular_value(binding)
+    if isinstance(value, FUNCTION_NODES) and not value.params and statement_list_of(value) == []:
+        return True
+    return self_disabling_wrapper_calls(model, binding) is not None
 
 
 def match(

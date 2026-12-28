@@ -36,7 +36,7 @@ from typing import Callable, Iterable, Iterator, NamedTuple, Sequence
 from refinery.lib.scripts import Node
 from refinery.lib.scripts.js.analysis.cache import ModelCache, model_cache
 from refinery.lib.scripts.js.analysis.model import SemanticModel
-from refinery.lib.scripts.js.analysis.reads import ReadKind, apart
+from refinery.lib.scripts.js.analysis.reads import apart
 from refinery.lib.scripts.js.deobfuscation.helpers import (
     Replacement,
     ReplacingUnitTransformer,
@@ -342,8 +342,9 @@ def _length(parts: Sequence[str | int], lengths: Sequence[int | None]) -> int | 
 def _pieces(parts: Sequence[str | int], entries: Sequence[Sequence[str | int]]) -> Iterator[str]:
     """
     The pieces of the text *parts* come to, in their order, where *entries* holds the parts of each
-    listed word: a number among the parts stands for the pieces of the word listed for it. Every
-    word put in comes to a piece at least, so the work is that of writing the text.
+    listed word: a number among the parts stands for the pieces of the word listed for it. The
+    parts of every word put in hold a piece of their own (`_put_back_one_by_one`), so the work is
+    that of writing the text.
     """
     pending = [iter(parts)]
     while pending:
@@ -367,7 +368,10 @@ def _put_back_one_by_one(
     every word of the text that is the code of the number it is at by the word listed for it. A
     word put in holds words of its own, and those that are codes of lower numbers are replaced in
     turn, so a listed word comes to one text wherever it is put in. `None` where a word put in
-    holds a `$`, which the replacement reads as a pattern. Every listed word is read once.
+    holds a `$`, which the replacement reads as a pattern. Every listed word is read once. A listed
+    word that is nothing but the code of another one comes to the text of that one and is given
+    its parts: a chain of such words would otherwise be followed again from end to end for every
+    place its last word is put in.
     """
     listed = min(count, len(words))
     entries: list[list[str | int]] = []
@@ -375,8 +379,9 @@ def _put_back_one_by_one(
     for index in range(listed):
         word = words[index]
         entry = _parts(word, index, words, number)
-        entries.append(entry)
         lengths.append(None if '$' in word else _length(entry, lengths))
+        alone = entry[0] if len(entry) == 1 else None
+        entries.append(entries[alone] if isinstance(alone, int) else entry)
     parts = _parts(text, listed, words, number)
     if (length := _length(parts, lengths)) is None:
         return None
@@ -477,7 +482,6 @@ class JsWordCodeDecoder(ReplacingUnitTransformer):
     """
 
     asks = True
-    kinds = frozenset({ReadKind.RESOLUTION})
 
     def look(self, program: Node, unit: Node) -> None:
         if not isinstance(program, JsScript):

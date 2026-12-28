@@ -5,7 +5,7 @@ import json
 
 from typing import NamedTuple
 
-from test import TestBase, lines_executed, opportunity, todo, wontfix
+from test import TestBase, lines_executed, opportunity, skipped_without_pin, todo, wontfix
 from test.lib.scripts.js.differential import (
     BOTH_MODELS,
     FileProgram,
@@ -17,11 +17,19 @@ from test.lib.scripts.js.differential import (
     prints,
 )
 from test.lib.scripts.js.node.oracle import requires_node
-from test.lib.scripts.js.run import deobfuscate_with_only, folded, lines_of_a_first_run
+from test.lib.scripts.js.printing import body_replaced, function_named, top_statement_replaced
+from test.lib.scripts.js.run import (
+    a_later_run_and_one_from_scratch,
+    deobfuscate_with_only,
+    folded,
+    lines_of_a_first_run,
+    lines_of_a_later_run,
+)
 from test.lib.scripts.js.text import NL
-from test.lib.scripts.keptcheck import checks
+from test.lib.scripts.keptcheck import KeptAnalysisTest, checks
 
 from refinery.lib.scripts.js.deobfuscation import deobfuscate, wordcodes
+from refinery.lib.scripts.js.model import JsScript
 from refinery.lib.scripts.js.parser import JsParser
 from refinery.lib.scripts.js.synth import JsSynthesizer
 
@@ -774,12 +782,61 @@ class TestTheWorkOfUnpacking(TestBase):
 
         self.assertWorkGrowsLinearly(lambda size: self._work(chained(size)), 500)
 
+    def test_the_work_grows_linearly_where_the_last_word_of_such_a_chain_is_put_in_as_often_as_the_chain_is_long(self):
+        def chained(size: int) -> str:
+            words = '|'.join(['a', *(str(number) for number in range(size - 1))])
+            text = ' '.join([str(size - 1)] * size)
+            return printed(F"{ONE_BY_ONE}('{text}',10,{size},'{words}'.split('|'))")
+
+        self.assertWorkGrowsLinearly(lambda size: self._work(chained(size)), 250)
+
     def test_the_work_grows_linearly_where_every_word_holds_the_codes_of_the_two_before_it(self):
         def doubling(size: int) -> str:
             words = '|'.join(['a', 'b', *(F'{number - 2} {number - 1}' for number in range(2, size))])
             return printed(F"{ONE_BY_ONE}('{size - 1}',10,{size},'{words}'.split('|'))")
 
         self.assertWorkGrowsLinearly(lambda size: self._work(doubling(size)), 500)
+
+
+class TestALaterRunOfThePass(TestBase):
+
+    @skipped_without_pin
+    def test_the_first_read_of_a_name_costs_the_pass_nothing_for_the_statements_storing_to_it(self):
+        def work(size: int) -> int:
+            stores = ' '.join(F'g = {k};' for k in range(size))
+            return lines_of_a_later_run(
+                F'var g; {stores} use(0);',
+                lambda ast: lambda: top_statement_replaced(ast, size + 1, 'use(g);'),
+                wordcodes.JsWordCodeDecoder,
+                wordcodes,
+            )
+
+        self.assertWorkDoesNotGrow(work, 10)
+
+
+A_DECODER_THAT_CALLS_A_FUNCTION_OF_THE_FILE = BASE_62.replace('function(p,a,c,k,e,r){', 'function(p,a,c,k,e,r){N();', 1)
+
+
+class TestWhatALookOfThePassReadsOutsideTheFunctionCalled(KeptAnalysisTest):
+
+    def test_a_function_called_in_place_that_calls_a_function_of_the_file_stays_as_written(self):
+        left, written = _left_as_written(
+            'function g(x) { return x; }'
+            " console.log(function (p, a, c, k, e, d) { return g(p); }('t', 62, 1, ['w'], 0, {}));"
+        )
+        self.assertEqual(left, written)
+
+    def test_a_decoder_calling_a_function_of_the_file_is_unpacked_once_that_function_does_nothing(self):
+        def emptying(ast: JsScript):
+            body_replaced(function_named(ast, 'N'), '')
+
+        _, later, fresh = a_later_run_and_one_from_scratch(
+            'function N() { use(1); } ' + printed(A_DECODER_THAT_CALLS_A_FUNCTION_OF_THE_FILE + BASIC),
+            emptying,
+            wordcodes.JsWordCodeDecoder,
+        )
+        self.assertEqual(later, fresh)
+        self.assertEqual(later, NL.join(('function N() {}', printed(quoted(UNPACKED)))))
 
 
 class TestTheLaterVersionOfTheDecoder(TestBase):
