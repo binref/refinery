@@ -104,7 +104,7 @@ from refinery.lib.scripts.ps1.model import (
 )
 from refinery.lib.scripts.ps1.options import environment_is_preserved
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
-from refinery.lib.scripts.win32const import DEFAULT_ENVIRONMENT_TEMPLATE
+from refinery.lib.scripts.win32const import INSTALLATION_ENVIRONMENT
 
 #: The value an engine variable holds when the script never writes it, for the names whose default
 #: does not depend on how the script was launched. `$PSCommandPath` and `$PSScriptRoot` are
@@ -134,13 +134,7 @@ _PS1_DEFAULT_VARIABLES: dict[str, str] = {
     }.items()
 }
 
-PS1_ENV_CONSTANTS = {
-    lower_key: value
-    for key, value in DEFAULT_ENVIRONMENT_TEMPLATE.items()
-    if not (lower_key := key.lower()).startswith(('path', 'processor'))
-    and '{u}' not in value
-    and '{h}' not in value
-}
+PS1_ENV_CONSTANTS = {key.lower(): value for key, value in INSTALLATION_ENVIRONMENT.items()}
 
 
 def _ambient_default_fact(key: str, value: str) -> Ps1Fact:

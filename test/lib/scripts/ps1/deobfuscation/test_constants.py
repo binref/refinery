@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
-from test import backlog, opportunity, todo
+from test import opportunity
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
 from refinery.lib.scripts.ps1.analysis.values import render
@@ -1208,11 +1208,27 @@ class TestPs1AConstantInterpolatesAsTheTextItRendersTo(TestPs1):
 
 class TestPs1ALaunchDependentDefaultIsNotInvented(TestPs1):
 
-    @todo
     def test_the_session_name_depends_on_how_the_script_was_launched(self):
         self._assertUnchanged('Write-Host $env:SessionName', Ps1ConstantInlining)
 
-    @backlog
+    def test_a_branch_for_a_launch_without_a_session_name_is_kept(self):
+        self._assertKept("""
+            if (-not $env:SessionName) {
+              Write-Host 'service'
+            }
+        """)
+
+    def test_a_check_that_quits_outside_a_logon_at_the_screen_is_kept(self):
+        self._assertKept("""
+            if ($env:SessionName -ne 'Console') {
+              exit
+            }
+            Write-Host 'go'
+        """)
+
+    def test_the_session_name_asked_of_the_runtime_is_not_answered(self):
+        self._assertKept("Write-Host ([Environment]::GetEnvironmentVariable('SessionName'))")
+
     def test_a_name_the_host_does_not_define_is_not_given_a_processor_count(self):
         self._assertUnchanged('Write-Host $env:NumberOfProcessors', Ps1ConstantInlining)
 
