@@ -28,7 +28,7 @@ class TestLZ4(TestUnitBase):
         )
         self.assertEqual(data | self.load() | bytes, B'BINARY REFINERY! ' * 3)
 
-    def test_frame_with_linked_blocks(self):
+    def test_frame_without_optional_fields(self):
         data = bytes.fromhex(
             '04224D186040821C000000FF0242494E41525920524546494E45525921201100'
             '0A50455259212000000000'
