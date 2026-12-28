@@ -110,6 +110,11 @@ _FIT_SHIFTS = (0.0, -0.3, 0.3)
 The spots in each fixed module that a fit compares, as distances from its center in modules.
 """
 
+_EDGE = 64
+"""
+How many pixels beyond the edge of a picture have the shade of the nearest one in it.
+"""
+
 _HIGH_SCORES = re.compile(b'[%c-\xFF]' % _ALIGNMENT_LEAST)
 
 _AREA_PLACES = [
@@ -132,18 +137,31 @@ The mean over the 25 points of a module is at least 51 if five of the nine in it
 """
 
 
+def with_repeated_edges(gray: Image, count: int = _EDGE) -> Image:
+    """
+    The picture with its outermost pixels repeated `count` times on every side.
+    """
+    from PIL.Image import new
+    across, down = (
+        ((0, 1, 0, count), (0, side, count, side), (side - 1, side, side + count, count)) for side in gray.size
+    )
+    result = new('L', (gray.width + 2 * count, gray.height + 2 * count))
+    for left, right, x, width in across:
+        for top, bottom, y, height in down:
+            result.paste(gray.crop((left, top, right, bottom)).resize((width, height)), (x, y))
+    return result
+
+
 def _projected(
     image: Image,
     size: tuple[int, int],
     rows: list[tuple[float, float, float]],
     resample: Resampling,
-    outside: int = 0,
 ) -> Image | None:
     """
     A picture of this size whose pixel in column `x` and row `y` is taken from the place `(u/w,
     v/w)`, where each row of the projection gives one of `u`, `v`, and `w` as `a * x + b * y + c`.
-    Places beyond the edges of the image have the value `outside`. There is no such picture if its
-    corner lies behind the viewer.
+    There is no such picture if its corner lies behind the viewer.
     """
     from PIL.Image import Transform
     (a, b, c), (d, e, f), (g, h, i) = rows
@@ -151,8 +169,8 @@ def _projected(
         return None
     flat = a / i, b / i, c / i, d / i, e / i, f / i
     if g == h == 0:
-        return image.transform(size, Transform.AFFINE, flat, resample, fillcolor=outside)
-    return image.transform(size, Transform.PERSPECTIVE, (*flat, g / i, h / i), resample, fillcolor=outside)
+        return image.transform(size, Transform.AFFINE, flat, resample, fillcolor=0)
+    return image.transform(size, Transform.PERSPECTIVE, (*flat, g / i, h / i), resample, fillcolor=0)
 
 
 class Layout(abc.ABC):
@@ -169,10 +187,10 @@ class Layout(abc.ABC):
         """
 
     @abc.abstractmethod
-    def _straightened(self, image: Image, resample: Resampling, outside: int = 0) -> Image:
+    def _straightened(self, image: Image, resample: Resampling, edge: int = 0) -> Image:
         """
-        The code alone, seen from the front, with `_POINTS` pixels per module. Places beyond the
-        edges of the image have the value `outside`.
+        The code alone, seen from the front, with `_POINTS` pixels per module. The image may have an
+        `edge` around the picture.
         """
 
     def sampled(self, dark: Image) -> bytes:
@@ -194,13 +212,13 @@ class Layout(abc.ABC):
         The modules as one byte each, by their mean shade: dark when it is nearer to the darkest
         than to the lightest module around. With `sharpen`, what a blur took from the modules
         next to each one is given back first. Paper beside the code counts as being as light as the
-        lightest module nearby, and everything outside of the picture as white.
+        lightest module nearby. The picture must have repeated edges, so that a module that the edge
+        cuts keeps its shade.
         """
         from PIL import ImageChops, ImageFilter
-        from PIL.Image import Resampling
         means = self._mean_shades(gray)
         if sharpen:
-            framed = means.filter(ImageFilter.MaxFilter(5)).resize((self.size + 2, self.size + 2), Resampling.NEAREST)
+            framed = with_repeated_edges(means.filter(ImageFilter.MaxFilter(5)), 1)
             framed.paste(means, (1, 1))
             framed = framed.filter(ImageFilter.Kernel((3, 3), [-1, -3, -1, -3, 32, -3, -1, -3, -1], 16))
             means = framed.crop((1, 1, self.size + 1, self.size + 1))
@@ -213,7 +231,7 @@ class Layout(abc.ABC):
         from PIL import ImageFilter
         from PIL.Image import Resampling
         if self._means is None:
-            points = self._straightened(gray, Resampling.BILINEAR, 255)
+            points = self._straightened(gray, Resampling.BILINEAR, _EDGE)
             points = points.filter(ImageFilter.Kernel((3, 3), [1] * 9, 9))
             self._means = points.resize((self.size, self.size), Resampling.NEAREST)
         return self._means
@@ -300,8 +318,8 @@ class Placement(Layout):
         across, down = zip(*corners)
         return corners, (min(across), min(down), max(across), max(down))
 
-    def _straightened(self, image: Image, resample: Resampling, outside: int = 0) -> Image:
-        straight = self.seen(image, self.size, _POINTS, 0, 0, resample, outside)
+    def _straightened(self, image: Image, resample: Resampling, edge: int = 0) -> Image:
+        straight = self.seen(image, self.size, _POINTS, 0, 0, resample, (edge, edge))
         assert straight is not None
         return straight
 
@@ -313,7 +331,6 @@ class Placement(Layout):
         left: float,
         top: float,
         resample: Resampling,
-        outside: int = 0,
         shift: tuple[float, float] = (0, 0),
     ) -> Image | None:
         """
@@ -325,7 +342,7 @@ class Placement(Layout):
         return _projected(image, (side * density, side * density), [
             (u / density, v / density, u * left + v * top + w)
             for u, v, w in ((a + x * g, b + x * h, c + x * i), (d + y * g, e + y * h, f + y * i), (g, h, i))
-        ], resample, outside)
+        ], resample)
 
 
 def _tolerance(count: int) -> float:
@@ -584,10 +601,10 @@ class Warp(Layout):
             y += share * dy
         return x, y
 
-    def _straightened(self, image: Image, resample: Resampling, outside: int = 0) -> Image:
+    def _straightened(self, image: Image, resample: Resampling, edge: int = 0) -> Image:
         from PIL.Image import Transform
         lines = [*range(0, self.size, 6), self.size]
-        nodes = {(u, v): self.at(u, v) for u in lines for v in lines}
+        nodes = {(u, v): (x + edge, y + edge) for u in lines for v in lines for x, y in (self.at(u, v),)}
         mesh = [
             (
                 (left * _POINTS, top * _POINTS, right * _POINTS, bottom * _POINTS),
@@ -597,7 +614,7 @@ class Warp(Layout):
             for top, bottom in zip(lines, lines[1:])
         ]
         side = self.size * _POINTS
-        return image.transform((side, side), Transform.MESH, mesh, resample, fillcolor=outside)
+        return image.transform((side, side), Transform.MESH, mesh, resample, fillcolor=0)
 
 
 def can_warp(place: Placement) -> bool:

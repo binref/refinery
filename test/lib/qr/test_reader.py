@@ -48,18 +48,21 @@ class TestPicturesOfOneCode(TestBase):
         self._assert_codes_of_every_size_decode(pictures.blurred_by_half_a_module_and_compressed)
 
     def test_blurred_codes_that_every_edge_of_the_picture_cuts_by_half_a_module_decode(self):
-        for code, payload in ((pictures.SMALL, _SMALL), (pictures.LARGE, _LARGE)):
-            with self.subTest(length=len(payload)):
-                self.assertEqual(load(pictures.blurred_and_cut_by_half_a_module(code)), [payload])
+        self._assert_codes_of_every_size_decode(pictures.blurred_and_cut_by_half_a_module)
 
-    @wontfix('a made-up picture: what lies outside of a picture is taken for white, which loses this code and no photo that was tried')
-    def test_a_blurred_medium_code_that_every_edge_of_the_picture_cuts_by_half_a_module_decodes(self):
-        self.assertEqual(load(pictures.blurred_and_cut_by_half_a_module(pictures.MEDIUM)), [_MEDIUM])
+    @wontfix('a made-up picture: only the look of its finders speaks for them, and finders are no longer combined by their look alone')
+    def test_a_blurred_large_code_with_small_modules_that_ends_at_every_edge_of_the_picture_decodes(self):
+        self.assertEqual(load(pictures.blurred_by_half_a_module_and_cut_at_its_edges(pictures.LARGE)), [_LARGE])
 
-    @wontfix('a made-up picture: what lies outside of a picture is taken for white, also the part of a module that an edge cuts off')
-    def test_a_small_code_whose_last_column_the_edge_of_the_picture_cuts_by_most_of_a_module_decodes(self):
+    def test_codes_that_every_edge_of_the_picture_cuts_by_four_fifths_of_a_module_decode(self):
+        self._assert_codes_of_every_size_decode(pictures.cut_by_four_fifths_of_a_module)
+
+    def test_a_code_whose_last_column_or_row_the_edge_of_the_picture_cuts_by_four_fifths_of_a_module_decodes(self):
         image = pictures.drawn(pictures.SMALL, 10)
-        self.assertEqual(load(image.crop((0, 0, image.width - 48, image.height))), [_SMALL])
+        width, height = image.size
+        for edge, box in (('right', (0, 0, width - 48, height)), ('bottom', (0, 0, width, height - 48))):
+            with self.subTest(edge=edge):
+                self.assertEqual(load(image.crop(box)), [_SMALL])
 
     def test_codes_turned_by_more_than_a_right_angle_decode(self):
         self._assert_codes_of_every_size_decode(pictures.turned_by_any_angle)

@@ -46,6 +46,7 @@ from refinery.lib.qr.placement import (
     can_warp,
     fitted,
     placements,
+    with_repeated_edges,
 )
 
 if TYPE_CHECKING:
@@ -229,6 +230,10 @@ class _Reading:
         dark = enlarged(self._picture, self._side, self._gray.size)
         return ImageOps.invert(dark) if self._light else dark
 
+    @functools.cached_property
+    def _shades(self) -> Image:
+        return with_repeated_edges(self._gray)
+
     def shows_finder(self) -> bool:
         return self._search.any_finder(lambda x, y: False)
 
@@ -368,7 +373,7 @@ class _Reading:
             if place.best_agreement >= _GOOD_AGREEMENT
         ]
         return any(
-            self._decodes(_Guess.SHADED, place, place.shaded(self._gray, sharpen))
+            self._decodes(_Guess.SHADED, place, place.shaded(self._shades, sharpen))
             for sharpen in (False, True)
             for place in likely
         )
@@ -387,7 +392,7 @@ class _Reading:
                 continue
             if self._decodes(guess, place, warp.sampled(self._dark)):
                 return True
-            if any(self._decodes(guess, place, warp.shaded(self._gray, sharpen)) for sharpen in (False, True)):
+            if any(self._decodes(guess, place, warp.shaded(self._shades, sharpen)) for sharpen in (False, True)):
                 return True
         return False
 

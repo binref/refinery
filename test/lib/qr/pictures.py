@@ -398,6 +398,18 @@ def blurred_and_cut_by_half_a_module(code: str) -> Image:
     return image.crop((2, 2, image.width - 2, image.height - 2))
 
 
+def blurred_by_half_a_module_and_cut_at_its_edges(code: str) -> Image:
+    scale, margin = 3, 4
+    image = drawn(code, scale, margin).filter(ImageFilter.GaussianBlur(scale / 2))
+    edge = margin * scale
+    return image.crop((edge, edge, image.width - edge, image.height - edge))
+
+
+def cut_by_four_fifths_of_a_module(code: str) -> Image:
+    image = drawn(code, 10, 0)
+    return image.crop((8, 8, image.width - 8, image.height - 8))
+
+
 def turned_a_little(code: str) -> Image:
     return drawn(code, 5).rotate(7, Resampling.BICUBIC, expand=True, fillcolor=WHITE)
 
