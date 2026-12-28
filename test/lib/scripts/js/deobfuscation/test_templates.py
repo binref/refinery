@@ -8,7 +8,7 @@ from test import TestBase, backlog
 
 from refinery.lib.scripts.js.analysis.cache import ModelCache
 from refinery.lib.scripts.js.analysis.assembly import build_semantic_model
-from refinery.lib.scripts.js.deobfuscation import _pipeline, b91strings, lzstrings, selfchecks
+from refinery.lib.scripts.js.deobfuscation import _pipeline, b91strings, lzstrings, selfchecks, wordcodes
 from refinery.lib.scripts.js.deobfuscation.sequences import JsSequenceStatementSplitting
 from refinery.lib.scripts.js.deobfuscation.simplify import JsSimplifications
 from refinery.lib.scripts.js.deobfuscation.templates import (
@@ -40,6 +40,7 @@ EVERY_TEMPLATE: dict[str, Template] = {
     'self check text hash': selfchecks._TEXT_HASH_TEMPLATE,
     'self check text': selfchecks._TEXT_TEMPLATE,
     'self check polyfill': selfchecks._POLYFILL_TEMPLATE,
+    **{F'word code decoder {index}': template for index, template in enumerate(wordcodes._TEMPLATES)},
 }
 
 

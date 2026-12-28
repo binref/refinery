@@ -28,6 +28,7 @@ from refinery.lib.scripts.js.deobfuscation import (
     stringarray,
     unpassed,
     unshuffle,
+    wordcodes,
     wrappers,
 )
 from refinery.lib.scripts.js.deobfuscation.stringarray import arithmetic, codec, kits, rotation, templates
@@ -166,6 +167,11 @@ _DECLINED = (
         scramble.JsScrambleStringDecoder,
         scramble,
         lambda k: F'class K{k} {{ decode(x) {{ return x; }} }} use(new K{k}());',
+    ),
+    _Declined(
+        wordcodes.JsWordCodeDecoder,
+        wordcodes,
+        lambda k: F"(function (p, a, c, k, e, d) {{ return p; }})('{k}', 62, 1, ['w'], 0, {{}});",
     ),
 )
 

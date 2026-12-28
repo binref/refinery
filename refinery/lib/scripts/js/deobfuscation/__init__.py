@@ -59,6 +59,7 @@ from refinery.lib.scripts.js.deobfuscation.stringarray import JsStringArrayResol
 from refinery.lib.scripts.js.deobfuscation.unpassed import JsUnpassedParameters
 from refinery.lib.scripts.js.deobfuscation.unshuffle import JsArrayUnshuffle
 from refinery.lib.scripts.js.deobfuscation.unused import JsUnusedCodeRemoval
+from refinery.lib.scripts.js.deobfuscation.wordcodes import JsWordCodeDecoder
 from refinery.lib.scripts.js.deobfuscation.wrappers import JsCallWrapperInliner
 from refinery.lib.scripts.js.keys import NO_KNOWN_KEYS, KeyReveals, KnownKeys
 from refinery.lib.scripts.js.model import JsScript, JsStringLiteral, JsTemplateElement
@@ -102,6 +103,7 @@ _pipeline = DeobfuscationPipeline(
         TransformerGroup(
             'unpack',
             JsReflectionInlining,
+            JsWordCodeDecoder,
         ),
         TransformerGroup(
             'normalize',
