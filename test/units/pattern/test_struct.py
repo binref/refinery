@@ -2,7 +2,6 @@ from struct import pack
 from zlib import crc32
 
 from refinery.lib.loader import load_pipeline as L
-from test import todo
 
 from .. import TestUnitBase
 
@@ -188,7 +187,6 @@ class TestStructUnit(TestUnitBase):
                 data = text.encode('utf-16le') + b'\0\0'
                 self.assertEqual(bytes(data | unit), backwards)
 
-    @todo
     def test_a_step_on_a_field_can_use_an_earlier_field(self):
         unit = self.load('{k:B}{x:3:xor[var:k]}', '{x}')
         self.assertEqual(bytes(b'\x01ABC' | unit), b'@CB')

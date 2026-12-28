@@ -822,7 +822,6 @@ class LazyMetaOracle(MutableMapping[str, Any], metaclass=_LazyMetaMeta):
         {STRING_FORMAT_HELP}
         """
         from refinery.lib.argformats import (
-            Chunk,
             DelayedNumSeqArgument,
             ParserError,
             PythonExpression,
@@ -999,9 +998,7 @@ class LazyMetaOracle(MutableMapping[str, Any], metaclass=_LazyMetaMeta):
                 modifier_resolved = modifier.strip()
                 expression = self.format(
                     modifier_resolved, codec, args, symb, used, escaped)
-                output = DelayedNumSeqArgument(
-                    expression.decode(codec), reverse=True, seed=converted)
-                _write(output(Chunk(converted, meta=self)))
+                _write(DelayedNumSeqArgument.Apply(expression.decode(codec), converted, self))
 
         return stream.getvalue()
 

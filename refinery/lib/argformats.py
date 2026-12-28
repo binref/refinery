@@ -134,7 +134,7 @@ from refinery.lib.tools import (
     normalize_to_identifier,
     one,
 )
-from refinery.lib.types import RepeatedInteger, bounds, buf, isbuffer, InfiniteIterable
+from refinery.lib.types import InfiniteIterable, RepeatedInteger, asbuffer, bounds, buf, isbuffer
 
 if TYPE_CHECKING:
     from refinery import Unit
@@ -760,6 +760,18 @@ class DelayedArgument(LazyEvaluation):
         if not name:
             return False
         return cls.handler.knows(name)
+
+    @classmethod
+    def Apply(cls, handlers: str, value, meta: Mapping[str, Any], **options):
+        """
+        Applies a chain of handlers, given in reverse notation, to a value that belongs to a chunk,
+        for example one of its variables. The handlers can use the variables in `meta`, which are
+        the variables of that chunk. The data that a handler reads from is the value itself if it
+        is a buffer; for any other value, that data is empty. All `options` are passed on to the
+        constructor.
+        """
+        chain = cls(handlers, reverse=True, seed=value, **options)
+        return chain(Chunk(asbuffer(chain.seed), meta=meta))
 
     def __call__(self, data: buf | None = None) -> bytes:
         arg = self.seed

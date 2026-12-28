@@ -57,10 +57,10 @@ class _popcount:
             if self.field is ...:
                 meta.update(chunk.meta.current)
             else:
-                chunk = chunk.meta[c] if (c := self.cherrypick) else chunk
+                value = chunk.meta[c] if (c := self.cherrypick) else chunk
                 if c := self.conversion:
-                    chunk = DelayedNumSeqArgument(c, seed=chunk, reverse=True, typecheck=False)(chunk)
-                meta[self.field] = chunk
+                    value = DelayedNumSeqArgument.Apply(c, value, chunk.meta, typecheck=False)
+                meta[self.field] = value
         self.current -= 1
         return True
 

@@ -4,7 +4,6 @@ import os
 from .. import TestUnitBase
 
 from refinery.lib.loader import load_commandline, load_pipeline
-from test import todo
 
 
 class TestFormatter(TestUnitBase):
@@ -54,7 +53,6 @@ class TestFormatter(TestUnitBase):
             with contextlib.suppress(OSError):
                 os.close(reader)
 
-    @todo
     def test_a_step_on_a_number_variable_of_64_bits_gets_the_number(self):
         pipeline = load_pipeline('put n 0xFFFFFFFFFFFFFFFF [| pf {n:itob} ]')
         self.assertEqual(pipeline(b''), b'\xFF' * 8)

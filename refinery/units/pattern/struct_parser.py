@@ -4,7 +4,7 @@ import itertools
 import re
 import string
 
-from refinery.lib.argformats import ParserError, PythonExpression, numseq
+from refinery.lib.argformats import DelayedNumSeqArgument, ParserError, PythonExpression
 from refinery.lib.meta import (
     STRING_FORMAT_HELP,
     LazyMetaOracle,
@@ -91,7 +91,7 @@ class _RecordParser:
             self.unit.log_debug(F'field {name} was empty, ignoring.')
             return
         if pipeline:
-            value = numseq(pipeline, reverse=True, seed=value)
+            value = DelayedNumSeqArgument.Apply(pipeline, value, self.meta)
         self.args.append(value)
         self._assign(name, value)
 

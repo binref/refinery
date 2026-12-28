@@ -20,3 +20,7 @@ class TestPop(TestUnitBase):
     def test_push_pop_in_nested_tree(self):
         pl = L('emit REFINE [| push | rex (.)(..) {1} {2} [[| pop one two ]| repl v:one v:two | sep ]]')
         self.assertEqual(pl(), B'EFEFINE\nREFNENE')
+
+    def test_a_step_on_a_picked_variable_can_use_another_variable_of_the_chunk(self):
+        pl = L('emit A B [| put k 1 | put x s:ABC | pop y=x:xor[var:k] | pf {y} ]')
+        self.assertEqual(pl(), B'@CB')
