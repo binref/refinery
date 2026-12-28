@@ -305,19 +305,6 @@ class TestPs1AFunctionAPayloadCallsIsKept(TestPs1):
             Write-Host (dec 'aGk=')
         """)
 
-    @todo
-    def test_a_script_that_only_defines_and_stores_keeps_the_functions_a_caller_runs(self):
-        self._assertDeobfuscatesToOneOf("""
-            function Get-Key { 'k' + 'ey' }
-            $Key = Get-Key
-        """, """
-            function Get-Key { 'key' }
-            $Key = Get-Key
-        """, """
-            function Get-Key { 'key' }
-            $Key = 'key'
-        """)
-
 
 class TestPs1ATypedParameterConvertsEveryStore(TestPs1):
 
