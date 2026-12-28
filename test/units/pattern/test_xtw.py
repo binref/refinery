@@ -107,14 +107,21 @@ class TestXTW(TestUnitBase):
         self.assertEqual(labels, {xno: 'XNO', xrb: 'XNO'})
 
     def test_cardano_shelley_addresses_labeled_ada(self):
-        base = (
-            b'addr1q9v2dgxfjrqxe83j26c3r6kz2j3h33wudrcffz45ccxmtv4rdth4me8nh4wvvwegenykqe9eu04ufl5sp0ddpkptx42'
-            b'snh9ecw')
-        enterprise = b'addr1v9v2dgxfjrqxe83j26c3r6kz2j3h33wudrcffz45ccxmtvslukfqh'
-        testnet = (
-            b'addr_test1qpv2dgxfjrqxe83j26c3r6kz2j3h33wudrcffz45ccxmtv4rdth4me8nh4wvvwegenykqe9eu04ufl5sp0ddpkpt'
-            b'x42sspce53')
-        bad = enterprise[:-1] + (b'q' if enterprise[-1:] != b'q' else b'p')
-        data = b'pay to ' + base + b' or ' + enterprise + b' or ' + testnet + b' but not ' + bad + b' now'
+        base = b'addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgse35a3x'
+        pointer = b'addr1gx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer5pnz75xxcrzqf96k'
+        enterprise = b'addr1vx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzers66hrl8'
+        testnet_base = b'addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgs68faae'
+        testnet_pointer = b'addr_test1gz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer5pnz75xxcrdw5vky'
+        testnet_enterprise = b'addr_test1vz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzerspjrlsz'
+        addresses = [
+            base,
+            pointer,
+            enterprise,
+            testnet_base,
+            testnet_pointer,
+            testnet_enterprise,
+        ]
+        bad = enterprise[:-1] + b'q'
+        data = b'pay to ' + b' or '.join(addresses) + b' but not ' + bad + b' now'
         labels = {bytes(chunk): chunk.meta['type'] for chunk in data | self.load()}
-        self.assertEqual(labels, {base: 'ADA', enterprise: 'ADA', testnet: 'ADA'})
+        self.assertEqual(labels, {address: 'ADA' for address in addresses})
