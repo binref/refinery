@@ -97,6 +97,12 @@ THE_INNER_FUNCTIONS_IN_PARENTHESES = (
     r"""return p}"""
 )
 
+OTHER_NAMES = (
+    r"function(u,v,w,x,y,z){y=function(w){return(w<v?'':y(parseInt(w/v)))+((w=w%v)>35?String.fromCharCode(w+29):"
+    r"w.toString(36))};if(!''.replace(/^/,String)){while(w--)z[y(w)]=x[w]||y(w);x=[function(y){return z[y]}];"
+    r"y=function(){return'\\w+'};w=1};while(w--)if(x[w])u=u.replace(new RegExp('\\b'+y(w)+'\\b','g'),x[w]);return u}"
+)
+
 A_LATER_VERSION = (
     r"function(p,a,c,k,e,r){e=function(c){return(c<62?'':e(parseInt(c/62)))+((c=c%62)<36?c.toString(36):"
     r"String.fromCharCode(c+29))};if('0'.replace(0,e)==0){while(c--)r[e(c)]=k[c];k=[function(e){return r[e]||e}];"
@@ -168,6 +174,10 @@ A_CALL_THAT_BECOMES_THE_TEXT_IT_RETURNS = {
     ),
     'the inner functions in parentheses': Unpacked(
         THE_INNER_FUNCTIONS_IN_PARENTHESES + BASIC,
+        UNPACKED,
+    ),
+    'the names of the decoder are other names': Unpacked(
+        OTHER_NAMES + BASIC,
         UNPACKED,
     ),
     'one by one, four arguments': Unpacked(
