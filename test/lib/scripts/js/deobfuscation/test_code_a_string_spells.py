@@ -1688,6 +1688,27 @@ class TestEitherModelReadsTheTextAFoldWouldWrite(_EachModel):
             ),
         })
 
+    def test_a_text_in_a_name_that_writes_what_an_earlier_text_declared_runs_as_the_program_runs_it(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a write read by the text and after it': (
+                "eval('var x = 1;'); var t = 'x = Math.random() < 2 ? 2 : 3; console.log(x);'; eval(t); console.log(x);"
+            ),
+            'a compound write read by a third text': (
+                "eval('var x = 1;'); var t = 'x += Math.random() < 2 ? 1 : 5;'; eval(t); eval('console.log(x);');"
+            ),
+        })
+
+    @todo
+    def test_a_text_in_an_array_that_writes_what_an_earlier_text_declared_runs_as_the_program_runs_it(self):
+        self.assertEachModelBehavesAsTheProgramDoes({
+            'a second declaration': (
+                "eval('var x = 1;'); var t = ['var x = 2;']; eval(t[0]); console.log(x);"
+            ),
+            'a write': (
+                "eval('var x = 1;'); var t = ['x = 2;']; eval(t[0]); console.log(x);"
+            ),
+        })
+
     def test_a_text_the_fold_gate_refuses_leaves_the_folds_of_the_run_that_assumes_writes_followed(self):
         self.assertEachModelPrints({
             "atob = function () { return 'q = 2'; }; eval(atob('cSA9IDE=')); console.log([][(false + [])[0] + 'oo']);": inspect.cleandoc("""
