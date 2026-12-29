@@ -1206,6 +1206,14 @@ class TestPs1AResumingTrapOverASoftErrorInABracketedStatementListIsKept(TestBase
         self.assertTrue(self._trap_removal_is_observed(
             "trap { continue }; function f { Get-Variable y }; $x = $([int]'a'; $y = 5); f"))
 
+    def test_a_skipped_write_to_a_name_holding_a_colon_read_on_the_continuation_keeps_the_trap(self):
+        self.assertTrue(self._trap_removal_is_observed(
+            "trap { continue }; $x = $([int]'a'; ${local:a:b} = 5); Write-Host ${local:a:b}"))
+
+    def test_a_skipped_write_to_a_name_holding_a_colon_a_body_reads_keeps_the_trap(self):
+        self.assertTrue(self._trap_removal_is_observed(
+            "trap { continue }; function f { Write-Host ${variable:a:b} }; $x = $([int]'a'; ${local:a:b} = 5); f"))
+
     def test_a_skipped_read_of_a_non_shape_member_keeps_the_trap(self):
         self.assertTrue(self._trap_removal_is_observed(
             "trap { continue }; $x = $([int]'a'; $proc.Path); Write-Host 'z'"))

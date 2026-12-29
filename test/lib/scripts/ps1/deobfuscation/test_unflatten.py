@@ -484,6 +484,70 @@ class TestPs1DeflatteningStartsFromTheValueTheLoopReads(TestPs1):
             show
         """)
 
+    def test_a_machine_whose_state_name_holds_a_colon_is_left_flattened_where_a_called_function_reads_it(self):
+        self._assertLeftFlattened("""
+            function show { Write-Host ${variable:a:b} }
+            ${local:a:b} = 0
+            while (${local:a:b} -ne 2) {
+              switch (${local:a:b}) {
+                0 { Write-Host 'a'; ${local:a:b} = 1 }
+                1 { Write-Host 'b'; ${local:a:b} = 2 }
+              }
+            }
+            show
+        """)
+
+    def test_a_machine_whose_state_name_holds_a_colon_is_left_flattened_where_a_later_statement_reads_it(self):
+        self._assertLeftFlattened("""
+            ${local:a:b} = 0
+            while (${local:a:b} -ne 2) {
+              switch (${local:a:b}) {
+                0 { Write-Host 'a'; ${local:a:b} = 1 }
+                1 { Write-Host 'b'; ${local:a:b} = 2 }
+              }
+            }
+            Write-Host ${local:a:b}
+        """)
+
+    def test_a_machine_whose_state_name_holds_a_colon_is_left_flattened_where_its_own_statements_read_it(self):
+        self._assertLeftFlattened("""
+            ${local:a:b} = 0
+            while (${local:a:b} -ne 2) {
+              switch (${local:a:b}) {
+                0 { Write-Host ${variable:a:b}; ${local:a:b} = 1 }
+                1 { Write-Host 'b'; ${local:a:b} = 2 }
+              }
+            }
+        """)
+
+    def test_a_seed_of_a_name_holding_a_colon_a_store_in_between_overwrites_is_not_where_the_machine_starts(self):
+        self._assertLeftFlattened("""
+            ${local:a:b} = 0
+            ${local:a:b} = Get-Random -Maximum 2
+            while (${local:a:b} -ne 2) {
+              switch (${local:a:b}) {
+                0 { Write-Host 'a'; ${local:a:b} = 1 }
+                1 { Write-Host 'b'; ${local:a:b} = 2 }
+              }
+            }
+        """)
+
+    def test_a_machine_whose_state_name_holds_a_colon_is_dissolved_where_nothing_else_reads_it(self):
+        self.assertEqual(self._apply(cleandoc("""
+            ${local:a:b} = 0
+            while (${local:a:b} -ne 2) {
+              switch (${local:a:b}) {
+                0 { Write-Host 'a'; ${local:a:b} = 1 }
+                1 { Write-Host 'b'; ${local:a:b} = 2 }
+              }
+            }
+            Write-Host 'end'
+        """), Ps1ControlFlowDeflattening), cleandoc("""
+            Write-Host 'a'
+            Write-Host 'b'
+            Write-Host 'end'
+        """))
+
     def test_a_seed_a_function_called_in_between_may_overwrite_is_not_the_one_the_machine_starts_from(self):
         self._assertLeftFlattened("""
             function bump { $script:s = 1 }

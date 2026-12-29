@@ -76,6 +76,7 @@ from refinery.lib.scripts.ps1.ast import (
     MATCH_OPERATORS,
     assignment_target_is_all_variables,
     assignment_target_variables,
+    binding_key,
     extract_new_object,
     get_body,
     get_command_name,
@@ -2307,12 +2308,14 @@ def _writes_at(node: Node) -> _Writes:
     What *node* itself writes, its descendants left out: the per-node rule `_skipped_writes` folds
     over a statement and `_names_written_under` folds over every skipped statement of a graph. A
     `foreach` writes its loop variable, and a function definition the command table, which no read
-    of a name is matched against.
+    of a name is matched against. A written variable is named by the key
+    `refinery.lib.scripts.ps1.ast.binding_key` gives it, the one
+    `refinery.lib.scripts.ps1.analysis.model.observed_names` names a read by.
     """
     if isinstance(node, Ps1ForEachLoop):
         variable = node.variable
         if isinstance(variable, Ps1Variable) and _is_plain_local(variable):
-            return _Writes(False, (variable.name.lower(),))
+            return _Writes(False, (binding_key(variable),))
         return _Writes(True, ())
     if isinstance(node, Ps1FunctionDefinition):
         return _Writes(True, ())
@@ -2323,14 +2326,14 @@ def _writes_at(node: Node) -> _Writes:
         escapes = False
         for target in assignment_target_variables(node.target):
             if _is_plain_local(target):
-                names.append(target.name.lower())
+                names.append(binding_key(target))
             else:
                 escapes = True
         return _Writes(escapes, tuple(names))
     if isinstance(node, Ps1UnaryExpression) and node.operator in ('++', '--'):
         operand = node.operand
         if isinstance(operand, Ps1Variable) and _is_plain_local(operand):
-            return _Writes(False, (operand.name.lower(),))
+            return _Writes(False, (binding_key(operand),))
         return _Writes(True, ())
     if isinstance(node, Ps1BinaryExpression) and node.operator.lower() in MATCH_OPERATORS:
         return _Writes(True, ())

@@ -24,7 +24,7 @@ from refinery.lib.scripts.ps1.analysis.values import (
     switch_matches,
     text_of,
 )
-from refinery.lib.scripts.ps1.ast import binding_key, get_body, unwrap_parens
+from refinery.lib.scripts.ps1.ast import binding_key, get_body, unwrap_parens, variable_key
 from refinery.lib.scripts.ps1.deobfuscation.emulator import evaluate_truthy
 from refinery.lib.scripts.ps1.deobfuscation.helpers import (
     inside_value_producing_context,
@@ -333,13 +333,14 @@ def _may_write_the_state(statement: Node, var_name: str, calls: Ps1CallGraph) ->
     (`refinery.lib.scripts.ps1.analysis.opaque.writes_nobody_can_attribute`), or something in it
     may run a body of the script (`Ps1CallGraph.may_run_a_body`), which may write any name.
     """
+    key = variable_key(var_name)
     for node in statement.walk():
-        if isinstance(node, Ps1Variable) and binding_key(node) == var_name:
+        if isinstance(node, Ps1Variable) and binding_key(node) == key:
             return True
         if writes_nobody_can_attribute(node) or calls.may_run_a_body(node):
             return True
         if any(
-            reference.key == var_name and reference.role is not Ps1NameRole.READS
+            reference.key == key and reference.role is not Ps1NameRole.READS
             for reference in named_references(node)
         ):
             return True
@@ -352,7 +353,9 @@ class _StateReads:
     read a variable of a name that stands in it under any scope or that a command in it names;
     where something in it may run a body of the script (`Ps1CallGraph.may_run_a_body`), a variable
     a function or a stored script block reads (*bodies*); and every variable where it reads a name
-    no reading of the source spells or runs code nobody reads.
+    no reading of the source spells or runs code nobody reads. A variable is asked after by its
+    name and found under the key `refinery.lib.scripts.ps1.ast.variable_key` gives that name, the
+    one every read here is filed under.
     """
 
     def __init__(self, body: list[Statement], calls: Ps1CallGraph, bodies: Ps1NameSet):
@@ -381,22 +384,24 @@ class _StateReads:
         self._first.setdefault(name, index)
         self._last[name] = index
 
-    def _runs_a_reader(self, var_name: str) -> list[int]:
-        return self._running if var_name in self.bodies.names else []
+    def _runs_a_reader(self, key: str) -> list[int]:
+        return self._running if key in self.bodies.names else []
 
     def after(self, index: int, var_name: str) -> bool:
         """
         Whether a statement after the one at *index* may read *var_name*.
         """
-        later = [self._last.get(var_name, -1), *self._every[-1:], *self._runs_a_reader(var_name)[-1:]]
+        key = variable_key(var_name)
+        later = [self._last.get(key, -1), *self._every[-1:], *self._runs_a_reader(key)[-1:]]
         return max(later) > index
 
     def first(self, var_name: str) -> int | None:
         """
         The index of the first statement that may read *var_name*, or `None` where none may.
         """
-        found = [*self._every[:1], *self._runs_a_reader(var_name)[:1]]
-        if (mentioned := self._first.get(var_name)) is not None:
+        key = variable_key(var_name)
+        found = [*self._every[:1], *self._runs_a_reader(key)[:1]]
+        if (mentioned := self._first.get(key)) is not None:
             found.append(mentioned)
         return min(found, default=None)
 
@@ -412,13 +417,14 @@ def _may_read(
     under any scope, a command in them names one, or something in them may run a body of the
     script (`Ps1CallGraph.may_run_a_body`) while a function or a stored block reads one.
     """
+    keys = {variable_key(name) for name in names}
     for statement in statements:
         for node in statement.walk():
-            if isinstance(node, Ps1Variable) and binding_key(node) in names:
+            if isinstance(node, Ps1Variable) and binding_key(node) in keys:
                 return True
-            if any(reference.key in names for reference in named_references(node)):
+            if any(reference.key in keys for reference in named_references(node)):
                 return True
-            if calls.may_run_a_body(node) and (bodies.every_name or not names.isdisjoint(bodies.names)):
+            if calls.may_run_a_body(node) and (bodies.every_name or not keys.isdisjoint(bodies.names)):
                 return True
     return False
 
