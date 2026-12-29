@@ -25,7 +25,7 @@ cdef int MAX_QUICK_DECODE_BITS = 10
 cdef int MAX_UNPACK_FILTERS = 8192
 cdef int MAX_FILTER_BLOCK_SIZE = 0x400000
 cdef int UNPACK_MAX_WRITE = 0x400000
-cdef int MAX_INC_LZ_MATCH = 0x1001 + 3
+cdef size_t MAX_INC_LZ_MATCH = 0x1001 + 3
 
 
 cdef class BitInput:

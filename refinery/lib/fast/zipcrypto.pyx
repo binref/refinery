@@ -37,11 +37,11 @@ def decrypt(
         uint32_t Z = state_Z
         uint32_t t
         uint8_t c
-        int k = len(password)
-        int n = len(data)
+        Py_ssize_t k = len(password)
+        Py_ssize_t n = len(data)
         const uint8_t[::1] pv = memoryview(password)
         const uint8_t[::1] dv = memoryview(data)
-        int i
+        Py_ssize_t i
         bytearray output = bytearray(n)
         uint8_t[::1] ov = output
     with nogil:

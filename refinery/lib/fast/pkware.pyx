@@ -66,8 +66,8 @@ class PKWareError(Exception):
 def pkware_decompress(data) -> bytearray:
     cdef:
         const uint8_t[::1] src = memoryview(data)
-        int end = len(data)
-        int pos = 2
+        Py_ssize_t end = len(data)
+        Py_ssize_t pos = 2
         uint64_t bbits = 0
         int nbits = 0
         uint8_t codelit
@@ -93,7 +93,7 @@ def pkware_decompress(data) -> bytearray:
         raise ValueError(f'Invalid dictionary size {maxdict}.')
 
     # Initial output buffer allocation: decompressed data is always larger
-    out_cap = (<Py_ssize_t>end - 2) * 4 if end > 2 else 256
+    out_cap = end * 4 if end < 0x10000000 else end
     if out_cap < 256:
         out_cap = 256
     out_buf = <uint8_t *>malloc(out_cap)

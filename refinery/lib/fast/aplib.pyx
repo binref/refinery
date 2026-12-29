@@ -256,7 +256,7 @@ cdef (uint32_t, uint32_t) _find_longest_match(
         uint32_t limit = total - offset
         uint32_t size = limit
         uint32_t rewind = 0
-        int pos
+        Py_ssize_t pos
 
     while size > 0:
         pos = data.rfind(data[offset:offset + pivot + size], 0, offset)

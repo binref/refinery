@@ -142,11 +142,11 @@ kInvertTable = bytes(
 
 
 cpdef void _replay(bytearray buffer, int offset, int length):
-    cdef int cursor = len(buffer)
+    cdef Py_ssize_t cursor = len(buffer)
     cdef int rep, r
     rep = length // offset
     r = length % offset
-    cdef int src_offset = cursor - offset
+    cdef Py_ssize_t src_offset = cursor - offset
     replay_data = buffer[src_offset:src_offset + r]
     if rep > 0:
         prefix = buffer[src_offset:cursor]
@@ -501,14 +501,14 @@ class Deflate:
                 self.zlib_tail[i] = self.bits.read_aligned_byte()
         return True
 
-    def initialize_out_stream_for_resume(self, int out_size=0):
+    def initialize_out_stream_for_resume(self, Py_ssize_t out_size=0):
         if not self.keep_history:
             self.dst.clear()
         self._out_size = out_size
         self._out_start_pos = len(self.dst)
         self._leftover_replay_size = kLenIdNeedInit
 
-    def decode(self, int out_size=0):
+    def decode(self, Py_ssize_t out_size=0):
         self.initialize_out_stream_for_resume(out_size)
         return self.decode_real()
 

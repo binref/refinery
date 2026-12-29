@@ -6,6 +6,8 @@
 from libc.stdint cimport uint8_t, uint32_t, uint64_t
 from libc.string cimport memcpy, memset
 
+DEF MAX_INDEX_DIGITS = 20
+
 
 cdef uint32_t _SHA256_K[64]
 _SHA256_K[:] = [
@@ -32,17 +34,18 @@ cdef inline uint32_t _rotr(uint32_t x, int n):
     return (x >> n) | (x << (32 - n))
 
 
-cdef void _sha256_compress(const uint8_t* data, int length, uint8_t* out):
+cdef void _sha256_compress(const uint8_t* data, Py_ssize_t length, uint8_t* out):
     cdef uint32_t h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a
     cdef uint32_t h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19
     cdef uint32_t w[64]
     cdef uint8_t block[64]
-    cdef int i, blk, remaining, blocks
+    cdef int i, remaining
+    cdef Py_ssize_t blk, blocks
     cdef uint64_t bitlen = <uint64_t>length * 8
     cdef uint32_t a, b, c, d, e, f, g, hh, t1, t2
     cdef const uint8_t* p
 
-    blocks = length / 64
+    blocks = length // 64
     for blk in range(blocks):
         p = data + blk * 64
         for i in range(16):
@@ -59,7 +62,7 @@ cdef void _sha256_compress(const uint8_t* data, int length, uint8_t* out):
         h0 += a; h1 += b; h2 += c; h3 += d
         h4 += e; h5 += f; h6 += g; h7 += hh
 
-    remaining = length - blocks * 64
+    remaining = <int>(length - blocks * 64)
     memset(block, 0, 64)
     if remaining > 0:
         memcpy(block, data + blocks * 64, remaining)
@@ -196,17 +199,17 @@ cdef void _generate_inverse_permutation(PRNGState* prng, uint8_t* inv):
         inv[table[n]] = <uint8_t>n
 
 
-cdef int _int_to_str(int value, char* buf):
+cdef int _int_to_str(Py_ssize_t value, uint8_t* buf):
     cdef int len_val = 0
-    cdef char tmp[12]
+    cdef uint8_t tmp[MAX_INDEX_DIGITS]
     cdef int i
 
     if value == 0:
-        buf[0] = <char>48
+        buf[0] = 48
         return 1
 
     while value > 0:
-        tmp[len_val] = <char>(48 + (value % 10))
+        tmp[len_val] = <uint8_t>(48 + (value % 10))
         value = value // 10
         len_val += 1
 
@@ -217,42 +220,37 @@ cdef int _int_to_str(int value, char* buf):
 
 
 cdef void _compute_byte_seed(
-    const uint8_t* key, int key_len, int round_idx, int byte_index, uint8_t* out_seed
+    uint8_t* msg, Py_ssize_t prefix_len, Py_ssize_t byte_index, uint8_t* out_seed
 ):
-    cdef uint8_t msg[128]
-    cdef char idx_str[12]
-    cdef int idx_len
-    cdef int total_len
-
-    memcpy(msg, key, key_len)
-    msg[key_len] = <uint8_t>round_idx
-    idx_len = _int_to_str(byte_index, idx_str)
-    memcpy(&msg[key_len + 1], idx_str, idx_len)
-    total_len = key_len + 1 + idx_len
-    _sha256_compress(msg, total_len, out_seed)
+    """
+    The first `prefix_len` bytes of `msg` are the key and the round index. The decimal digits of
+    `byte_index` are written after them, so `msg` needs room for `MAX_INDEX_DIGITS` more bytes.
+    """
+    cdef int idx_len = _int_to_str(byte_index, &msg[prefix_len])
+    _sha256_compress(msg, prefix_len + idx_len, out_seed)
 
 
 def decrypt_round(data, key, int round_idx):
-    cdef int data_len = len(data)
+    cdef Py_ssize_t data_len = len(data)
     cdef const uint8_t[::1] data_view = bytes(data)
     cdef bytearray result = bytearray(data_len)
     cdef uint8_t[::1] result_view = result
     cdef uint8_t inv[256]
     cdef uint8_t prev = 0
     cdef uint8_t current
-    cdef int i
+    cdef Py_ssize_t i
     cdef PRNGState prng
     cdef uint8_t byte_seed[32]
-
-    cdef bytes key_bytes = bytes(key)
-    cdef const uint8_t[::1] key_view = key_bytes
-    cdef int key_len = len(key_bytes)
 
     if round_idx < 0 or round_idx > 0xFF:
         raise OverflowError('%c arg not in range(256)')
 
+    cdef bytes prefix = bytes(key) + bytes((round_idx,))
+    cdef Py_ssize_t prefix_len = len(prefix)
+    cdef uint8_t[::1] msg = bytearray(prefix) + bytearray(MAX_INDEX_DIGITS)
+
     for i in range(data_len):
-        _compute_byte_seed(&key_view[0], key_len, round_idx, i, byte_seed)
+        _compute_byte_seed(&msg[0], prefix_len, i, byte_seed)
         prng_init(&prng, byte_seed)
         _generate_inverse_permutation(&prng, inv)
         current = data_view[i]

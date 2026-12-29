@@ -18,8 +18,8 @@ def a3x_decompress(data, bint is_current):
         const uint8_t[::1] view = memoryview(data)
         uint32_t size
         const uint8_t[::1] src
-        int src_len
-        int src_pos = 0
+        Py_ssize_t src_len
+        Py_ssize_t src_pos = 0
         uint32_t bit_buffer = 0
         int bit_count = 0
         uint32_t cursor = 0
@@ -204,10 +204,10 @@ def a3x_decrypt_current(data, uint32_t key):
         uint32_t t[17]
         int a = 16
         int b = 6
-        int i
+        Py_ssize_t i
         uint32_t r, x, y
         const uint8_t[::1] dv = memoryview(data)
-        int n = len(data)
+        Py_ssize_t n = len(data)
         bytearray output = bytearray(n)
         uint8_t[::1] ov = output
 
@@ -249,10 +249,10 @@ def a3x_decrypt_legacy(data, uint32_t key):
         uint32_t *t = <uint32_t *>malloc(624 * sizeof(uint32_t))
         int a = 1
         int b = 0
-        int i
+        Py_ssize_t i
         uint32_t x, y
         const uint8_t[::1] dv = memoryview(data)
-        int n = len(data)
+        Py_ssize_t n = len(data)
         bytearray output = bytearray(n)
         uint8_t[::1] ov = output
 

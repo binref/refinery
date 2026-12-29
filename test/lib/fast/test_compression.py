@@ -1,4 +1,5 @@
 import inspect
+import mmap
 import pytest
 import unittest
 
@@ -7,6 +8,7 @@ from refinery.lib.fast.aplib import aplib_decompress
 from refinery.lib.fast.lzjb import lzjb_compress, lzjb_decompress
 from refinery.lib.fast.blz import blz_decompress_chunk
 from refinery.lib.fast.lzfse import lzfse_decompress
+from refinery.lib.fast.pkware import pkware_decompress
 from refinery.lib.fast.xpress import xpress_decompress, xpress_huffman_decompress
 
 from test import TestBase
@@ -558,3 +560,36 @@ class TestAplibFast(unittest.TestCase):
         with self.assertRaises(RefineryPartialResult) as context:
             aplib_decompress(bytes.fromhex('414A42AAAAAAAAABC60100'))
         self.assertEqual(context.exception.partial, B'AB')
+
+
+@pytest.mark.cythonized
+class TestInputLargerThanTwoGiB(unittest.TestCase):
+
+    @staticmethod
+    def followed_by_two_gib_of_zeros(data: bytes) -> memoryview:
+        buffer = memoryview(mmap.mmap(-1, len(data) + 0x80000000))
+        buffer[:len(data)] = data
+        return buffer
+
+    def test_blz_chunk_is_decoded(self):
+        data = self.followed_by_two_gib_of_zeros(B'A\0\0BCDEFGH')
+        self.assertEqual(blz_decompress_chunk(data, 1, 0, 8), (B'ABCDEFGH', 10))
+
+    def test_lzjb_match_without_any_previous_output_is_rejected(self):
+        data = self.followed_by_two_gib_of_zeros(B'\x01\x00\x01')
+        with self.assertRaises(ValueError):
+            lzjb_decompress(data)
+
+    def test_pkware_stream_is_decoded(self):
+        data = self.followed_by_two_gib_of_zeros(bytes.fromhex('00048224258F807F'))
+        self.assertEqual(pkware_decompress(data), B'AIAIAIAIAIAIA')
+
+    def test_xpress_chunk_of_known_size_is_decoded(self):
+        data = self.followed_by_two_gib_of_zeros(KADATH1_XPRESS_CHUNK)
+        goal = KADATH1.encode('utf8')
+        self.assertEqual(xpress_decompress(data, len(goal)), goal)
+
+    def test_xpress_huffman_chunk_of_known_size_is_decoded(self):
+        data = self.followed_by_two_gib_of_zeros(KADATH1_XPRESS_HUFFMAN_CHUNK)
+        goal = KADATH1.encode('utf8')
+        self.assertEqual(xpress_huffman_decompress(data, len(goal)), goal)

@@ -12,8 +12,8 @@ from refinery.lib.fast._buffer cimport reserve
 
 
 cdef inline uint32_t _readbit(
-    const uint8_t *src, int end,
-    int *pos, uint32_t *bitcount, uint16_t *bitstore,
+    const uint8_t *src, Py_ssize_t end,
+    Py_ssize_t *pos, uint32_t *bitcount, uint16_t *bitstore,
 ) except? 0xFFFFFFFF:
     if bitcount[0] == 0:
         if pos[0] + 1 >= end:
@@ -27,8 +27,8 @@ cdef inline uint32_t _readbit(
 
 
 cdef inline uint32_t _readint(
-    const uint8_t *src, int end,
-    int *pos, uint32_t *bitcount, uint16_t *bitstore,
+    const uint8_t *src, Py_ssize_t end,
+    Py_ssize_t *pos, uint32_t *bitcount, uint16_t *bitstore,
 ) except? 0xFFFFFFFF:
     cdef uint32_t result = 2 + _readbit(src, end, pos, bitcount, bitstore)
     while _readbit(src, end, pos, bitcount, bitstore):
@@ -38,8 +38,8 @@ cdef inline uint32_t _readint(
 
 def blz_decompress_chunk(
     data,
-    int src_offset,
-    int verbatim_offset,
+    Py_ssize_t src_offset,
+    Py_ssize_t verbatim_offset,
     uint32_t size,
     prefix=None,
 ) -> tuple:
@@ -60,8 +60,8 @@ def blz_decompress_chunk(
     """
     cdef:
         const uint8_t[::1] src = memoryview(data)
-        int end = len(data)
-        int pos = src_offset
+        Py_ssize_t end = len(data)
+        Py_ssize_t pos = src_offset
         uint32_t bitcount = 0
         uint16_t bitstore = 0
         uint32_t bit
@@ -72,8 +72,7 @@ def blz_decompress_chunk(
         uint8_t *out_buf
         Py_ssize_t prefix_len = 0
         const uint8_t[::1] prefix_view
-        uint32_t quotient, remainder, copy_len
-        Py_ssize_t available, global_pos, ref_start, chunk_avail
+        Py_ssize_t available, global_pos, ref_start, chunk_avail, copy_len
 
     if prefix is not None and len(prefix) > 0:
         prefix_view = memoryview(prefix)

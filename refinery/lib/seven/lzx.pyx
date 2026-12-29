@@ -18,9 +18,9 @@ from refinery.lib.seven.huffman import HuffmanStartOutOfBounds, OutOfBounds
 
 
 cdef int _BLOCK_TYPE_NUM_BITS = 3
-cdef int _BLOCK_TYPE_VERBATIM = 1
-cdef int _BLOCK_TYPE_ALIGNED = 2
-cdef int _BLOCK_TYPE_UNCOMPRESSED = 3
+cdef uint32_t _BLOCK_TYPE_VERBATIM = 1
+cdef uint32_t _BLOCK_TYPE_ALIGNED = 2
+cdef uint32_t _BLOCK_TYPE_UNCOMPRESSED = 3
 cdef int _NUM_HUFFMAN_BITS = 16
 cdef int _NUM_REPS = 3
 cdef int _NUM_LEN_SLOTS = 8
@@ -66,7 +66,7 @@ cdef _u32(int n):
 
 
 cpdef void _memzap(data):
-    cdef int n = len(data)
+    cdef Py_ssize_t n = len(data)
     if n == 0:
         return
     data[:] = bytes(n)

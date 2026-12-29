@@ -62,9 +62,9 @@ def apply_filter(
 
 cdef bytearray _filter_e8(bytearray data, bint include_e9, size_t file_offset):
     cdef unsigned char *ptr = <unsigned char *>PyByteArray_AS_STRING(data)
-    cdef int data_size = len(data)
+    cdef Py_ssize_t data_size = len(data)
     cdef int file_size = 0x1000000
-    cdef int cur_pos = 0
+    cdef Py_ssize_t cur_pos = 0
     cdef unsigned char b
     cdef unsigned int offset, addr, val
 
@@ -99,8 +99,8 @@ cdef bytearray _filter_e8(bytearray data, bint include_e9, size_t file_offset):
 
 cdef bytearray _filter_arm(bytearray data, size_t file_offset):
     cdef unsigned char *ptr = <unsigned char *>PyByteArray_AS_STRING(data)
-    cdef int data_size = len(data)
-    cdef int cur_pos
+    cdef Py_ssize_t data_size = len(data)
+    cdef Py_ssize_t cur_pos
     cdef unsigned int offset
 
     for cur_pos in range(0, data_size - 3, 4):
@@ -110,7 +110,7 @@ cdef bytearray _filter_arm(bytearray data, size_t file_offset):
                 + <unsigned int>ptr[cur_pos + 1] * 0x100
                 + <unsigned int>ptr[cur_pos + 2] * 0x10000
             )
-            offset -= (file_offset + cur_pos) // 4
+            offset -= <unsigned int>((file_offset + cur_pos) // 4)
             ptr[cur_pos] = offset & 0xFF
             ptr[cur_pos + 1] = (offset >> 8) & 0xFF
             ptr[cur_pos + 2] = (offset >> 16) & 0xFF
@@ -118,10 +118,11 @@ cdef bytearray _filter_arm(bytearray data, size_t file_offset):
 
 
 cdef bytearray _filter_delta(bytearray data, int channels):
-    cdef int data_size = len(data)
+    cdef Py_ssize_t data_size = len(data)
     cdef unsigned char *src
     cdef unsigned char *dst_ptr
-    cdef int src_pos, dest_pos, cur_channel
+    cdef Py_ssize_t src_pos, dest_pos
+    cdef int cur_channel
     cdef unsigned char prev_byte
 
     if channels < 1:

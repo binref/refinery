@@ -90,7 +90,7 @@ cdef int _make_decode_table(
     if remainder:
         if remainder != 1 << max_codeword_len:
             raise RuntimeError('Incomplete & nonempty code encountered.')
-        memset(decode_table, 0, (1 << table_bits) * sizeof(uint16_t))
+        memset(decode_table, 0, sizeof(uint16_t) << table_bits)
         return 0
 
     memset(offsets, 0, 32 * sizeof(int))
@@ -172,8 +172,8 @@ def xpress_decompress(data, object target) -> bytearray:
     cdef:
         const uint8_t[::1] src_view = memoryview(data)
         const uint8_t *src = &src_view[0]
-        int end = len(src_view)
-        int pos = 0
+        Py_ssize_t end = len(src_view)
+        Py_ssize_t pos = 0
         uint32_t flags = 0
         int flag_cnt = 0
         uint8_t *out_buf
@@ -298,10 +298,10 @@ def xpress_huffman_decompress(data, object target, int max_chunk_size=0x10000) -
     cdef:
         const uint8_t[::1] src_view = memoryview(data)
         const uint8_t *src = &src_view[0]
-        int end = len(src_view)
-        int data_end = end
-        int pos = 0
-        int next_block
+        Py_ssize_t end = len(src_view)
+        Py_ssize_t data_end = end
+        Py_ssize_t pos = 0
+        Py_ssize_t next_block
         uint8_t *out_buf
         Py_ssize_t out_cap, out_len
         Py_ssize_t limit = 0

@@ -20,8 +20,8 @@ DEF LEMPEL_SIZE = 0x1000
 def lzjb_decompress(data) -> bytearray:
     cdef:
         const uint8_t[::1] src = memoryview(data)
-        int end = len(data)
-        int pos = 0
+        Py_ssize_t end = len(data)
+        Py_ssize_t pos = 0
         uint8_t copy_byte
         uint8_t mask
         uint16_t pair
@@ -96,11 +96,12 @@ def lzjb_decompress(data) -> bytearray:
 def lzjb_compress(data) -> bytearray:
     cdef:
         const uint8_t[::1] src = memoryview(data)
-        int length = len(data)
-        int position = 0
+        Py_ssize_t length = len(data)
+        Py_ssize_t position = 0
         uint32_t copymask = 0x80
         Py_ssize_t copy_map = -1
-        uint32_t hsh, offset, cpy, mlen, max_mlen
+        uint32_t hsh, offset
+        Py_ssize_t cpy, mlen, max_mlen
         Py_ssize_t cursor = 0
         Py_ssize_t out_cap
         uint8_t *out_buf
@@ -141,10 +142,10 @@ def lzjb_compress(data) -> bytearray:
             hsh = hsh % LEMPEL_SIZE
             offset = (<uint32_t>position - lempel[hsh]) & OFFSET_MASK
             lempel[hsh] = <uint32_t>position
-            cpy = <uint32_t>position - offset
+            cpy = position - offset
 
             if (
-                cpy < <uint32_t>position
+                cpy < position
                 and src[position] == src[cpy]
                 and src[position + 1] == src[cpy + 1]
                 and src[position + 2] == src[cpy + 2]
@@ -152,7 +153,7 @@ def lzjb_compress(data) -> bytearray:
                 if copy_map < 0:
                     raise ValueError
                 out_buf[copy_map] |= <uint8_t>copymask
-                max_mlen = <uint32_t>(length - position)
+                max_mlen = length - position
                 if max_mlen > MATCH_MAX:
                     max_mlen = MATCH_MAX
                 mlen = MATCH_MIN
