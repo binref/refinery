@@ -2774,6 +2774,62 @@ class TestTheGlobalObjectInAPropertyADefaultOrAPatternIsWrittenThrough(TestBase)
         each_program_still_prints(self, THE_GLOBAL_OBJECT_HELD_WHERE_THE_MODELS_DO_NOT_FOLLOW_IT, Reading.SCRIPT.read)
 
 
+THE_GLOBAL_OBJECT_HANDED_TO_A_FUNCTION_IN_A_FORM_NO_PROGRAM_WRITES: dict[str, Program] = {
+    'as the value of a tagged template': Program(
+        a_program("""
+            var q = 1;
+            function f(s, g) { g['q'] = 2; }
+            f`${globalThis}`;
+            console.log(q);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+    'as a spread argument': Program(
+        a_program("""
+            var q = 1;
+            function f(g) { g['q'] = 2; }
+            f(...[globalThis]);
+            console.log(q);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+}
+
+THE_ANSWER_OF_A_FUNCTION_RETURNING_THE_GLOBAL_OBJECT_HANDED_TO_A_FUNCTION: dict[str, Program] = {
+    'a function writing a declared name through it': Program(
+        a_program("""
+            var q = 1;
+            function g() { return globalThis; }
+            function a(w) { w['q'] = 2; }
+            a(g());
+            console.log(q);
+            """),
+        prints('2'),
+        Reading.SCRIPT,
+    ),
+}
+
+
+@requires_node
+@one_expected_failure_per_program(
+    THE_GLOBAL_OBJECT_HANDED_TO_A_FUNCTION_IN_A_FORM_NO_PROGRAM_WRITES,
+    wontfix(
+        'a program hands the global object to a function as a plain argument; none hands it over as '
+        'the value of a tagged template or spread from an array, and both shapes are made up for the defect'
+    ),
+)
+class TestAWriteThroughTheGlobalObjectHandedOverInAMadeUpFormReachesTheDeclaration(TestBase):
+    pass
+
+
+@requires_node
+@one_expected_failure_per_program(THE_ANSWER_OF_A_FUNCTION_RETURNING_THE_GLOBAL_OBJECT_HANDED_TO_A_FUNCTION, backlog)
+class TestAWriteThroughTheAnswerOfAFunctionReturningTheGlobalObjectReachesTheDeclaration(TestBase):
+    pass
+
+
 AN_OBJECT_READ_THROUGH_THE_GLOBAL_OBJECT_WITH_ITS_OWN_VALUE = {
     a_program("""
         var A = {k: "A", n: 1};
@@ -4746,6 +4802,46 @@ class TestABuiltInReplacedThroughACallbackOrASpelledKeyIsNotFolded(TestBase):
     )
     def test_the_deobfuscation_prints_what_the_program_prints(self):
         each_program_still_prints(self, A_BUILT_IN_REPLACED_THROUGH_A_CALLBACK_OR_A_SPELLED_KEY)
+
+
+CODE_BUILT_UNDER_A_KEY_AN_ARRAY_HOLDS_WRITING_A_VARIABLE_THE_FILE_READS_AFTERWARDS = {
+    'a variable of the file': a_program("""
+        var q = 1;
+        var a = ['constructor', 'q = 2'];
+        function g() {}
+        g[a[0]](a[1])();
+        console.log(q);
+        """),
+}
+
+CODE_BUILT_UNDER_A_KEY_AN_ARRAY_HOLDS_REPLACING_A_BUILT_IN_THE_FILE_CALLS_AFTERWARDS = {
+    'a built-in function': a_program("""
+        var a = ['constructor', 'unescape = function () { return 0; }'];
+        function g() {}
+        g[a[0]](a[1])();
+        console.log(unescape('%41'));
+        """),
+}
+
+
+@requires_node
+@one_expected_failure_per_script(
+    CODE_BUILT_UNDER_A_KEY_AN_ARRAY_HOLDS_WRITING_A_VARIABLE_THE_FILE_READS_AFTERWARDS, todo, (False,)
+)
+@one_expected_failure_per_script(
+    CODE_BUILT_UNDER_A_KEY_AN_ARRAY_HOLDS_REPLACING_A_BUILT_IN_THE_FILE_CALLS_AFTERWARDS, backlog, (False,)
+)
+class TestTheDefaultModelSeesWhatCodeBuiltUnderAKeyAnArrayHoldsWrites(TestBase):
+
+    def test_node_prints_what_the_built_code_wrote(self):
+        rows = {
+            **CODE_BUILT_UNDER_A_KEY_AN_ARRAY_HOLDS_WRITING_A_VARIABLE_THE_FILE_READS_AFTERWARDS,
+            **CODE_BUILT_UNDER_A_KEY_AN_ARRAY_HOLDS_REPLACING_A_BUILT_IN_THE_FILE_CALLS_AFTERWARDS,
+        }
+        self.assertEqual(
+            {label: host_behavior(source) for label, source in rows.items()},
+            {'a variable of the file': prints('2'), 'a built-in function': prints('0')},
+        )
 
 
 CODE_HOLDING_AN_INVALID_REGULAR_EXPRESSION = {
