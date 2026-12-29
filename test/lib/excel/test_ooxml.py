@@ -285,7 +285,8 @@ class TestNonstandardPackages(TestBase):
             with zipfile.ZipFile(buffer, 'w') as archive:
                 for info in source.infolist():
                     archive.writestr(info.filename, source.read(info))
-                archive.writestr('xl/workbook.xml', other)
+                with self.assertWarnsRegex(UserWarning, 'Duplicate name'):
+                    archive.writestr('xl/workbook.xml', other)
         self.assertEqual(
             [sheet.name for sheet in open_workbook(buffer.getvalue()).sheets()],
             ['Last'],

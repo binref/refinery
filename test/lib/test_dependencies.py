@@ -1,3 +1,6 @@
+import subprocess
+import sys
+import tempfile
 import traceback
 
 from refinery.lib.dependencies import MissingModule
@@ -17,3 +20,21 @@ class TestMissingModule(TestBase):
             except RefineryImportError as error:
                 depths.append(len(traceback.extract_tb(error.__traceback__)))
         self.assertEqual(depths, depths[:1] * 3)
+
+
+class TestSharedDependencies(TestBase):
+
+    def test_first_import_of_smda_prints_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            process = subprocess.run(
+                [
+                    sys.executable,
+                    '-X',
+                    F'pycache_prefix={directory}',
+                    '-c',
+                    'import refinery.lib.shared.smda',
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        self.assertEqual((process.returncode, process.stdout), (0, B''))
