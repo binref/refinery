@@ -22,6 +22,9 @@ class BuildCommand(_build_ext):
     installing refinery does not depend on a C compiler. An inplace build requires every extension,
     because it is how the extensions are built for testing them.
 
+    On macOS, Python passes a flag to the compiler that reports unreachable code. The C code that
+    Cython generates always contains some, so the command turns that warning off.
+
     The command also fixes a Windows issue for building Cython extensions: as the setup imports
     refinery modules, loaded Cython extension get loaded and are locked by the OS. The default
     inplace build fails because it cannot overwrite the locked file.
@@ -53,6 +56,12 @@ class BuildCommand(_build_ext):
         for renamed in self._renamed.values():
             with suppress(OSError):
                 os.remove(renamed)
+
+    def build_extensions(self):
+        if self.compiler.compiler_type == 'unix':
+            for ext in self.extensions:
+                ext.extra_compile_args.append('-Wno-unreachable-code')
+        _build_ext.build_extensions(self)
 
     def run(self):
         if self.inplace:
