@@ -51,6 +51,7 @@ from refinery.lib.scripts.ps1.analysis.naming import (
     Ps1NameRole,
     Ps1NameTarget,
     environment_sweeps,
+    looks_up_unreadable_name,
     named_references,
     reads_unreadable_name,
     unreadable_name_target,
@@ -583,13 +584,6 @@ _SCRIPT_VARIABLE_SPELLINGS = frozenset({
     *VARIABLE_QUALIFIERS,
 })
 
-#: What a command or a call does to a name that observes the value the name held: a read, and an
-#: `-OutVariable +p` that appends to it.
-_OBSERVING_NAME_ROLES = frozenset({
-    Ps1NameRole.READS,
-    Ps1NameRole.APPENDS,
-})
-
 #: The qualifiers that name the scope the occurrence itself runs in and look nowhere else.
 _OWN_SCOPE_QUALIFIERS = frozenset({
     Ps1ScopeModifier.LOCAL,
@@ -848,6 +842,32 @@ NAME_ROLES: dict[Ps1NameRole, Ps1OccurrenceRole] = {
 }
 
 
+def observed_names(node: Node) -> Iterator[str]:
+    """
+    The keys of the script variables whose value *node* itself observes: the one it spells, bare or
+    through a qualifier naming a script variable, unless it is the target of a plain store, and
+    every one it addresses as a string and reads or appends to, as `Get-Content Variable:k` and
+    `$ExecutionContext.SessionState.PSVariable.GetValue('k')` do. The one answer to what a node
+    reads, whether the question is asked of a statement or of every body a call may run.
+    """
+    return _observed_names(node, named_references(node))
+
+
+def _observed_names(node: Node, references: list[Ps1NamedReference]) -> Iterator[str]:
+    """
+    What `observed_names` gives for *node*, whose `named_references` are *references*.
+    """
+    if (
+        isinstance(node, Ps1Variable)
+        and node.scope in _SCRIPT_VARIABLE_SPELLINGS
+        and occurrence_role(node).observes
+    ):
+        yield binding_key(node)
+    for reference in references:
+        if NAME_ROLES[reference.role].observes:
+            yield reference.key
+
+
 class Ps1SemanticModel:
     """
     The resolved scope/binding/def-use model for one PowerShell script. Build it with
@@ -865,6 +885,9 @@ class Ps1SemanticModel:
         self._change_sites: tuple[Node, ...] | None = None
         self._one_object: dict[int, tuple[Binding, ...]] | None = None
         self._reads_unreadable_names = False
+        self._read_in_bodies: Ps1NameSet | None = None
+        self._names_read_in_bodies: set[str] = set()
+        self._bodies_look_up_unreadable_names = False
         self._handed_out: set[str] = set()
         self._addresses_unreadable_names = False
         self._removed: set[str] = set()
@@ -954,22 +977,12 @@ class Ps1SemanticModel:
         the store `$x` made as surely as `$x` does. So does a command or a call that addresses the
         name as a string: `$ExecutionContext.SessionState.PSVariable.GetValue('x')` reads `$x`.
         """
-        names: set[str] = set()
-        for descendant in node.walk():
-            if isinstance(descendant, (Ps1CommandInvocation, Ps1InvokeMember)):
-                names.update(
-                    reference.key for reference in named_references(descendant)
-                    if reference.role in _OBSERVING_NAME_ROLES and reference.key in scope.bindings
-                )
-                continue
-            if not isinstance(descendant, Ps1Variable):
-                continue
-            if descendant.scope not in _SCRIPT_VARIABLE_SPELLINGS:
-                continue
-            name = descendant.name.lower()
-            if name in scope.bindings and not replaces_value(descendant):
-                names.add(name)
-        return names
+        return {
+            name
+            for descendant in node.walk()
+            for name in observed_names(descendant)
+            if name in scope.bindings
+        }
 
     def variables_in_scope(self, node: Node, scope: Scope) -> set[str]:
         """
@@ -1067,6 +1080,19 @@ class Ps1SemanticModel:
         return self._reads_unreadable_names
 
     @property
+    def read_in_bodies(self) -> Ps1NameSet:
+        """
+        The names the functions and stored scriptblocks of the script read, which a call anywhere
+        may run: every name `observed_names` gives for a node inside one, and every name there is
+        where one looks up a name nobody can read, be it only to learn which names exist
+        (`refinery.lib.scripts.ps1.analysis.naming.looks_up_unreadable_name`).
+        """
+        if self._read_in_bodies is None:
+            self._read_in_bodies = Ps1NameSet(
+                self._bodies_look_up_unreadable_names, frozenset(self._names_read_in_bodies))
+        return self._read_in_bodies
+
+    @property
     def variables_handed_out(self) -> frozenset[str]:
         """
         The names whose variable itself is handed to something other than a read of one of its
@@ -1158,6 +1184,10 @@ class Ps1SemanticModel:
                 if isinstance(node, Ps1Variable) and node.scope is Ps1ScopeModifier.ENV:
                     self._environment_keys.add(binding_key(node))
                 self._note_removals_and_constraints(unreadable, references)
+                if scope is not self.root_scope:
+                    self._names_read_in_bodies.update(_observed_names(node, references))
+                    if looks_up_unreadable_name(node):
+                        self._bodies_look_up_unreadable_names = True
                 if isinstance(node, Ps1Variable) and declares_binding(node):
                     self._declare(node, scope)
                 else:

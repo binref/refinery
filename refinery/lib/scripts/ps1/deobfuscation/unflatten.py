@@ -12,9 +12,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Generator, Iterable, NamedTuple
 
-from refinery.lib.scripts import Block, Node, Statement, Transformer, _clone_node, is_attached, tree_root
+from refinery.lib.scripts import Block, Node, Statement, Transformer, _clone_node, is_attached
 from refinery.lib.scripts.ps1.analysis.cache import Ps1ModelCache, model_cache
-from refinery.lib.scripts.ps1.analysis.effects import Ps1BodyReads, reads_in_bodies
+from refinery.lib.scripts.ps1.analysis.model import Ps1NameSet
 from refinery.lib.scripts.ps1.analysis.naming import Ps1NameRole, named_references, reads_unreadable_name
 from refinery.lib.scripts.ps1.analysis.opaque import runs_unreadable_code, writes_nobody_can_attribute
 from refinery.lib.scripts.ps1.analysis.values import (
@@ -355,13 +355,12 @@ class _StateReads:
     no reading of the source spells or runs code nobody reads.
     """
 
-    def __init__(self, body: list[Statement], calls: Ps1CallGraph, bodies: Ps1BodyReads):
+    def __init__(self, body: list[Statement], calls: Ps1CallGraph, bodies: Ps1NameSet):
         self.bodies = bodies
         self._first: dict[str, int] = {}
         self._last: dict[str, int] = {}
         self._every: list[int] = []
         self._running: list[int] = []
-        self._read_in_bodies = bodies.names
         for index, statement in enumerate(body):
             every = running = False
             for node in statement.walk():
@@ -373,7 +372,7 @@ class _StateReads:
                     every = True
                 elif calls.may_run_a_body(node):
                     running = True
-            if every or running and bodies.dynamic:
+            if every or running and bodies.every_name:
                 self._every.append(index)
             elif running:
                 self._running.append(index)
@@ -383,7 +382,7 @@ class _StateReads:
         self._last[name] = index
 
     def _runs_a_reader(self, var_name: str) -> list[int]:
-        return self._running if var_name in self._read_in_bodies else []
+        return self._running if var_name in self.bodies.names else []
 
     def after(self, index: int, var_name: str) -> bool:
         """
@@ -406,7 +405,7 @@ def _may_read(
     statements: list[Statement],
     names: set[str],
     calls: Ps1CallGraph,
-    bodies: Ps1BodyReads,
+    bodies: Ps1NameSet,
 ) -> bool:
     """
     Whether running *statements* may read a variable of one of *names*: one of them stands in them
@@ -419,7 +418,7 @@ def _may_read(
                 return True
             if any(reference.key in names for reference in named_references(node)):
                 return True
-            if calls.may_run_a_body(node) and (bodies.dynamic or not names.isdisjoint(bodies.names)):
+            if calls.may_run_a_body(node) and (bodies.every_name or not names.isdisjoint(bodies.names)):
                 return True
     return False
 
@@ -1464,7 +1463,7 @@ class Ps1ControlFlowDeflattening(Transformer):
                 continue
             init_index, entry_state = init
             if reads is None:
-                reads = _StateReads(body, cache.call_graph, reads_in_bodies(tree_root(parent)))
+                reads = _StateReads(body, cache.call_graph, cache.model.read_in_bodies)
             if self._read_outside_the_machine(reads, i, init_index, name, scope, body, parent):
                 i += 1
                 continue

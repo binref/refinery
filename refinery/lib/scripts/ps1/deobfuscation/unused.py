@@ -17,7 +17,6 @@ from refinery.lib.scripts.ps1.analysis.effects import (
     is_side_effect_free,
     opens_a_redirection_target,
     output_path,
-    reads_in_bodies,
     statement_effect,
     unconsumed_statement,
 )
@@ -748,7 +747,7 @@ class Ps1DeadStoreElimination(Transformer):
         model = cache.model
         world = cache.world_reach
         plans = Ps1RemovalPlans(handlers=cache.handlers, under_the_world=True, error_state=cache.error_state)
-        self._body_names = reads_in_bodies(node).names
+        self._body_names = model.read_in_bodies.names
         self._calls = cache.call_graph
         self._error_dispatch = cache.faults.dispatch
         self._script_end_is_read = cache.caller_reads_the_script_scope

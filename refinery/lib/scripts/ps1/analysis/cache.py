@@ -287,7 +287,8 @@ class Ps1ModelCache(ModelCacheBase):
         `faults`, reading the raise model of a world reading, and so `world_reach`, only once a
         verdict needs it.
         """
-        return self._lazy('_handlers', lambda: Ps1HandlerVerdicts(self.faults, self.raises, self.root))
+        return self._lazy('_handlers', lambda: Ps1HandlerVerdicts(
+            self.faults, self.raises, self.root, lambda: self.model.read_in_bodies))
 
     def raises(self, under_the_world: bool) -> Ps1RaiseModel:
         """

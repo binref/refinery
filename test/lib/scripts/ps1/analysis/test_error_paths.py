@@ -140,7 +140,7 @@ class TestPs1HandlerVerdictsAnswerOnlyForTheTreeTheyWereBuiltOver(TestBase):
         reach = cache.faults
         trap, = _traps(tree)
         for over in (tree, tree.body[2]):
-            verdicts = Ps1HandlerVerdicts(reach, cache.raises, over)
+            verdicts = Ps1HandlerVerdicts(reach, cache.raises, over, lambda: cache.model.read_in_bodies)
             with self.subTest(over=type(over).__name__):
                 self.assertTrue(reach.removing_traps_is_observed([trap], verdicts.raises(True), verdicts.skips))
 

@@ -570,6 +570,29 @@ CLAIM_TRANSCRIPTS: dict[str, tuple[str, ...]] = {
     "$x = 'a'; Get-Variable x; $x = 'c'":
         ('OUT\tSystem.Management.Automation.PSVariable'
          '\tSystem.Management.Automation.PSVariable',),
+    "function f { Write-Host (Get-Content Variable:k) }; $k = 'x'; f":
+        ('INFO\tx',),
+    "$b = { Write-Host (Get-Content Variable:k) }; $k = 'x'; & $b":
+        ('INFO\tx',),
+    "function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('k') }; "
+    "$k = 'x'; $k = 'y'; f":
+        ('INFO\ty',),
+    "trap { continue }; function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('y') }; "
+    "$x = $([int]'a'; $y = 5); f":
+        ('INFO\t',),
+    "function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('y') }; "
+    "$x = $([int]'a'; $y = 5); f": (
+        'ERROR\tInvalidCastFromStringToInteger\tSystem.Management.Automation.RuntimeException',
+        'INFO\t5',
+    ),
+    "trap { continue }; if (-not $Host) { Write-Host $y }; $x = $([int]'a'; $y = 5); "
+    "if ((Get-Variable).Name -contains 'y') { Write-Host 'set' } else { Write-Host 'unset' }":
+        ('INFO\tunset',),
+    "if (-not $Host) { Write-Host $y }; $x = $([int]'a'; $y = 5); "
+    "if ((Get-Variable).Name -contains 'y') { Write-Host 'set' } else { Write-Host 'unset' }": (
+        'ERROR\tInvalidCastFromStringToInteger\tSystem.Management.Automation.RuntimeException',
+        'INFO\tset',
+    ),
     '$v = 41; & { $v++; Write-Host $v }; Write-Host $v':
         ('INFO\t42', 'INFO\t41'),
     "$i = 0; $null = [int]::TryParse('42', [ref]$script:i); Write-Host $i":

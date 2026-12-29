@@ -143,7 +143,7 @@ def _handler_verdicts(tree: Ps1Script, reach: Ps1FaultReach) -> Ps1HandlerVerdic
             tree,
         )
 
-    return Ps1HandlerVerdicts(reach, raises, tree)
+    return Ps1HandlerVerdicts(reach, raises, tree, lambda: cache.model.read_in_bodies)
 
 
 def _trap(node: Node) -> Ps1TrapStatement:

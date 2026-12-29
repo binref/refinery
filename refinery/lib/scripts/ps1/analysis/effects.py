@@ -53,7 +53,12 @@ from refinery.lib.scripts.ps1.analysis.faults import (
 )
 from refinery.lib.scripts.ps1.analysis.handlers import handler_acts
 from refinery.lib.scripts.ps1.analysis.identity import object_sources
-from refinery.lib.scripts.ps1.analysis.model import occurrence_role, scope_local_nodes
+from refinery.lib.scripts.ps1.analysis.model import (
+    Ps1NameSet,
+    observed_names,
+    scope_local_nodes,
+)
+from refinery.lib.scripts.ps1.analysis.naming import looks_up_unreadable_name
 from refinery.lib.scripts.ps1.analysis.raising import (
     Ps1RaiseModel,
     TreeStamp,
@@ -83,7 +88,6 @@ from refinery.lib.scripts.ps1.ast import (
     is_reference_cast,
     is_using_statement,
     is_void_cast,
-    resolve_command_name,
     unwrap_assignment_target,
     unwrap_parens,
 )
@@ -1895,66 +1899,6 @@ def _may_leave_a_record(stmt: Node, raises: Ps1RaiseModel) -> bool:
     return not judged
 
 
-#: Commands that read a variable named by data rather than spelled, so one on a trap's continuation
-#: may read any name and no skipped write over it can be called dead. Resolved through
-#: `resolve_command_name`, so every spelling arrives canonical. `Invoke-Expression` is deliberately
-#: absent: the analysis already treats the code it runs as unseen for reads (see
-#: `refinery.lib.scripts.ps1.analysis.opaque`), the same contract the dead-store passes rely on.
-_DYNAMIC_VARIABLE_READERS = frozenset({'get-variable'})
-
-
-class Ps1BodyReads(NamedTuple):
-    """
-    What the functions and stored scriptblocks of one tree read, which a call anywhere may run: the
-    names read inside one, and whether a command reading a name given as data stands inside one.
-    """
-    names: frozenset[str]
-    dynamic: bool
-
-
-def _reads_a_name_given_as_data(node: Node) -> bool:
-    """
-    Whether *node* is a command that reads a variable named by data rather than spelled.
-    """
-    if not isinstance(node, Ps1CommandInvocation):
-        return False
-    resolved = resolve_command_name(node)
-    return resolved is not None and resolved in _DYNAMIC_VARIABLE_READERS
-
-
-def _name_read(node: Node) -> str | None:
-    """
-    The name *node* reads, where it is a variable occurrence that observes the value.
-    """
-    if isinstance(node, Ps1Variable) and occurrence_role(node).observes:
-        return node.name.lower()
-    return None
-
-
-def reads_in_bodies(root: Node) -> Ps1BodyReads:
-    """
-    The `Ps1BodyReads` of the tree under *root*, scope by scope as
-    `refinery.lib.scripts.ps1.analysis.model.scope_local_nodes` partitions it. It is the same
-    answer for every graph of the tree, so its owner asks it once per tree version; a walk per graph
-    is the size of the script once per function a resuming `trap` guards.
-    """
-    names: set[str] = set()
-    dynamic = False
-    scopes: list[Node] = [root]
-    while scopes:
-        scope = scopes.pop()
-        for node in scope_local_nodes(scope):
-            if isinstance(node, Ps1ScriptBlock):
-                scopes.append(node)
-            elif scope is root:
-                continue
-            elif _reads_a_name_given_as_data(node):
-                dynamic = True
-            elif (name := _name_read(node)) is not None:
-                names.add(name)
-    return Ps1BodyReads(frozenset(names), dynamic)
-
-
 class _ContinuationReads:
     """
     Where the names a resuming trap's step-over reader may ask about are read across one script,
@@ -1962,42 +1906,44 @@ class _ContinuationReads:
     re-walking the graph per question.
 
     `by_name` maps a name to the graph nodes whose statements read it — the statement each read sits
-    in, resolved once by climbing to the first placed ancestor. An occurrence counts as a read when
-    it `occurrence_role.observes` the value, so a `++`/`--`, a compound assignment and a store
-    through an index or member read the name as well as write it; only a plain `=` store, a
-    `foreach` variable and a parameter replace the value without reading it. `in_a_body` is the
-    names read inside a function or stored scriptblock, which a call on the continuation may run
-    wherever the body sits. `dynamic_readers` is the nodes of commands that read a variable named by
-    data, which may read any name; a continuation reaching one keeps every skipped write.
-    `dynamic_reader_in_a_body` marks such a command written inside a stored body, which a call on
-    the continuation may run from anywhere, so it keeps every skipped write the way `in_a_body`
-    keeps the names read there.
+    in, resolved once by climbing to the first placed ancestor. What counts as a read is what
+    `refinery.lib.scripts.ps1.analysis.model.observed_names` gives: a variable that observes the
+    value, so a `++`/`--`, a compound assignment and a store through an index or member read the
+    name as well as write it, and a name a command or a call addresses as a string and reads.
+    `dynamic_readers` is the nodes that look up a name nobody can read
+    (`refinery.lib.scripts.ps1.analysis.naming.looks_up_unreadable_name`), which may be any name; a
+    continuation reaching one keeps every skipped write. *bodies* is the same two answers for the
+    functions and stored scriptblocks of the script, which a call on the continuation may run
+    wherever the body sits.
 
     Only the scope of the graph's owner, as
     `refinery.lib.scripts.ps1.analysis.model.scope_local_nodes` gives it, can be placed in the
-    graph, so that is all it walks, and a graph owned by a stored body places nothing of its own;
-    what the stored bodies read is the same for every graph of the tree and arrives as *bodies*.
+    graph, so that is all it walks, and a graph owned by a stored body places nothing of its own.
     Only the names in *asked* — the names a skipped statement of this graph writes — are carried
     through the continuation walk, one bit per name per component, so a name no question can reach
     costs nothing.
     """
 
-    def __init__(self, graph: ControlFlowGraph, bodies: Ps1BodyReads, asked: frozenset[str]):
+    def __init__(self, graph: ControlFlowGraph, bodies: Ps1NameSet, asked: frozenset[str]):
         self.by_name: dict[str, set[int]] = {}
         self.dynamic_readers: set[int] = set()
-        self.in_a_body = bodies.names
-        self.dynamic_reader_in_a_body = bodies.dynamic
+        self._bodies = bodies
         self._asked = asked
         if not isinstance(graph.owner, Ps1ScriptBlock):
             for node in scope_local_nodes(graph.owner):
-                if _reads_a_name_given_as_data(node):
-                    placed = _placed_statement(node, graph)
-                    if placed is not None:
-                        self.dynamic_readers.add(placed)
-                elif (name := _name_read(node)) is not None:
-                    placed = _placed_statement(node, graph)
-                    if placed is not None:
-                        self.by_name.setdefault(name, set()).add(placed)
+                if not isinstance(node, (Ps1Variable, Ps1CommandInvocation, Ps1InvokeMember)):
+                    continue
+                any_name = looks_up_unreadable_name(node)
+                names = tuple(observed_names(node))
+                if not any_name and not names:
+                    continue
+                placed = _placed_statement(node, graph)
+                if placed is None:
+                    continue
+                if any_name:
+                    self.dynamic_readers.add(placed)
+                for name in names:
+                    self.by_name.setdefault(name, set()).add(placed)
         nodes = {id(node): node for node in graph.nodes}
         sources: dict[str | None, list[CfgNode]] = {
             name: [nodes[placed] for placed in sites]
@@ -2009,11 +1955,11 @@ class _ContinuationReads:
     def read_on(self, name: str, resumed: frozenset[CfgNode]) -> bool:
         """
         Whether *name* may be read on the continuation that starts at *resumed*: by a statement
-        control reaches from there over plain edges, by a command that reads a name given as data
-        there, or by a body something there may call. A name outside the asked set was never carried
-        through the walk, and asking for one is refused rather than answered from nothing.
+        control reaches from there over plain edges, by a lookup of a name nobody can read there, or
+        by a body something there may call. A name outside the asked set was never carried through
+        the walk, and asking for one is refused rather than answered from nothing.
         """
-        if self.dynamic_reader_in_a_body or name in self.in_a_body:
+        if name in self._bodies:
             return True
         if name not in self._asked:
             raise LookupError(F'the continuation reads were not indexed for {name!r}')
@@ -2155,17 +2101,23 @@ class _SkipVerdicts:
     """
     Whether a statement one run executes and another skips does something a run can see, read with
     `_skipped_statement_is_observable` under one world. It owns everything that judgment keeps: what
-    each skipped statement writes, what the stored bodies of the tree read, and the continuation
-    reads of each graph. The names a graph's continuation index carries and the names a skipped
-    statement is judged by are both read off `_writes_at`, so the index holds every name a judgment
-    can ask about. Refused once the tree moves, as "observed".
+    each skipped statement writes and the continuation reads of each graph; what the stored bodies
+    of the tree read is *bodies*, which
+    `refinery.lib.scripts.ps1.analysis.model.Ps1SemanticModel.read_in_bodies` answers. The names a
+    graph's continuation index carries and the names a skipped statement is judged by are both read
+    off `_writes_at`, so the index holds every name a judgment can ask about. Refused once the tree
+    moves, as "observed".
     """
 
-    def __init__(self, world: Callable[[], Ps1WorldReach], root: Node, stamp: TreeStamp):
+    def __init__(
+        self,
+        world: Callable[[], Ps1WorldReach],
+        bodies: Callable[[], Ps1NameSet],
+        stamp: TreeStamp,
+    ):
         self._world = world
-        self._root = root
+        self._bodies = bodies
         self._stamp = stamp
-        self._bodies: Ps1BodyReads | None = None
         self._writes: dict[Node, _Writes] = {}
         self._reads: dict[int, _ContinuationReads] = {}
 
@@ -2181,12 +2133,10 @@ class _SkipVerdicts:
         """
         if self._stamp.moved():
             return [lambda member: True for _ in regions]
-        if self._bodies is None:
-            self._bodies = reads_in_bodies(self._root)
         reads = self._reads.get(id(graph))
         if reads is None:
             asked = _names_written_under(graph.owner, {graph.owner})
-            reads = self._reads[id(graph)] = _ContinuationReads(graph, self._bodies, asked)
+            reads = self._reads[id(graph)] = _ContinuationReads(graph, self._bodies(), asked)
         world = self._world()
 
         def observer(resumed: frozenset[CfgNode]) -> Callable[[CfgNode], bool]:
@@ -2220,7 +2170,9 @@ class Ps1HandlerVerdicts:
     `refinery.lib.scripts.ps1.analysis.faults.Ps1FaultReach.removing_traps_is_observed` through the
     removal plan. *raises* hands out the raise model of each reading of the world, built on the
     first verdict that reads it, so a pass that never weighs a handler under the world never has
-    one built.
+    one built. *bodies* hands out what the functions and stored scriptblocks of the tree read
+    (`refinery.lib.scripts.ps1.analysis.model.Ps1SemanticModel.read_in_bodies`), asked on the first
+    verdict about a skipped statement.
     """
 
     def __init__(
@@ -2228,13 +2180,14 @@ class Ps1HandlerVerdicts:
         faults: Ps1FaultReach,
         raises: Callable[[bool], Ps1RaiseModel],
         root: Node,
+        bodies: Callable[[], Ps1NameSet],
     ):
         root = tree_root(root)
         stamp = TreeStamp(root)
         self.faults = faults
         self._raises_of = raises
         self._raises: dict[bool, Ps1RaiseModel] = {}
-        self.skips = _SkipVerdicts(lambda: self.world, root, stamp)
+        self.skips = _SkipVerdicts(lambda: self.world, bodies, stamp)
         self._past = _PastVerdicts(faults, lambda: self.raises(True), stamp)
 
     @property

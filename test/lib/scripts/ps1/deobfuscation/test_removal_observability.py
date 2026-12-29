@@ -226,12 +226,75 @@ class TestPs1AnAliasAttributeBindsASecondNameForTheFunction(TestPs1):
 
 class TestPs1AStoreAFunctionReadsByNameIsKept(TestPs1):
 
-    @todo
     def test_a_store_a_function_reads_through_the_session_state_api_is_kept(self):
         self._assertKept("""
             function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('k') }
             $k = 'x'
             f
+        """)
+
+    def test_a_store_a_function_reads_through_the_variable_drive_is_kept(self):
+        self._assertKept("""
+            function f { Write-Host (Get-Content Variable:k) }
+            $k = 'x'
+            f
+        """)
+
+    def test_a_store_a_stored_block_reads_through_the_variable_drive_is_kept(self):
+        self._assertKept("""
+            $b = { Write-Host (Get-Content Variable:k) }
+            $k = 'x'
+            & $b
+        """)
+
+    def test_a_store_overwritten_before_the_function_reading_it_by_name_runs_is_removed(self):
+        self._assertDeobfuscatesTo("""
+            function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('k') }
+            $k = 'x'
+            $k = 'y'
+            f
+        """, """
+            function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('k') }
+            $k = 'y'
+            f
+        """)
+
+    def test_a_store_only_a_function_nothing_calls_reads_by_name_is_removed(self):
+        self._assertDeobfuscatesTo("""
+            function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('k') }
+            $k = 'x'
+            Write-Host 1
+        """, """
+            Write-Host 1
+        """)
+
+
+class TestPs1ATrapIsKeptWhereAStoreItSkipsIsLookedUpByName(TestPs1):
+
+    def test_a_trap_skipping_a_store_a_function_reads_through_the_session_state_api_is_kept(self):
+        self._assertDeobfuscatesTo("""
+            trap { continue }
+            function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('y') }
+            $x = $([int]'a'; $y = 5)
+            f
+        """, """
+            trap { continue }
+            function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('y') }
+            $Null = $([int]'a'; $y = 5)
+            f
+        """)
+
+    def test_a_trap_skipping_a_store_a_listing_of_the_variable_names_reports_is_kept(self):
+        self._assertDeobfuscatesTo("""
+            trap { continue }
+            if (-not $Host) { Write-Host $y }
+            $x = $([int]'a'; $y = 5)
+            if ((Get-Variable).Name -contains 'y') { Write-Host 'set' } else { Write-Host 'unset' }
+        """, """
+            trap { continue }
+            if (-not $Host) { Write-Host $y }
+            $Null = $([int]'a'; $y = 5)
+            if ((Get-Variable).Name -contains 'y') { Write-Host 'set' } else { Write-Host 'unset' }
         """)
 
 

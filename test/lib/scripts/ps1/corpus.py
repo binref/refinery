@@ -1655,6 +1655,18 @@ CLAIMS: tuple[str, ...] = (
     "$x = 'a'; function f { Write-Host (Get-Variable x -ValueOnly) }; f; $x = 'c'",
     "$x = 'a'; Write-Host (Get-Variable x* | ForEach-Object Value); $x = 'c'",
     "$x = 'a'; Get-Variable x; $x = 'c'",
+    "function f { Write-Host (Get-Content Variable:k) }; $k = 'x'; f",
+    "$b = { Write-Host (Get-Content Variable:k) }; $k = 'x'; & $b",
+    "function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('k') }; "
+    "$k = 'x'; $k = 'y'; f",
+    "trap { continue }; function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('y') }; "
+    "$x = $([int]'a'; $y = 5); f",
+    "function f { Write-Host $ExecutionContext.SessionState.PSVariable.GetValue('y') }; "
+    "$x = $([int]'a'; $y = 5); f",
+    "trap { continue }; if (-not $Host) { Write-Host $y }; $x = $([int]'a'; $y = 5); "
+    "if ((Get-Variable).Name -contains 'y') { Write-Host 'set' } else { Write-Host 'unset' }",
+    "if (-not $Host) { Write-Host $y }; $x = $([int]'a'; $y = 5); "
+    "if ((Get-Variable).Name -contains 'y') { Write-Host 'set' } else { Write-Host 'unset' }",
     '$v = 41; & { $v++; Write-Host $v }; Write-Host $v',
     "$i = 0; $null = [int]::TryParse('42', [ref]$script:i); Write-Host $i",
     "$env:z = '7'; $ok = [int]::TryParse('42', [ref]$env:z); Write-Host $env:z",

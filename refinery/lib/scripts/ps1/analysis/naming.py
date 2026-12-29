@@ -461,6 +461,25 @@ def reads_unreadable_name(node: Node) -> bool:
     computes after the drive, a `GetValue` or a `Get` of the session state's `PSVariable` handed a
     name it computes, and the session state handed anywhere but to one of the methods of its
     `PSVariable`. Such a read may observe every name, so no store is dead for want of a read of it.
+    A lookup that reads no more than the names it finds, as `(Get-Variable '*mdr*').Name` does,
+    observes no value and is no such read; `looks_up_unreadable_name` counts it.
+    """
+    return _looks_up_unreadable_name(node, for_values=True)
+
+
+def looks_up_unreadable_name(node: Node) -> bool:
+    """
+    Whether *node* looks up a variable whose name this cannot read, whatever it reads of what it
+    finds: every node `reads_unreadable_name` holds for, and one that reads only the names, which
+    learns of every variable whether it exists.
+    """
+    return _looks_up_unreadable_name(node, for_values=False)
+
+
+def _looks_up_unreadable_name(node: Node, for_values: bool) -> bool:
+    """
+    Whether *node* looks up a variable whose name this cannot read, and where *for_values* is set,
+    may use what it finds for more than the names.
     """
     if isinstance(node, Ps1Variable):
         return _leaks_the_variable_table(node)
@@ -473,7 +492,7 @@ def reads_unreadable_name(node: Node) -> bool:
             return True
         if role is not Ps1NameRole.READS or _intrinsic_name(node) is not None:
             return False
-        return method != 'get' or _left_by(node) is not _Left.NAMES
+        return not for_values or method != 'get' or _left_by(node) is not _Left.NAMES
     if not isinstance(node, Ps1CommandInvocation):
         return False
     for command in resolved_command_names(node):
@@ -485,7 +504,7 @@ def reads_unreadable_name(node: Node) -> bool:
             continue
         elif not _addresses_unreadable_variables(node, command):
             continue
-        if _reads_values(node, command):
+        if not for_values or _reads_values(node, command):
             return True
     return False
 
