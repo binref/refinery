@@ -5,6 +5,26 @@
 > If a release contains only bugfix, it contains no changelog details.
 > Otherwise, the changelog entries highlight only new or changed functionality.
 
+## Version 0.11.4
+
+> [!WARNING]
+> **BREAKING CHANGES**
+
+- The `xlmdeobf` unit was replaced by `xlm` (one chunk with metadata per executed cell)
+  and `xlmp` (print the same trace in readable form)
+- The syntax of `vcall` was changed; review the help output for details.
+- The upper bound for `ngrams` is now inclusive: `2:4` extracts n-grams of size 2, 3, and 4.
+- The `asn1` unit accepts the name of the expected format, e.g. `asn1 Certificate`, and decodes damaged input as far as possible.
+- The `pemeta` unit verifies code signatures and timestamps; it does not check certificate chains.
+- The `djs` unit became faster and better.
+- The `qr` unit reads many more codes from photos and noisy images,
+  supports Chinese text, GS1 codes, and messages split across several codes.
+- The `xtw` unit recognizes Nano, Zcash Sapling and unified, and Cardano enterprise and testnet addresses.
+- Format strings support the modifier `!p` for Python formatting, e.g. `{size!p:#x}`.
+- The `orjson` package is disabled in this release due to open security advisories.
+  JSON encoding and decoding will be slow in this release.
+  When a fix is published, refinery will turn `orjson` back on.
+
 ## Version 0.11.3
 
 > [!WARNING]  
