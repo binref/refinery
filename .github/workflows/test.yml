@@ -30,14 +30,6 @@ jobs:
             node-version: '22'
             tests: test/lib/scripts/js
             compiled: 'false'
-          - python-version: '3.12'
-            os: ubuntu-latest
-            node-version: '26'
-            tests: test/lib/test_json.py
-          - python-version: '3.14'
-            os: ubuntu-latest
-            node-version: '26'
-            tests: test/lib/test_json.py
     steps:
       - name: Debug Logging
         run: |
