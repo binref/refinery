@@ -1,0 +1,32 @@
+name: exhaustive tests
+
+on:
+  workflow_call:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      REFINERY_STOREPATH: ${{ github.workspace }}/refinery-test-data
+    steps:
+      - name: Checkout Main Repository
+        uses: actions/checkout@v5
+      - name: Checkout Test Data
+        uses: actions/checkout@v5
+        with:
+          repository: binref/refinery-test-data
+          path: refinery-test-data
+      - name: Install Dependencies
+        uses: ./.github/actions/setup/
+        with:
+          py: '3.13'
+          os: windows-latest
+          node: '26'
+      - name: Run Tests
+        uses: ./.github/actions/test/
+        with:
+          py: '3.13'
+          os: windows-latest
+          node: '26'
+          tests: --exhaustive test
+          compiled: 'false'
