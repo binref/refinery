@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import codecs
 import email.utils
 import re
 
+from email.message import Message
 from email.parser import BytesParser
 from email.policy import Compat32
 from typing import TYPE_CHECKING, Iterable
 
 from refinery.lib import json
-from refinery.lib.id import is_likely_email
+from refinery.lib.id import guess_text_encoding, is_likely_email
 from refinery.lib.mime import file_extension
 from refinery.lib.types import asbuffer, isbuffer
 from refinery.units.formats import PathExtractorUnit, UnpackResult
@@ -18,6 +20,19 @@ if TYPE_CHECKING:
     from refinery.lib.outlook import MsgAttachment, MsgFile
 
 CDFv2_MARKER = B'\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1'
+
+_FIRST_LINE = re.compile(BR'From |[!-9;-~]+:')
+
+
+def _extends_ascii(codec: str) -> bool:
+    return 'From:'.encode(codec) == B'From:'
+
+
+def _encodes_ideographs(codec: str) -> bool:
+    try:
+        return bool('\N{CJK UNIFIED IDEOGRAPH-4E00}'.encode(codec))
+    except UnicodeEncodeError:
+        return False
 
 
 class RawHeaders(Compat32):
@@ -189,28 +204,72 @@ class xtmail(PathExtractorUnit):
         import chardet
         return chardet
 
-    def _get_parts_regular(self, data: bytes):
-        for codec in ('ascii', 'utf8', ...):
+    def _detect_codec(self, data: bytes | bytearray) -> str | None:
+        """
+        Returns the name of a codec that decodes all of the given data as text. The result is `None`
+        if there is no such codec.
+        """
+        def candidates():
+            yield 'ascii'
+            yield 'utf8'
+            if codec := self._chardet.detect(data)['encoding']:
+                yield codec
+        for codec in candidates():
             try:
-                if codec is ...:
-                    info = self._chardet.detect(data)
-                    codec = str(info['encoding'])
-                text = data.decode(codec)
-                break
-            except UnicodeDecodeError:
+                data.decode(codec)
+            except (LookupError, UnicodeDecodeError):
                 continue
-        else:
+            else:
+                return codec
+        return None
+
+    def _normalize_encoding(self, data: bytes | bytearray) -> bytes | bytearray:
+        """
+        Converts a message that was saved in an encoding like UTF-16, which does not extend ASCII,
+        to UTF-8. The bytes of any other message remain the same, except that a byte order mark is
+        removed.
+        """
+        if data.startswith(codecs.BOM_UTF8):
+            data = data[len(codecs.BOM_UTF8):]
+        if _FIRST_LINE.match(data):
+            return data
+        if (text := guess_text_encoding(data)) and text.step > 1:
+            codec = text.codec
+            data = data[text.bom:]
+        elif (codec := self._detect_codec(data)) is None:
             raise ValueError('This is not a plaintext email message.')
+        elif _extends_ascii(codec):
+            return data
+        return data.decode(codec, 'replace').encode('utf8')
 
-        byte_order_mark = '\N{ZERO WIDTH NO-BREAK SPACE}'
-        extends_ascii = 'From:'.encode(codec) == B'From:'
+    def _detect_header_codec(self, data: bytes | bytearray, msg: Message) -> str:
+        """
+        Returns the name of the codec for all 8-bit header values of the given message, including
+        those of its parts. Header values that are valid UTF-8 are considered to be UTF-8, even if
+        the message as a whole is not. The exception is a message in an East Asian charset: A pair
+        of bytes that encodes one of its characters can also be a character in UTF-8, but only one
+        that takes no more than two bytes.
+        """
+        values = '\n'.join(
+            value for part in msg.walk() for value in part.values()
+        ).encode('ascii', 'surrogateescape')
+        values_codec = self._detect_codec(values)
+        if values_codec == 'ascii':
+            return values_codec
+        message_codec = self._detect_codec(data)
+        if values_codec == 'utf8':
+            east_asian = message_codec and _encodes_ideographs(message_codec)
+            if not east_asian or max(values) >= 0xE0:
+                return values_codec
+        for codec in (message_codec, values_codec):
+            if codec and _extends_ascii(codec):
+                return codec
+        return 'ascii'
 
-        if text.startswith(byte_order_mark) or not extends_ascii:
-            codec = 'utf8'
-            data = text.removeprefix(byte_order_mark).encode(codec)
-
+    def _get_parts_regular(self, data: bytes | bytearray):
+        data = self._normalize_encoding(data)
         msg = BytesParser(policy=RawHeaders()).parsebytes(data)
-        decoded_headers = DecodedHeaders(codec)
+        decoded_headers = DecodedHeaders(self._detect_header_codec(data, msg))
         for part in msg.walk():
             part.policy = decoded_headers
 

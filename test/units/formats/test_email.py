@@ -176,6 +176,98 @@ class TestEmailUnpacker(TestUnitBase):
         out = data | self.load() | {'path': ...}
         self.assertEqual(out['attachments/M\N{REPLACEMENT CHARACTER}rz.bin'], B'Hello World')
 
+    def _message_with_raw_attachment(self, subject: bytes, attachment: bytes) -> bytes:
+        return inspect.cleandoc("""
+            From: sender@example.com
+            To: info@example.com
+            Subject: [SUBJECT]
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="frontier"
+
+            --frontier
+            Content-Type: text/plain
+
+            Hello
+            --frontier
+            Content-Type: application/octet-stream
+            Content-Disposition: attachment; filename="[SUBJECT].bin"
+            Content-Transfer-Encoding: binary
+
+            [ATTACHMENT]
+            --frontier--
+        """).encode('utf8').replace(B'[SUBJECT]', subject).replace(B'[ATTACHMENT]', attachment)
+
+    def test_raw_binary_attachment_is_extracted_unchanged(self):
+        attachment = bytes(range(0x100))
+        data = self._message_with_raw_attachment(B'Invoice', attachment)
+        out = data | self.load() | {'path': ...}
+        self.assertEqual(json.loads(out['headers.json'])['Subject'], 'Invoice')
+        self.assertEqual(out['body.txt'], B'Hello')
+        self.assertEqual(out['attachments/Invoice.bin'], attachment)
+
+    def test_8bit_headers_next_to_a_raw_binary_attachment(self):
+        subject = 'Счёт на оплату и договор во вложении'
+        attachment = bytes(range(0x100))
+        for codec in ('utf8', 'cp1251'):
+            data = self._message_with_raw_attachment(subject.encode(codec), attachment)
+            out = data | self.load() | {'path': ...}
+            self.assertEqual(json.loads(out['headers.json'])['Subject'], subject)
+            self.assertEqual(out[F'attachments/{subject}.bin'], attachment)
+
+    def test_unreadable_characters_in_headers_are_replaced(self):
+        attachment = bytes(range(0x100))
+        data = self._message_with_raw_attachment(B'Invoice \xFF\0\1\2\3\4\5\6', attachment)
+        out = data | self.load() | {'path': ...}
+        subject = json.loads(out['headers.json'])['Subject']
+        self.assertEqual(subject, 'Invoice \N{REPLACEMENT CHARACTER}\0\1\2\3\4\5\6')
+        self.assertEqual(out['body.txt'], B'Hello')
+        self.assertIn(attachment, out.values())
+
+    def test_utf8_subject_of_a_message_with_a_body_in_another_charset(self):
+        subject = 'Счёт на оплату'
+        body = 'Здравствуйте, это письмо о счёте на оплату. Пожалуйста, откройте вложение.'
+        data = inspect.cleandoc("""
+            From: sender@example.com
+            To: info@example.com
+            Subject: [SUBJECT]
+            MIME-Version: 1.0
+            Content-Type: text/plain; charset=windows-1251
+            Content-Transfer-Encoding: 8bit
+
+            [BODY]
+        """).encode('utf8').replace(
+            B'[SUBJECT]', subject.encode('utf8')).replace(B'[BODY]', body.encode('cp1251'))
+        out = data | self.load() | {'path': ...}
+        self.assertEqual(json.loads(out['headers.json'])['Subject'], subject)
+        self.assertEqual(out['body.txt'].decode('cp1251'), body)
+
+    def test_chinese_subject_whose_bytes_are_also_valid_utf8(self):
+        data = inspect.cleandoc("""
+            From: sender@example.com
+            To: info@example.com
+            Subject: 谢谢
+            MIME-Version: 1.0
+            Content-Type: text/plain; charset=gb2312
+            Content-Transfer-Encoding: 8bit
+
+            您好，发票已经收到，请查看附件。如有问题，请随时与我们联系。
+        """).encode('gb18030')
+        out = data | self.load() | {'path': ...}
+        self.assertEqual(json.loads(out['headers.json'])['Subject'], '谢谢')
+
+    def test_message_saved_as_utf16_without_byte_order_mark(self):
+        for codec in ('utf-16-le', 'utf-16-be'):
+            data = self._message_with_raw_attachment(B'Invoice', B'World')
+            data = data.decode('utf8').encode(codec)
+            out = data | self.load() | {'path': ...}
+            self.assertEqual(json.loads(out['headers.json'])['Subject'], 'Invoice')
+            self.assertEqual(out['body.txt'], B'Hello')
+            self.assertEqual(out['attachments/Invoice.bin'], B'World')
+
+    def test_binary_data_without_headers_is_refused(self):
+        with self.assertRaises(ValueError):
+            bytes(range(0x100)) | self.load() | []
+
     def test_long_subject_and_attachment_name_split_into_several_words(self):
         data = inspect.cleandoc("""
             From: sender@example.com
