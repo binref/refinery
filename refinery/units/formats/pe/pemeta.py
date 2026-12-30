@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import codecs
 import itertools
-import json
 
 from contextlib import suppress
 from dataclasses import dataclass
@@ -10,7 +9,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, cast
 
-from refinery.lib import lief
+from refinery.lib import json, lief
 from refinery.lib.dotnet.header import DotNetHeader
 from refinery.lib.dt import date_from_timestamp, filetime
 from refinery.lib.id import is_likely_pe
@@ -79,8 +78,7 @@ class VersionInfo:
         return not self.err
 
 
-with datapath('rich.json').open('r') as stream:
-    RICH = json.load(stream)
+RICH = json.loads(datapath('rich.json').read_bytes())
 
 
 class ShortPID(str, Enum):

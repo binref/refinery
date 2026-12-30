@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import json
 import re
 
 from typing import Iterable
 
+from refinery.lib import json
 from refinery.lib.patterns import formats
 from refinery.lib.structures import StructReader
 from refinery.lib.types import JSON, Param, buf
@@ -41,8 +41,6 @@ class JSONReader(StructReader):
             return None
         data = self._data[self._cursor:end]
         self._cursor = end
-        if isinstance(data, memoryview):
-            data = bytes(data)
         return json.loads(data)
 
     def skip_comma(self):

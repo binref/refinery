@@ -38,8 +38,7 @@ def _load(name: str) -> dict:
     LZMA rather than gzip because these tables are long stretches of repeated key names and type
     names, which a large compression window roughly halves where gzip and a binary encoding both do
     worse. Reading them through `refinery.lib.json` more than repays the extra decompression cost
-    where its preferred backend is present; where that backend is absent the standard-library
-    fallback is a few percent slower to load.
+    where jiter is available; where it is not, the standard library is a few percent slower to load.
     """
     with datapath(name).open('rb') as fp:
         return loads(lzma.decompress(fp.read()))

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import json
-
 from typing import TYPE_CHECKING
 
+from refinery.lib import json
 from refinery.lib.meta import MV
 from refinery.lib.structures import Struct, StructReader
 from refinery.units.formats.archive import ArchiveUnit, UnpackResult

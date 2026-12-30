@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import enum
 import functools
-import json
 import math
 import re
 
@@ -14,6 +13,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import TYPE_CHECKING, NamedTuple
 
+from refinery.lib import json
 from refinery.lib.inno.delphi import x87
 from refinery.lib.inno.delphi.errors import EConvertError, SysConst, Undefined
 from refinery.lib.inno.delphi.x87 import FPU, Real
@@ -51,7 +51,7 @@ class FormatSettings:
 
 @functools.cache
 def _regional_formats() -> dict[str, list]:
-    return json.loads(datapath('windows-locales.json').read_text(encoding='utf8'))
+    return json.loads(datapath('windows-locales.json').read_bytes())
 
 
 def val_integer(text: str, bits: int) -> tuple[int, int]:
