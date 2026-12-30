@@ -1,4 +1,5 @@
 import json
+import tracemalloc
 
 from .. import TestUnitBase
 
@@ -25,6 +26,19 @@ class TestPHPDeserializer(TestUnitBase):
     def test_a_php_reference_names_the_value_it_refers_to(self):
         data = B'a:3:{i:0;i:1;i:1;R:2;i:2;r:2;}'
         self.assertEqual(json.loads(data | self.load() | bytes), {'0': 1, '1': 1, '2': 1})
+
+    def test_an_array_that_holds_itself_is_refused_with_little_memory(self):
+        zeros = B''.join(B'i:%d;i:0;' % k for k in range(1, 20000))
+        data = B'a:20001:{i:0;i:99999999999999999999999;%si:20000;R:1;}' % zeros
+        unit = self.load()
+        tracemalloc.start()
+        try:
+            with self.assertRaises(ValueError):
+                unit.process(data)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 20_000_000)
 
     def test_null(self):
         result = B'N;' | self.load() | json.loads

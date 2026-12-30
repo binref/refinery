@@ -15,17 +15,12 @@ class GlobalDependenciesDummy(Unit, abstract=True):
     """
 
 
-def dependency(name: str, level: int = 0, more: str | None = None, disabled: bool = False):
+def dependency(name: str, level: int = 0, more: str | None = None):
     """
     This decorator is used to install a shared dependency.
     """
     def decorator(imp: Callable[[], Mod]):
-        if disabled:
-            def _disabled_import():
-                raise ImportError(F'The dependency {name} is disabled.')
-            imp = _disabled_import
         dep = LazyDependency(imp, name, level, more)
-        if not disabled:
-            dep.register(GlobalDependenciesDummy)
+        dep.register(GlobalDependenciesDummy)
         return dep()
     return decorator

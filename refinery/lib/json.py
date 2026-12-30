@@ -1,8 +1,12 @@
 """
 This module provides JSON encoding and decoding. All refinery units should use this interface
-rather than the standard library JSON module. It first attempts to use the orJSON external library
-as backend, which is much faster, and then falls back to the standard library if orJSON is not
-available.
+rather than the standard library JSON module. It uses the external library jiter, which is much
+faster, and the standard library if jiter is not available or refuses the input.
+
+What a value looks like in JSON is decided before either library sees it: The function
+`refinery.lib.fast.jsonable.jsonable` converts everything that is not a basic type. The output is
+therefore the same for both libraries, except for the spelling of very small decimals: The standard
+library writes `1e-07` and `1e-05` where jiter writes `1e-7` and `0.00001`.
 """
 from __future__ import annotations
 
@@ -10,11 +14,12 @@ import codecs
 import json as pyjson
 
 from datetime import date, datetime, time
-from enum import Enum, IntFlag
+from enum import Enum
 from uuid import UUID
 
-from refinery.lib.shared.orjson import orjson
-from refinery.lib.types import Any, Callable, Generator, isbuffer
+from refinery.lib.fast.jsonable import jsonable
+from refinery.lib.shared.jiter import jiter
+from refinery.lib.types import Any, Callable, Generator, buf, isbuffer
 
 
 def flattened(data: dict, prefix: str = '', separator: str = '.'):
@@ -66,8 +71,6 @@ def standard_conversions(o):
     """
     if (t := _common_conversions(o)) is not None:
         return t
-    if isinstance(o, IntFlag):
-        return [flag.name for flag in o.__class__ if o & flag == flag]
     if isinstance(o, UUID):
         return str(o)
     if isinstance(o, (set, tuple, frozenset)):
@@ -75,102 +78,12 @@ def standard_conversions(o):
     raise TypeError
 
 
-def preprocess(o, keys: bool = False):
-    """
-    This method ensures that no integers requiring more than 64 bits are stored within nested
-    dictionaries and lists of the input object. Integers that exceed this limit are converted
-    to hexadecimal string representations with prefix.
-
-    When the `keys` option is set, the method also uses `refinery.lib.json.convert_key` to turn
-    all non-string keys in dictionaries into strings.
-    """
-    if isinstance(o, dict):
-        if not keys:
-            for k, v in o.items():
-                o[k] = preprocess(v, keys=False)
-        else:
-            invalid_keys = []
-            for k, v in o.items():
-                if not isinstance(k, str):
-                    invalid_keys.append(k)
-                else:
-                    o[k] = preprocess(v, keys=True)
-            for k in invalid_keys:
-                o[convert_key(k)] = preprocess(o.pop(k))
-    elif isinstance(o, list):
-        for k, v in enumerate(o):
-            o[k] = preprocess(v, keys=keys)
-    elif isinstance(o, int) and o.bit_length() > 64:
-        return hex(o)
-    return o
-
-
-def py_json_dumps(
-    object,
-    pretty: bool = True,
-    checks: bool = True,
-    tojson: Callable[[Any], Any] | None = None,
-) -> bytes:
-    """
-    This is the JSON dump method wrapper which is based on the standard library backend. It is
-    exposed separately to allow testing.
-    """
-    default = tojson or standard_conversions
-    if checks:
-        object = preprocess(object, keys=True)
-    if pretty:
-        out = pyjson.dumps(object, ensure_ascii=False, default=default, indent=2)
-    else:
-        out = pyjson.dumps(object, ensure_ascii=False, default=default, indent=None, separators=(',', ':'))
-    return out.encode('utf8')
-
-
-try:
-    _or_json_loads = orjson.loads
-    _or_json_dumps = orjson.dumps
-except ImportError:
-    dumps = py_json_dumps
-    loads = pyjson.loads
-else:
-    def __loads(data):
-        # orjson does not like subclasses of bytearray, and we do that a lot
-        return _or_json_loads(memoryview(data))
-
-    def __dumps(
-        object,
-        pretty: bool = True,
-        checks: bool = True,
-        tojson: Callable[[Any], Any] | None = None,
-    ):
-        default = tojson or standard_conversions
-        options = (
-            0
-            | orjson.OPT_PASSTHROUGH_DATETIME
-            | orjson.OPT_NON_STR_KEYS
-            | orjson.OPT_OMIT_MICROSECONDS
-            | orjson.OPT_SERIALIZE_DATACLASS
-            | orjson.OPT_SERIALIZE_UUID
-        )
-        if pretty:
-            options |= orjson.OPT_INDENT_2
-        if checks:
-            object = preprocess(object)
-        return _or_json_dumps(
-            object,
-            option=options,
-            default=default,
-        )
-
-    loads = __loads
-    dumps = __dumps
-
-
 def bytes_as_array(o):
     """
     A default handler that will convert byte strings to lists of integers.
     """
     if isbuffer(o):
-        return [int(b & 0xFF) for b in o]
+        return list(bytes(o))
     return standard_conversions(o)
 
 
@@ -183,19 +96,99 @@ def bytes_as_string(o):
     return standard_conversions(o)
 
 
+def _prepare(object: Any, tojson: Callable[[Any], Any] | None) -> Any:
+    return jsonable(object, tojson or standard_conversions, convert_key)
+
+
+def _builtin_write(value: Any, pretty: bool) -> bytes:
+    if pretty:
+        out = pyjson.dumps(value, ensure_ascii=False, indent=2)
+    else:
+        out = pyjson.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    return out.encode('utf8', 'backslashreplace')
+
+
+def _is_jiter_panic(error: BaseException) -> bool:
+    """
+    When jiter runs out of memory, it raises an error that is not an `Exception` and whose type
+    cannot be imported.
+    """
+    return type(error).__module__ == 'pyo3_runtime'
+
+
+def builtin_dumps(
+    object: Any,
+    pretty: bool = True,
+    tojson: Callable[[Any], Any] | None = None,
+) -> bytes:
+    """
+    The variant of `dumps` that uses only the standard library.
+    """
+    return _builtin_write(_prepare(object, tojson), pretty)
+
+
+def builtin_loads(data: str | buf) -> Any:
+    """
+    The variant of `loads` that uses only the standard library.
+    """
+    if isinstance(data, str):
+        return pyjson.loads(data)
+    return pyjson.loads(bytes(memoryview(data)))
+
+
+def _jiter_dumps(
+    object: Any,
+    pretty: bool = True,
+    tojson: Callable[[Any], Any] | None = None,
+) -> bytes:
+    value = _prepare(object, tojson)
+    try:
+        return jiter.to_json(value, indent=2 if pretty else None)
+    except (RecursionError, UnicodeEncodeError):
+        pass
+    except BaseException as error:
+        if not _is_jiter_panic(error):
+            raise
+    return _builtin_write(value, pretty)
+
+
+def _jiter_loads(data: str | buf) -> Any:
+    if isinstance(data, str):
+        return pyjson.loads(data)
+    data = bytes(memoryview(data))
+    try:
+        return jiter.from_json(data)
+    except ValueError:
+        pass
+    except BaseException as error:
+        if not _is_jiter_panic(error):
+            raise
+    return pyjson.loads(data)
+
+
+try:
+    jiter.to_json
+except ImportError:
+    dumps = builtin_dumps
+    loads = builtin_loads
+else:
+    dumps = _jiter_dumps
+    loads = _jiter_loads
+
+
 __pdoc__ = {
     'dumps': (
-        'A unified proxy method for dumping input data to JSON, using either the orJSON or the '
-        'standard library as backend, depending on what is available. The interface more closely '
-        'resembles orJSON: The `pretty` option controls whether the output is indented or '
-        'minified, and an optional conversion handler can be passed as the `default` parameter '
-        'to serialize Python objects that are not handled natively by the backend. Finally, the '
-        'option `checks` can be set to false to prevent all preprocessing of the input data. Use '
-        'it when you are absolutely certain that the input is JSON-serializable and requires no '
-        'normalization of any kind.'
+        'Writes the given object as UTF-8 encoded JSON, using jiter or the standard library as '
+        'backend, depending on what is available. The `pretty` option controls whether the output '
+        'is indented or minified. The optional conversion handler `tojson` is called for every '
+        'value that is not of a basic type, and its result is converted in turn; the default is '
+        '`standard_conversions`. Integers of more than 64 bits are written as hexadecimal strings '
+        'with prefix, and dictionary keys that are not strings are passed to `convert_key`. The '
+        'given object is never changed.'
     ),
     'loads': (
-        'A unified proxy method for loading JSON data as a Python object, using either orJSON '
-        'or the standard library backend.'
+        'Reads JSON data as a Python object, using jiter or the standard library as backend, '
+        'depending on what is available. Everything that jiter refuses is read by the standard '
+        'library, which also raises the errors for damaged documents.'
     ),
 }
