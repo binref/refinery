@@ -4,6 +4,7 @@ from . import link_ole_child, rename_ole_entry
 from refinery.lib.ole.file import OleFile
 
 import base64
+import inspect
 import lzma
 import json
 
@@ -28,6 +29,70 @@ class TestEmailUnpacker(TestUnitBase):
         self.assertEqual(zipfile[:2], B'PK')
         self.assertIn(B'require.05.21.doc', zipfile)
         self.assertEqual(len(zipfile), 77_848)
+
+    def test_8bit_utf8_body_and_headers(self):
+        data = inspect.cleandoc("""
+            From: =?utf-8?q?J=C3=BCrgen?= <juergen@example.com>
+            To: info@example.com
+            Subject: Ihre Rechnung für März
+            MIME-Version: 1.0
+            Content-Type: text/plain; charset=utf-8
+            Content-Transfer-Encoding: 8bit
+
+            Grüße aus Köln, die Rechnung über 50 € ist fällig.
+            Здравствуйте, счёт во вложении.
+        """).encode('utf8')
+        out = data | self.load() | {'path': ...}
+        headers = json.loads(out['headers.json'])
+        self.assertEqual(headers['From'], 'Jürgen <juergen@example.com>')
+        self.assertEqual(headers['Subject'], 'Ihre Rechnung für März')
+        self.assertEqual(
+            out['body.txt'].decode('utf8').splitlines(), [
+                'Grüße aus Köln, die Rechnung über 50 € ist fällig.',
+                'Здравствуйте, счёт во вложении.',
+            ])
+
+    def test_8bit_parts_keep_their_own_charset(self):
+        data = inspect.cleandoc("""
+            From: sender@example.com
+            To: info@example.com
+            Subject: Invoice
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="frontier"
+
+            --frontier
+            Content-Type: text/plain; charset=windows-1251
+            Content-Transfer-Encoding: 8bit
+
+            Здравствуйте, это письмо о счёте на оплату. Пожалуйста, откройте вложение.
+            --frontier
+            Content-Type: text/csv; charset=windows-1251
+            Content-Disposition: attachment; filename="invoice.csv"
+            Content-Transfer-Encoding: 8bit
+
+            Сумма;100
+            --frontier--
+        """).encode('cp1251')
+        out = data | self.load() | {'path': ...}
+        self.assertEqual(
+            out['body.txt'].decode('cp1251'),
+            'Здравствуйте, это письмо о счёте на оплату. Пожалуйста, откройте вложение.')
+        self.assertEqual(out['attachments/invoice.csv'].decode('cp1251'), 'Сумма;100')
+
+    def test_message_saved_as_utf16(self):
+        data = inspect.cleandoc("""
+            From: sender@example.com
+            To: info@example.com
+            Subject: Счёт на оплату
+            MIME-Version: 1.0
+            Content-Type: text/plain; charset=utf-8
+            Content-Transfer-Encoding: 8bit
+
+            Здравствуйте, счёт во вложении.
+        """).encode('utf-16')
+        out = data | self.load() | {'path': ...}
+        self.assertEqual(json.loads(out['headers.json'])['Subject'], 'Счёт на оплату')
+        self.assertEqual(out['body.txt'].decode('utf8'), 'Здравствуйте, счёт во вложении.')
 
     def test_cdfv2_01(self):
         data = self.download_sample('f4d5353552501b7aa0f9bb400e0d0349487dc45cbe5ce82fe5e7de526d37f301')
