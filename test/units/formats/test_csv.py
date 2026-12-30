@@ -6,6 +6,14 @@ from .. import TestUnitBase
 
 class TestCSVConverter(TestUnitBase):
 
+    def test_preserve_quoted_line_endings(self):
+        data = B'id,text\r\n1,"first\r\nsecond\rthird"\r\n2,last\r\n'
+        rows = [json.loads(row) for row in data | self.load()]
+        self.assertEqual(rows, [
+            {'id': 1, 'text': 'first\r\nsecond\rthird'},
+            {'id': 2, 'text': 'last'},
+        ])
+
     def test_basic(self):
         @inspect.getdoc
         class data:

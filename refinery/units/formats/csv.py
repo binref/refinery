@@ -95,7 +95,7 @@ class csv(Unit):
                 return date.isoformat(' ', 'seconds')
             return field
 
-        with io.TextIOWrapper(MemoryFile(data), self.codec) as stream:
+        with io.TextIOWrapper(MemoryFile(data), self.codec, newline='') as stream:
             rows = _csv.reader(stream, quotechar=quote, delimiter=delim, skipinitialspace=True)
             keys = next(rows)
             for row in rows:
