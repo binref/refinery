@@ -1761,21 +1761,21 @@ class TestEitherModelReadsTheTextAFoldWouldWrite(_EachModel):
 
 class TestTheTextsOfAProgramAreReadInTimeThatGrowsWithTheProgram(TestBase):
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_the_calls_of_a_two_text_helper(self):
         def program(count: int) -> str:
             calls = ''.join(F"var k{i} = {i}; mk('a{i}', 'return a{i} + k{i}');" for i in range(count))
             return F'function mk(p, b) {{ return new Function(p, b); }} {calls}'
         _assert_the_deobfuscation_takes_time_that_grows_with_the_program(self, program(400), program(1600))
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_a_chain_of_choices_sharing_names(self):
         def program(depth: int) -> str:
             chain = ''.join(F'var a{i} = c ? a{i + 1} : a{i + 1};' for i in range(depth))
             return F"var c = process.argv.length > 99; {chain} var a{depth} = 'x = 1'; eval(a0);"
         _assert_the_deobfuscation_takes_time_that_grows_with_the_program(self, program(320), program(1280))
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     @skipped_without_pin
     def test_the_texts_a_helper_is_handed_once_a_fold_spells_them(self):
         def program(count: int) -> str:

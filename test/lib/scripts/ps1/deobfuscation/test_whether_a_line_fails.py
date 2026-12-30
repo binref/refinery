@@ -350,7 +350,7 @@ class TestPs1CallsNobodyCanAttributeCostLinearWork(TestPs1):
 
         self.assertWorkGrowsLinearly(work, 8)
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_unrelated_computed_calls_beside_many_trapped_functions(self):
         def work(size: int) -> int:
             lines = [F'iex $c{index}' for index in range(size)]

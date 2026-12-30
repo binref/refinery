@@ -779,7 +779,7 @@ class TestNeitherEscapeLeavesAProgramNothingCanSpell(TestBase):
 
 class TestARefusalStillLetsTheRunEnd(TestBase):
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_every_refused_shape_is_deobfuscated_within_the_bound(self):
         rows = [
             source

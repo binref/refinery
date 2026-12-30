@@ -5425,7 +5425,7 @@ class TestPs1OracleBatchesFitTheBudget(Ps1OracleTest):
             self.assertEqual(echo(sources), sources)
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1OracleMeasuresWhatItClaims(Ps1OracleTest):
     """
@@ -5476,7 +5476,7 @@ class TestPs1OracleMeasuresWhatItClaims(Ps1OracleTest):
             behaviour('Write-Output "not reviewed"')
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1OracleReportsASourceItCannotSend(Ps1OracleTest):
     """
@@ -5533,7 +5533,7 @@ class TestPs1RewritingHappensBeforeAnyHostRuns(TestBase):
         self.assertEqual([rewrite('$x = 1'), rewrite('$y = 2')], ['$x = 1', '$y = 2'])
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1ParserAgreesWithWindowsPowerShell(Ps1OracleTest):
 
@@ -5572,7 +5572,7 @@ class TestPs1ParserAgreesWithWindowsPowerShell(Ps1OracleTest):
         self.assertEqual(rejected, [])
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1WordSpellingAgreesWithWindowsPowerShell(Ps1OracleTest):
     """
@@ -5597,7 +5597,7 @@ class TestPs1WordSpellingAgreesWithWindowsPowerShell(Ps1OracleTest):
         self.assertEqual(parse_reports(["foo ('a', 'b')"])[0].errors, ())
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1DeobfuscationPreservesBehaviour(Ps1OracleTest):
     """
@@ -5652,7 +5652,7 @@ class TestPs1DeobfuscationPreservesBehaviour(Ps1OracleTest):
 PRESERVED_ENVIRONMENT_HEALS: frozenset[str] = frozenset()
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1DeobfuscationPreservesTheEnvironmentInterface(Ps1OracleTest):
     """
@@ -5733,7 +5733,7 @@ class TestPs1EverySnippetIsStillRewritten(TestBase):
         self.assertEqual(sorted(untouched), sorted(UNREWRITTEN_SNIPPETS))
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1ValueTypesRestOnMeasuredBeliefs(Ps1OracleTest):
     """
@@ -5768,7 +5768,7 @@ class TestPs1ValueTypesRestOnMeasuredBeliefs(Ps1OracleTest):
         )
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1DeobfuscationPreservesValueTypes(Ps1OracleTest):
     """
@@ -5806,7 +5806,7 @@ class TestPs1DeobfuscationPreservesValueTypes(Ps1OracleTest):
         self.assertEqual(sorted(set(TYPE_DEFECTS) & set(BEHAVIOUR_DEFECTS)), [])
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1CorruptionLedgerRestsOnMeasuredBeliefs(Ps1OracleTest):
     """
@@ -5847,7 +5847,7 @@ class TestPs1CorruptionLedgerRestsOnMeasuredBeliefs(Ps1OracleTest):
         )
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1CommandTablesRestOnMeasuredBeliefs(Ps1OracleTest):
     """
@@ -5974,7 +5974,7 @@ foreach ($name in $names) {
 )
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1CuratedMethodTablesRestOnMeasuredBeliefs(Ps1OracleTest):
     """
@@ -6012,7 +6012,7 @@ class TestPs1CuratedMethodTablesRestOnMeasuredBeliefs(Ps1OracleTest):
         self.assertEqual(found, named)
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')
 class TestPs1CallFactsRestOnMeasuredBeliefs(Ps1OracleTest):
     """

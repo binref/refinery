@@ -318,7 +318,7 @@ class TestEveryTemplateHasTheNormalFormItsTextIsRewrittenTo(TestBase):
             {label: template_form(template) for label, template in EVERY_TEMPLATE.items()},
         )
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     @backlog
     def test_every_template_has_the_normal_form_of_its_text_once_the_normalize_group_ran(self):
         self.assertEqual(

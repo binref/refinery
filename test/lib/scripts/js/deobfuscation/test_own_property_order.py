@@ -265,7 +265,7 @@ class TestAPositionADeleteEmptiedIsNoLongerAnOwnKey(TestBase):
 @requires_node
 class TestTheEndOfTheSpaceAnArrayDrawsItsPositionsFrom(TestBase):
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_a_position_at_the_end_of_the_space_is_deobfuscated_in_bounded_time(self):
         finished = {
             body: deobfuscate_within(_walk(body), _SECONDS_A_DEOBFUSCATION_MAY_TAKE) is not None

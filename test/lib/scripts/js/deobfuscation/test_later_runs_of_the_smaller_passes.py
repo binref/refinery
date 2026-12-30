@@ -182,7 +182,7 @@ def _declined(row: _Declined, size: int) -> str:
     return ' '.join(row.code(k) for k in range(size))
 
 
-@pytest.mark.exhaustive
+@pytest.mark.expensive
 class TestALaterRunOfEachSmallerPass(TestBase):
 
     @skipped_without_pin

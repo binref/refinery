@@ -755,7 +755,7 @@ class TestAStringArrayHeldByAVariable(TestBase):
                         what_each_deobfuscated_script_pins({label: row}),
                     )
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_the_work_grows_linearly(self):
         for label, program in _GROWING.items():
             with self.subTest(label=label):

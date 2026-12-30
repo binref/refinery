@@ -2945,7 +2945,7 @@ class TestADeepChainOfLocalsFoldsToItsPrint(TestBase):
     def test_a_chain_of_three_hundred_locals_folds_to_its_print(self):
         self.assertEqual('console.log(1);', deobfuscate_source(_a_chain_of_local_increments(300)))
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     @opportunity
     def test_a_chain_of_four_hundred_locals_folds_to_its_print_at_the_default_recursion_limit(self):
         """
@@ -2966,7 +2966,7 @@ class TestADeepChainOfLocalsFoldsToItsPrint(TestBase):
 
 class TestAFlatScriptOfFunctionsEachWritingAName(TestBase):
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     @backlog
     def test_one_run_grows_linearly_with_the_number_of_functions(self):
         def work(count: int) -> int:

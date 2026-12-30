@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from test import lines_executed
+import pytest
+
+from test import TestBase, lines_executed
 from test.lib.scripts import guard
 from test.lib.scripts.guard import HeldModelRead, guarding
 from test.lib.scripts.keptcheck import KeptAnalysisTest
@@ -122,3 +124,22 @@ class TestServingAModelUnderTheCheck(KeptAnalysisTest):
                 return lines_executed(lambda: guard._stamp(cache, 'model', model))
 
         self.assertWorkDoesNotGrow(work, 10)
+
+
+class TestAnOutdatedModelIsRefusedWhereTheRunAsksForIt(TestBase):
+
+    @pytest.fixture(autouse=True)
+    def _take_the_options_of_the_run(self, pytestconfig):
+        self.refusing = pytestconfig.getoption('extent') != 'regular' or pytestconfig.getoption('--check-kept')
+
+    def test_a_model_read_after_an_edit_is_refused_in_an_exhaustive_and_an_expensive_run_only(self):
+        ast = _parse()
+        model = ModelCache(ast).model
+        _rename_the_call(ast)
+        try:
+            model.root_scope
+        except HeldModelRead:
+            refused = True
+        else:
+            refused = False
+        self.assertEqual(refused, self.refusing)

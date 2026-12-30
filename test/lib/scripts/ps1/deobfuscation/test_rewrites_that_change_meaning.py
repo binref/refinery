@@ -116,7 +116,7 @@ class TestPs1AStoreBehindADispatchThatMayConstrainItIsNotFolded(TestPs1):
 
 class TestPs1InliningEveryPayloadCostsLinearWork(TestPs1):
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_functions_each_called_through_a_payload_under_a_try(self):
         def work(size: int) -> int:
             lines = [

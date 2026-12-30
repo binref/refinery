@@ -41,7 +41,7 @@ class TestBriefLZ(TestUnitBase):
         self.assertEqual(next(X | D), M)
         self.assertLessEqual(len(X), 24 + 8)
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_compression_leaves_nothing_to_the_collector(self):
         data = self.download_sample('c6bb166294257e53d0d4b9ef6fe362c8cbacef5ec2bd26f98c6d7043284dec73')[:0x10000]
         unit = self.load(reverse=True)

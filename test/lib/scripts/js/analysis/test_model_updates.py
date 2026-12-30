@@ -1799,7 +1799,7 @@ class TestTheKeysAKeptModelsAnswersAssumed(KeptAnalysisTest):
 
 class TestTheWorkOfAnUpdate(KeptAnalysisTest):
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_an_edit_in_each_function_nested_in_one_wrapper_costs_work_growing_linearly_with_them(self):
         def work(count: int) -> int:
             functions = ' '.join(F'function f{index}() {{ a; }}' for index in range(count))
@@ -1889,7 +1889,7 @@ class TestTheWorkOfAnUpdate(KeptAnalysisTest):
 
         self.assertWorkGrowsLinearly(work, 50)
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     @backlog
     def test_the_memory_of_a_model_handing_the_global_object_from_each_of_many_called_functions_grows_linearly_with_them(self):
         def memory(count: int) -> int:

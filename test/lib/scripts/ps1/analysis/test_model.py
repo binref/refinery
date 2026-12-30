@@ -868,7 +868,7 @@ class TestPs1AChainOfAliasesCostsAboutWhatItsLengthCosts(TestBase):
         for tree in trees:
             build_semantic_model(tree)
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_quadrupling_the_chain_does_not_cost_twenty_times_as_much(self):
         long = self._cost(self._LONG)
         short = self._cost(self._SHORT)

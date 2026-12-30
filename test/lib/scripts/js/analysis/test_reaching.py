@@ -130,7 +130,7 @@ class TestReaching(TestBase):
             tracemalloc.stop()
         return len(walked) + calls.call_count, after - before, reached
 
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_each_of_many_stores_reaches_the_read_after_it_at_a_cost_linear_in_the_stores(self):
         cost_1600, kept_1600, reached_1600 = self._each_store_asked_at_its_read(1600)
         cost_3200, kept_3200, reached_3200 = self._each_store_asked_at_its_read(3200)

@@ -13,12 +13,7 @@ import pytest
 from pathlib import Path
 
 from test import TestBase, conftest
-from test.lib.scripts.guard import HeldModelRead
 from test.lib.scripts.js.node.oracle import behavior, requires_node
-
-from refinery.lib.scripts import set_child_list
-from refinery.lib.scripts.js.analysis.cache import ModelCache
-from refinery.lib.scripts.js.parser import JsParser
 
 
 def a_configuration(cache: unittest.mock.Mock | None, **options: bool) -> unittest.mock.Mock:
@@ -82,59 +77,72 @@ class TestASessionKeepsWhatNodeAnsweredWhenItEnds(TestBase):
         self.assertEqual(kept, (1,))
 
 
-class TestOutdatedModelsAreRefusedOnlyInAnExhaustiveRun(unittest.TestCase):
+class TestASessionOfOneExpensiveTest(unittest.TestCase):
 
-    @pytest.fixture(autouse=True)
-    def _take_the_options_of_the_run(self, pytestconfig):
-        self.refusing = pytestconfig.getoption('--exhaustive') or pytestconfig.getoption('--check-kept')
-
-    def test_a_model_read_after_an_edit_is_refused_exactly_where_the_run_asks_for_it(self):
-        script = JsParser('var a = 1;').parse()
-        outdated = ModelCache(script).model
-        set_child_list(script, 'body', [])
-        try:
-            outdated.root_scope
-        except HeldModelRead:
-            refused = True
-        else:
-            refused = False
-        self.assertEqual(refused, self.refusing)
-
-
-class TestASessionOfOneExhaustiveTest(unittest.TestCase):
-
-    @pytest.mark.exhaustive
+    @pytest.mark.expensive
     def test_it_passes(self):
         self.assertTrue(True)
 
 
-class TestExhaustiveTestsRunOnlyWhenAskedFor(unittest.TestCase):
+class TestASessionOfOneRegularTest(unittest.TestCase):
+
+    def test_it_passes(self):
+        self.assertTrue(True)
+
+
+class TestWhichTestsARunOfEachExtentRuns(unittest.TestCase):
 
     @staticmethod
-    def _summary(*options: str) -> str:
-        root = Path(__file__).resolve().parents[1]
-        session = F'{Path(__file__).resolve().relative_to(root).as_posix()}::{TestASessionOfOneExhaustiveTest.__name__}'
+    def _output(session: str, *options: str) -> str:
         with tempfile.TemporaryDirectory() as cache:
             completed = subprocess.run(
                 [sys.executable, '-m', 'pytest', '-q', '-rs', '--strict-markers', '-o', F'cache_dir={cache}', *options, session],
-                cwd=root,
+                cwd=Path(__file__).resolve().parents[1],
                 capture_output=True,
                 text=True,
             )
         return completed.stdout
 
-    def test_a_run_without_the_option_skips_an_exhaustive_test_and_names_the_option(self):
-        summary = self._summary()
-        self.assertIn('1 skipped', summary)
-        self.assertNotIn('passed', summary)
-        self.assertIn('--exhaustive', summary)
+    def _output_of_the_expensive_test(self, *options: str) -> str:
+        return self._output(F'test/test_conftest.py::{TestASessionOfOneExpensiveTest.__name__}', *options)
 
-    def test_a_run_with_the_option_runs_an_exhaustive_test(self):
-        summary = self._summary('--exhaustive')
-        self.assertIn('1 passed', summary)
-        self.assertNotIn('skipped', summary)
+    def _output_of_the_regular_test(self, *options: str) -> str:
+        return self._output(F'test/test_conftest.py::{TestASessionOfOneRegularTest.__name__}', *options)
 
-    def test_the_workers_of_a_parallel_run_are_given_the_option(self):
-        summary = self._summary('--exhaustive', '-n', '1')
-        self.assertIn('1 passed', summary)
-        self.assertNotIn('skipped', summary)
+    def test_a_regular_run_skips_an_expensive_test_and_names_the_options_that_run_it(self):
+        output = self._output_of_the_expensive_test()
+        self.assertIn('1 skipped', output)
+        self.assertNotIn('passed', output)
+        self.assertIn('--exhaustive', output)
+        self.assertIn('--expensive', output)
+
+    def test_an_exhaustive_run_runs_an_expensive_and_a_regular_test(self):
+        self.assertIn('1 passed', self._output_of_the_expensive_test('--exhaustive'))
+        self.assertIn('1 passed', self._output_of_the_regular_test('--exhaustive'))
+
+    def test_an_expensive_run_runs_an_expensive_test_and_leaves_a_regular_one_out(self):
+        self.assertIn('1 passed', self._output_of_the_expensive_test('--expensive'))
+        output = self._output_of_the_regular_test('--expensive')
+        self.assertIn('1 deselected', output)
+        self.assertNotIn('passed', output)
+
+    def test_the_workers_of_a_parallel_run_are_given_the_extent(self):
+        for option in ('--exhaustive', '--expensive'):
+            with self.subTest(option):
+                self.assertIn('1 passed', self._output_of_the_expensive_test(option, '-n', '1'))
+
+    def test_an_expensive_run_repeats_the_regular_tests_that_run_the_javascript_deobfuscator(self):
+        for session in (
+            'test/units/scripting/test_djs.py::TestJsDeobfuscator',
+            'test/lib/scripts/js/analysis/test_dominance.py::TestDominance',
+        ):
+            with self.subTest(session):
+                self.assertEqual(
+                    self._output(session, '--collect-only', '--expensive').splitlines()[:-1],
+                    self._output(session, '--collect-only', '--exhaustive').splitlines()[:-1],
+                )
+
+    def test_an_expensive_run_leaves_out_what_every_run_checks_for_outdated_models(self):
+        output = self._output('test/lib/scripts/js/analysis/test_held_model_reads.py', '--collect-only', '--expensive')
+        self.assertIn('TestAnOutdatedModelIsRefusedWhereTheRunAsksForIt', output)
+        self.assertNotIn('TestAModelIsReadOnlyForTheTreeItDescribes', output)
