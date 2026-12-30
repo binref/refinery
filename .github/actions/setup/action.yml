@@ -50,4 +50,4 @@ runs:
           cipy="$venv/bin/python"
         fi
         echo "CIPY=$cipy" >> "$GITHUB_ENV"
-        python -m uv pip install --python "$cipy" ".[all]" pycodestyle pyflakes pytest-xdist
+        python -m uv pip install --python "$cipy" --only-binary jiter ".[all]" pycodestyle pyflakes pytest-xdist
