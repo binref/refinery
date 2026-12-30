@@ -108,8 +108,8 @@ jobs:
             CVE-2026-4539         # pygments bug we won't trigger
             CVE-2026-137940       # pillow ImageMath bug we won't trigger
 
-  exhaustive:
-    uses: ./.github/workflows/exhaustive.yml
+  expensive:
+    uses: ./.github/workflows/expensive.yml
 
   coverage:
     if: ${{ github.repository_owner == 'binref' }}

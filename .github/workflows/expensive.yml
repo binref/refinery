@@ -1,4 +1,4 @@
-name: exhaustive tests
+name: expensive tests
 
 on:
   workflow_call:
@@ -28,5 +28,5 @@ jobs:
           py: '3.13'
           os: windows-latest
           node: '26'
-          tests: --exhaustive test
+          tests: --expensive test
           compiled: 'false'
