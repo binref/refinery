@@ -269,6 +269,16 @@ class TestPs1AStoreAFunctionReadsByNameIsKept(TestPs1):
         """)
 
 
+class TestPs1AStoreACommandAsksAboutByItsDrivePathIsKept(TestPs1):
+
+    @todo
+    def test_an_environment_store_test_path_asks_about_is_kept(self):
+        self._assertKept("""
+            $env:k = 'x'
+            Write-Host (Test-Path Env:k)
+        """)
+
+
 class TestPs1ATrapIsKeptWhereAStoreItSkipsIsLookedUpByName(TestPs1):
 
     def test_a_trap_skipping_a_store_a_function_reads_through_the_session_state_api_is_kept(self):

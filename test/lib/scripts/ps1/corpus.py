@@ -1667,6 +1667,8 @@ CLAIMS: tuple[str, ...] = (
     "if ((Get-Variable).Name -contains 'y') { Write-Host 'set' } else { Write-Host 'unset' }",
     "if (-not $Host) { Write-Host $y }; $x = $([int]'a'; $y = 5); "
     "if ((Get-Variable).Name -contains 'y') { Write-Host 'set' } else { Write-Host 'unset' }",
+    "$env:k = 'x'; Write-Host (Test-Path Env:k)",
+    "$k = 'x'; Write-Host $ExecutionContext.InvokeCommand.ExpandString('$k')",
     '$v = 41; & { $v++; Write-Host $v }; Write-Host $v',
     "$i = 0; $null = [int]::TryParse('42', [ref]$script:i); Write-Host $i",
     "$env:z = '7'; $ok = [int]::TryParse('42', [ref]$env:z); Write-Host $env:z",

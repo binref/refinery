@@ -380,6 +380,10 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     'function g { ,(1, 2) }; $t = @(& { return g }); Write-Host $t.Count':
         'The output writes `2` where the snippet writes `1`: a call under `return` hands on the '
         'one array it writes, and the inlined value is unrolled.',
+    "$env:k = 'x'; Write-Host (Test-Path Env:k)":
+        'The output writes `False` where the snippet writes `True`: `Test-Path` asks whether the '
+        'variable exists by its drive path, and the store that makes it exist is removed as one '
+        'nothing reads.',
 }
 
 
@@ -593,6 +597,10 @@ CLAIM_TRANSCRIPTS: dict[str, tuple[str, ...]] = {
         'ERROR\tInvalidCastFromStringToInteger\tSystem.Management.Automation.RuntimeException',
         'INFO\tset',
     ),
+    "$env:k = 'x'; Write-Host (Test-Path Env:k)":
+        ('INFO\tTrue',),
+    "$k = 'x'; Write-Host $ExecutionContext.InvokeCommand.ExpandString('$k')":
+        ('INFO\tx',),
     '$v = 41; & { $v++; Write-Host $v }; Write-Host $v':
         ('INFO\t42', 'INFO\t41'),
     "$i = 0; $null = [int]::TryParse('42', [ref]$script:i); Write-Host $i":
@@ -5619,10 +5627,13 @@ class TestPs1DeobfuscationPreservesBehaviour(Ps1OracleTest):
 
 
 #: The defects the preserving model heals, which the class below measures the output of. Each is a
-#: write the analysis does not read between a store and a read of the same name: that model keeps
-#: both the store and the read, so the write the snippet makes is the one the output makes. No row
-#: is known to hold such a write.
-PRESERVED_ENVIRONMENT_HEALS: frozenset[str] = frozenset()
+#: store to the environment the analysis loses track of: a write it does not read between a store
+#: and a read of the same name, or a store whose only reader is a command it does not know to look
+#: the name up. That model keeps every store and every read of a stored name, so what the snippet
+#: leaves in the environment is what the output leaves there.
+PRESERVED_ENVIRONMENT_HEALS: frozenset[str] = frozenset({
+    "$env:k = 'x'; Write-Host (Test-Path Env:k)",
+})
 
 
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')

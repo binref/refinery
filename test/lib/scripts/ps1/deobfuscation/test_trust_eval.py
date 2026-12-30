@@ -6,7 +6,7 @@ from refinery.lib.scripts.ps1.deobfuscation.unused import Ps1JunkStatementRemova
 from refinery.lib.scripts.ps1.options import Ps1DeobfuscationOptions
 from refinery.lib.scripts.ps1.parser import Ps1Parser
 from refinery.lib.scripts.ps1.synth import Ps1Synthesizer
-from test import opportunity
+from test import opportunity, todo
 from test.lib.scripts import a_program
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
@@ -149,6 +149,26 @@ class TestPs1TrustedEvalDoesNotExcuseARebindingTheScriptWritesDown(TestPs1):
             Add-Type -TypeDefinition $src
             {_JUNK}
         """), trust_eval=True)
+
+
+class TestPs1TrustedEvalDoesNotExcuseAReadTheScriptWritesDown(TestPs1):
+
+    @todo
+    def test_a_literal_string_handed_to_expand_string_still_expands_to_the_stored_value(self):
+        self._assertDeobfuscatesToOneOf(
+            """
+            $k = 'x'
+            Write-Host $ExecutionContext.InvokeCommand.ExpandString('$k')
+            """,
+            """
+            $k = 'x'
+            Write-Host $ExecutionContext.InvokeCommand.ExpandString('$k')
+            """,
+            """
+            Write-Host 'x'
+            """,
+            trust_eval=True,
+        )
 
 
 class TestPs1TrustedEvalStillExcusesAnEvalBesideAProviderPathThatBindsNothing(TestPs1):
