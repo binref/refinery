@@ -176,6 +176,24 @@ class TestEmailUnpacker(TestUnitBase):
         out = data | self.load() | {'path': ...}
         self.assertEqual(out['attachments/M\N{REPLACEMENT CHARACTER}rz.bin'], B'Hello World')
 
+    def test_long_subject_and_attachment_name_split_into_several_words(self):
+        data = inspect.cleandoc("""
+            From: sender@example.com
+            To: info@example.com
+            Subject: =?utf-8?Q?Ihre_Rech?=
+             =?utf-8?Q?nung_f=C3=BCr_M=C3=A4rz?=
+            MIME-Version: 1.0
+            Content-Type: application/octet-stream
+            Content-Disposition: attachment; filename="=?utf-8?Q?Rech?=
+             =?utf-8?Q?nung_M=C3=A4rz.bin?="
+            Content-Transfer-Encoding: base64
+
+            SGVsbG8gV29ybGQ=
+        """).encode('utf8')
+        out = data | self.load() | {'path': ...}
+        self.assertEqual(json.loads(out['headers.json'])['Subject'], 'Ihre Rechnung für März')
+        self.assertEqual(out['attachments/Rechnung März.bin'], B'Hello World')
+
     def test_cdfv2_01(self):
         data = self.download_sample('f4d5353552501b7aa0f9bb400e0d0349487dc45cbe5ce82fe5e7de526d37f301')
         out = data | self.load() | {'path': ...}
