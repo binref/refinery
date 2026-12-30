@@ -176,6 +176,14 @@ class xtmail(PathExtractorUnit):
             path = path.rstrip('\0')
             yield UnpackResult(F'attachments/{path}', ad)
 
+    @staticmethod
+    def _replace_surrogates(text: str) -> str:
+        """
+        Puts the replacement character in place of each surrogate that is not part of a pair. Such
+        text cannot be encoded, and the path of an extracted item has to be.
+        """
+        return text.encode('utf-16', 'surrogatepass').decode('utf-16', 'replace')
+
     @PathExtractorUnit.Requires('chardet', 1)
     def _chardet():
         import chardet
@@ -216,7 +224,7 @@ class xtmail(PathExtractorUnit):
                 extension = file_extension(part.get_content_type(), 'txt')
                 path = F'body.{extension}'
             else:
-                path = path | mimewords | str
+                path = self._replace_surrogates(mimewords.convert(path))
                 path = F'attachments/{path}'
             try:
                 payload = part.get_payload(decode=True)

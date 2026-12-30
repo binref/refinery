@@ -134,6 +134,48 @@ class TestEmailUnpacker(TestUnitBase):
         self.assertEqual(json.loads(out['headers.json'])['Subject'], 'Счёт на оплату')
         self.assertEqual(out['body.txt'].decode('utf8'), 'Здравствуйте, счёт во вложении.')
 
+    def test_message_with_an_undecodable_subject_and_attachment_name_is_extracted(self):
+        data = inspect.cleandoc("""
+            From: =?utf-8?q?J=C3=BCrgen?= <juergen@example.com>
+            To: info@example.com
+            Subject: =?unknown-8bit?Q?Invoice?=
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="frontier"
+
+            --frontier
+            Content-Type: text/plain
+
+            Hello
+            --frontier
+            Content-Type: application/octet-stream
+            Content-Disposition: attachment; filename="=?unknown-8bit?Q?invoice.bin?="
+            Content-Transfer-Encoding: base64
+
+            SGVsbG8gV29ybGQ=
+            --frontier--
+        """).encode('utf8')
+        out = data | self.load() | {'path': ...}
+        headers = json.loads(out['headers.json'])
+        self.assertEqual(headers['From'], 'Jürgen <juergen@example.com>')
+        self.assertEqual(headers['Subject'], '=?unknown-8bit?Q?Invoice?=')
+        self.assertEqual(out['body.txt'], B'Hello')
+        self.assertEqual(out['attachments/=?unknown-8bit?Q?invoice.bin?='], B'Hello World')
+
+    def test_attachment_whose_name_does_not_match_its_charset_is_extracted(self):
+        data = inspect.cleandoc("""
+            From: sender@example.com
+            To: info@example.com
+            Subject: Invoice
+            MIME-Version: 1.0
+            Content-Type: application/octet-stream
+            Content-Disposition: attachment; filename="=?utf-8?Q?M=E4rz.bin?="
+            Content-Transfer-Encoding: base64
+
+            SGVsbG8gV29ybGQ=
+        """).encode('utf8')
+        out = data | self.load() | {'path': ...}
+        self.assertEqual(out['attachments/M\N{REPLACEMENT CHARACTER}rz.bin'], B'Hello World')
+
     def test_cdfv2_01(self):
         data = self.download_sample('f4d5353552501b7aa0f9bb400e0d0349487dc45cbe5ce82fe5e7de526d37f301')
         out = data | self.load() | {'path': ...}

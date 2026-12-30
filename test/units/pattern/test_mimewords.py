@@ -1,4 +1,5 @@
 from .. import TestUnitBase
+from ... import todo
 
 
 class TestMimeWords(TestUnitBase):
@@ -25,3 +26,27 @@ class TestMimeWords(TestUnitBase):
         ]).encode('UTF8')
 
         self.assertEqual(decoded, unit(subjects))
+
+    def test_only_the_words_that_cannot_be_decoded_are_left_unchanged(self):
+        for word in (
+            '=?unknown-8bit?Q?Hello?=',
+            '=?hex?Q?4142?=',
+            '=??Q?Hello?=',
+            '=?utf-8?X?Hello?=',
+            '=?utf-8?B?SGVsb?=',
+            '=?iso-2022-jp?B?GyRCJA==?=',
+        ):
+            with self.subTest(word):
+                data = F'=?utf-8?Q?J=C3=BCrgen?= wrote {word} to =?utf-8?Q?J=C3=B6rg?='
+                goal = F'Jürgen wrote {word} to Jörg'
+                self.assertEqual(data.encode('utf8') | self.load() | str, goal)
+
+    def test_charset_followed_by_a_language(self):
+        data = B'From: =?US-ASCII*EN?Q?Keith_Moore?= <moore@cs.utk.edu>'
+        goal = B'From: Keith Moore <moore@cs.utk.edu>'
+        self.assertEqual(data | self.load() | bytes, goal)
+
+    @todo
+    def test_space_between_adjacent_words_is_not_part_of_the_text(self):
+        data = B'(=?ISO-8859-1?Q?a?= =?ISO-8859-1?Q?b?=)'
+        self.assertEqual(data | self.load() | bytes, B'(ab)')
