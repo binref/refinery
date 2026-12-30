@@ -94,6 +94,46 @@ class TestEmailUnpacker(TestUnitBase):
         self.assertEqual(json.loads(out['headers.json'])['Subject'], 'Счёт на оплату')
         self.assertEqual(out['body.txt'].decode('utf8'), 'Здравствуйте, счёт во вложении.')
 
+    def test_attachment_behind_a_boundary_with_8bit_characters_is_extracted(self):
+        data = inspect.cleandoc("""
+            From: sender@example.com
+            To: info@example.com
+            Subject: Invoice
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="grenze-ü"
+
+            --grenze-ü
+            Content-Type: text/plain; charset=utf-8
+            Content-Transfer-Encoding: 8bit
+
+            Grüße aus Köln
+            --grenze-ü
+            Content-Type: application/octet-stream
+            Content-Disposition: attachment; filename="invoice.bin"
+            Content-Transfer-Encoding: base64
+
+            SGVsbG8gV29ybGQ=
+            --grenze-ü--
+        """).encode('utf8')
+        out = data | self.load() | {'path': ...}
+        self.assertEqual(out['body.txt'].decode('utf8'), 'Grüße aus Köln')
+        self.assertEqual(out['attachments/invoice.bin'], B'Hello World')
+
+    def test_message_saved_as_utf8_with_byte_order_mark(self):
+        data = inspect.cleandoc("""
+            From: sender@example.com
+            To: info@example.com
+            Subject: Счёт на оплату
+            MIME-Version: 1.0
+            Content-Type: text/plain; charset=utf-8
+            Content-Transfer-Encoding: 8bit
+
+            Здравствуйте, счёт во вложении.
+        """).encode('utf-8-sig')
+        out = data | self.load() | {'path': ...}
+        self.assertEqual(json.loads(out['headers.json'])['Subject'], 'Счёт на оплату')
+        self.assertEqual(out['body.txt'].decode('utf8'), 'Здравствуйте, счёт во вложении.')
+
     def test_cdfv2_01(self):
         data = self.download_sample('f4d5353552501b7aa0f9bb400e0d0349487dc45cbe5ce82fe5e7de526d37f301')
         out = data | self.load() | {'path': ...}
