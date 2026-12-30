@@ -16,6 +16,8 @@ from math import cos, exp, inf, nan
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
+
 import refinery
 
 from refinery.lib import json
@@ -206,6 +208,7 @@ class TestJSONReading(JSONTestBase):
                 read(B'["\xFF"]')
 
 
+@pytest.mark.cythonized
 class TestJSONWriting(JSONTestBase):
 
     def test_default_vs_builtin_01(self):
@@ -433,6 +436,7 @@ class TestJSONWriting(JSONTestBase):
                 self.assertEqual(repr(value), repr(test_data()))
 
 
+@pytest.mark.cythonized
 class TestJSONLimits(JSONTestBase):
 
     _PREAMBLE = cleandoc("""
