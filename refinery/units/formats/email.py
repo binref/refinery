@@ -3,7 +3,8 @@ from __future__ import annotations
 import email.utils
 import re
 
-from email.parser import Parser
+from email.parser import BytesParser
+from email.policy import Compat32
 from typing import TYPE_CHECKING, Iterable
 
 from refinery.lib import json
@@ -17,6 +18,16 @@ if TYPE_CHECKING:
     from refinery.lib.outlook import MsgAttachment, MsgFile
 
 CDFv2_MARKER = B'\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1'
+
+
+class DecodedHeaders(Compat32):
+    """
+    A policy for messages parsed from bytes which decodes 8-bit header values with a given codec.
+    """
+    codec = 'utf8'
+
+    def header_fetch_parse(self, name: str, value: str) -> str:
+        return value.encode('ascii', 'surrogateescape').decode(self.codec, 'replace')
 
 
 class xtmail(PathExtractorUnit):
@@ -163,14 +174,18 @@ class xtmail(PathExtractorUnit):
                 if codec is ...:
                     info = self._chardet.detect(data)
                     codec = str(info['encoding'])
-                msg = data.decode(codec)
+                text = data.decode(codec)
                 break
             except UnicodeDecodeError:
                 continue
         else:
             raise ValueError('This is not a plaintext email message.')
 
-        msg = Parser().parsestr(msg)
+        if codec.lower().startswith(('utf-16', 'utf-32')):
+            codec = 'utf8'
+            data = text.encode(codec)
+
+        msg = BytesParser(policy=DecodedHeaders(codec=codec)).parsebytes(data)
         yield from self._get_headparts(msg.items())
 
         for k, part in enumerate(msg.walk()):
