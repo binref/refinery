@@ -770,6 +770,16 @@ def value_parameters(command: str) -> frozenset[str]:
     return found
 
 
+def takes_an_item_path(command: str) -> bool:
+    """
+    Whether *command* carries the parameter `-LiteralPath`, under which PowerShell takes the path of
+    an item, as `Test-Path`, `Resolve-Path` and `Get-Content` do. False for a command the collected
+    surface does not carry.
+    """
+    record = _COMMAND_RECORDS.get(command.lower())
+    return record is not None and 'LiteralPath' in record['parameters']
+
+
 _ABBREVIATION_POOLS: dict[str, tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]] = {}
 
 

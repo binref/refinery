@@ -35,7 +35,12 @@ from typing import NamedTuple, TypeGuard
 
 from refinery.lib.scripts import Node, tree_version
 from refinery.lib.scripts.ps1.analysis.aliasdef import extract_alias_definition
-from refinery.lib.scripts.ps1.analysis.naming import environment_method
+from refinery.lib.scripts.ps1.analysis.naming import (
+    CONTENT_CHANGING_COMMANDS,
+    ITEM_CHANGING_COMMANDS,
+    SECOND_ITEM_PARAMETERS,
+    environment_method,
+)
 from refinery.lib.scripts.ps1.ast import (
     assignment_target_variables,
     binds_parameter,
@@ -192,32 +197,8 @@ _IDENTITY_SCOPES = frozenset({
 #: is the family the mutation deny-list cannot close by name.
 _IDENTITY_PROVIDERS = ('alias', 'function')
 
-#: The cmdlets whose subject is a provider path, so that one they are given as an expression may be
-#: a path into an identity provider however it is spelled. See `may_touch_identity_provider`.
-_ITEM_CMDLETS = frozenset({
-    'clear-item',
-    'copy-item',
-    'move-item',
-    'new-item',
-    'remove-item',
-    'rename-item',
-    'set-item',
-})
-
-#: The cmdlets that write the content of a provider item. `Set-Content` writes a function's body
-#: as `Set-Item` does, and every one of them writes an environment variable.
-_CONTENT_CMDLETS = frozenset({
-    'add-content',
-    'clear-content',
-    'set-content',
-})
-
-#: The item cmdlets whose second free argument names a path as well, the item it copies, moves or
-#: renames to.
-_TWO_PATH_CMDLETS = frozenset({'copy-item', 'move-item', 'rename-item'})
-
 #: The parameters an item or content cmdlet takes a path under: the item it writes, and where one
-#: of `_TWO_PATH_CMDLETS` puts it.
+#: of `SECOND_ITEM_PARAMETERS` puts it.
 _PATH_PARAMETERS = ('path', 'literalpath')
 _DESTINATION_PARAMETERS = ('destination', 'newname')
 
@@ -414,7 +395,7 @@ class Ps1WorldMeasurement(NamedTuple):
 #: command outside this set that merely mentions a provider path — `Get-ChildItem alias:`,
 #: `Test-Path 'function:more'` — is read as an identity opener by `touches_identity_provider`, which
 #: cannot tell a read from a write, and binds nothing at all.
-_NAME_BINDING_COMMANDS = (_ALIAS_CMDLETS - {'import-alias'}) | _ITEM_CMDLETS
+_NAME_BINDING_COMMANDS = (_ALIAS_CMDLETS - {'import-alias'}) | ITEM_CHANGING_COMMANDS
 
 
 def _carries_the_binding(written: str) -> bool:
@@ -978,7 +959,7 @@ def _provider_path_redefinitions(cmd: Ps1CommandInvocation) -> tuple[_IdentityRe
     `function ForEach-Object { ... }` does, but through a path this reads out of the argument rather
     than off the statement keyword. Only the item cmdlets are read this way: `Get-ChildItem alias:`
     and `Test-Path 'function:x'` name the same provider and bind nothing, so a command outside
-    `_ITEM_CMDLETS` yields no name however it spells a provider.
+    `ITEM_CHANGING_COMMANDS` yields no name however it spells a provider.
 
     The bound body is `OPAQUE_VALUE`: what a path write installs is not a scriptblock standing where
     the name is declared, and the world opens on the command through `_command_opens_world` as it
@@ -992,7 +973,7 @@ def _provider_path_redefinitions(cmd: Ps1CommandInvocation) -> tuple[_IdentityRe
     such a rebound iterator still folds. Measured on 5.1 and pinned in `test_aliases.py`; closing
     it is the extraction-completeness increment.
     """
-    if normalize_command_name(resolve_command_name(cmd) or '') not in _ITEM_CMDLETS:
+    if normalize_command_name(resolve_command_name(cmd) or '') not in ITEM_CHANGING_COMMANDS:
         return ()
     redefinitions: list[_IdentityRedefinition] = []
     for argument in cmd.arguments:
@@ -1306,7 +1287,7 @@ def may_touch_identity_provider(cmd: Ps1CommandInvocation) -> bool:
     """
     if touches_identity_provider(cmd):
         return True
-    if normalize_command_name(resolve_command_name(cmd) or '') not in _ITEM_CMDLETS:
+    if normalize_command_name(resolve_command_name(cmd) or '') not in ITEM_CHANGING_COMMANDS:
         return False
     return any(
         string_value(arg.value if isinstance(arg, Ps1CommandArgument) else arg) is None
@@ -1510,7 +1491,7 @@ def _path_arguments(cmd: Ps1CommandInvocation, command: str) -> list[str] | None
         if isinstance(argument.value, Ps1Variable) and argument.value.splatted:
             return None
     groups: list[tuple[str, ...]] = [_PATH_PARAMETERS]
-    if command in _TWO_PATH_CMDLETS:
+    if command in SECOND_ITEM_PARAMETERS:
         groups.append(_DESTINATION_PARAMETERS)
     texts: list[str] = []
     slots = len(groups)
@@ -1541,7 +1522,7 @@ def _command_writes_the_listing(cmd: Ps1CommandInvocation, resolved: str | None)
     addressing the environment drive.
     """
     command = normalize_command_name(resolved or '')
-    if command in _ITEM_CMDLETS or command in _CONTENT_CMDLETS:
+    if command in ITEM_CHANGING_COMMANDS or command in CONTENT_CHANGING_COMMANDS:
         paths = _path_arguments(cmd, command)
         if paths is None:
             return _ListingWrite.UNREADABLE

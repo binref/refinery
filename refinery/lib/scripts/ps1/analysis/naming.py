@@ -184,47 +184,59 @@ _VARIABLE_COMMANDS: dict[str, Ps1NameRole] = {
     'set-variable': Ps1NameRole.WRITES,
 }
 
-#: Commands whose first argument is a *provider path*, which addresses a variable when it names the
-#: `Variable:` or `Env:` drive. `Remove-Item Variable:x` is how `del variable:x` arrives.
+#: Commands whose first argument is a *provider path* and which change an item, mapped to what they
+#: do to the one that path names, a variable when it is on the `Variable:` or `Env:` drive.
+#: `Remove-Item Variable:x` is how `del variable:x` arrives. See `_item_role` for those that only
+#: read it.
 _ITEM_COMMANDS: dict[str, Ps1NameRole] = {
-    'add-content': Ps1NameRole.WRITES,
     'clear-item': Ps1NameRole.WRITES,
     'copy-item': Ps1NameRole.READS,
-    'get-childitem': Ps1NameRole.READS,
-    'get-content': Ps1NameRole.READS,
-    'get-item': Ps1NameRole.READS,
     'move-item': Ps1NameRole.UNBINDS,
     'new-item': Ps1NameRole.WRITES,
     'remove-item': Ps1NameRole.UNBINDS,
     'rename-item': Ps1NameRole.UNBINDS,
-    'set-content': Ps1NameRole.WRITES,
     'set-item': Ps1NameRole.WRITES,
 }
 
-#: The item commands that write out the items they address, which a command behind them in a pipeline
-#: then addresses in turn.
+#: The commands that change the content of the item their path names. `Clear-Content` is not one:
+#: neither the variable drives nor those of the functions and aliases support it.
+_CONTENT_COMMANDS: dict[str, Ps1NameRole] = {
+    'add-content': Ps1NameRole.WRITES,
+    'set-content': Ps1NameRole.WRITES,
+}
+
+_CHANGING_COMMANDS = _ITEM_COMMANDS | _CONTENT_COMMANDS
+
+ITEM_CHANGING_COMMANDS = frozenset(_ITEM_COMMANDS)
+CONTENT_CHANGING_COMMANDS = frozenset(_CONTENT_COMMANDS)
+
+#: The item commands that write out the items they address, or the paths of them, which a command
+#: behind them in a pipeline then addresses in turn.
 _ITEM_LISTING_COMMANDS = frozenset({
     'get-childitem',
     'get-item',
+    'resolve-path',
 })
 
 #: The item commands that write a second item besides the one their path names, and the parameter
 #: that names it, which is also their second positional argument: a copy or a move writes the
 #: item its destination path names, and a rename writes the item of the new name on the drive of
 #: the item it renames. `Copy-Item variable:y variable:x` writes `$x`.
-_SECOND_ITEM_PARAMETERS: dict[str, str] = {
+SECOND_ITEM_PARAMETERS: dict[str, str] = {
     'copy-item': 'destination',
     'move-item': 'destination',
     'rename-item': 'newname',
 }
 
 #: The commands that write out the variable they address, on the `Variable:` drive for the item
-#: commands, unless `Get-Variable` is told `-ValueOnly`.
+#: commands, unless `Get-Variable` is told `-ValueOnly`. `Resolve-Path` writes out its path, which
+#: `Set-Item` takes from the pipeline like the item itself.
 _HANDING_OUT_COMMANDS = frozenset({
     'get-childitem',
     'get-item',
     'get-variable',
     'new-item',
+    'resolve-path',
 })
 
 #: The commands that write out the variable they address when told `-PassThru`.
@@ -349,6 +361,18 @@ _QUALIFIER_TARGETS: dict[str, Ps1NameTarget] = {
 }
 
 
+def _item_role(command: str) -> Ps1NameRole | None:
+    """
+    What *command* does to the item its path names, or `None` when it takes no such path. A command
+    that takes one and is not known to change the item asks about it at least, as `Test-Path` does,
+    so it reads the item.
+    """
+    role = _CHANGING_COMMANDS.get(command)
+    if role is None and data.takes_an_item_path(command):
+        return Ps1NameRole.READS
+    return role
+
+
 def named_references(node: Node) -> list[Ps1NamedReference]:
     """
     Every reference *node* makes to a name addressed as a string, or an empty list when it makes
@@ -394,7 +418,7 @@ def environment_sweeps(node: Node) -> list[Ps1EnvironmentSweep]:
         return []
     found: list[Ps1EnvironmentSweep] = []
     for command in resolved_command_names(node):
-        role = _ITEM_COMMANDS.get(command)
+        role = _item_role(command)
         if role is None:
             continue
         for pattern in _swept_environment_items(node, command):
@@ -444,7 +468,7 @@ def unreadable_name_target(node: Node) -> Ps1NameTarget | None:
         if _subject_name(node, command, 'name') is not None and not _is_a_pattern(node, command):
             return None
     else:
-        role = _ITEM_COMMANDS.get(command)
+        role = _item_role(command)
         if role is None or not _addresses_unreadable_variables(node, command):
             return None
     if role is not Ps1NameRole.READS:
@@ -500,7 +524,7 @@ def _looks_up_unreadable_name(node: Node, for_values: bool) -> bool:
             if _subject_name(node, command, 'name') is not None:
                 if not _is_a_pattern(node, command):
                     continue
-        elif _ITEM_COMMANDS.get(command) is not Ps1NameRole.READS:
+        elif _item_role(command) is not Ps1NameRole.READS:
             continue
         elif not _addresses_unreadable_variables(node, command):
             continue
@@ -530,7 +554,7 @@ def _subject_references(
             yield _variable_reference(
                 cmd, written, role, _declared_target(cmd), _hands_out(cmd, command))
         return
-    role = _ITEM_COMMANDS.get(command)
+    role = _item_role(command)
     if role is None:
         return
     written = _subject_name(cmd, command, 'path')
@@ -547,15 +571,15 @@ def _second_item_references(
     cmd: Ps1CommandInvocation, command: str,
 ) -> Iterator[Ps1NamedReference]:
     """
-    The write an item command of `_SECOND_ITEM_PARAMETERS` makes to the second item it names, where
+    The write an item command of `SECOND_ITEM_PARAMETERS` makes to the second item it names, where
     that item is a variable: its destination on a name drive for a copy or a move, and the new name
     on the drive of the renamed item for a rename. A move or a rename hands the value of the item it
     takes away to that second item, so it reads the first one as well as unbinding it.
     """
-    parameter = _SECOND_ITEM_PARAMETERS.get(command)
+    parameter = SECOND_ITEM_PARAMETERS.get(command)
     if parameter is None:
         return
-    if _ITEM_COMMANDS.get(command) is Ps1NameRole.UNBINDS:
+    if _item_role(command) is Ps1NameRole.UNBINDS:
         for reference in _subject_references(cmd, command):
             yield replace(reference, role=Ps1NameRole.READS, hands_out=False)
     written = argument_text(_second_item_value(cmd, command, parameter))
@@ -579,7 +603,7 @@ def _second_item_value(
     cmd: Ps1CommandInvocation, command: str, parameter: str,
 ) -> Expression | None:
     """
-    The argument that names the second item of a command of `_SECOND_ITEM_PARAMETERS`, written under
+    The argument that names the second item of a command of `SECOND_ITEM_PARAMETERS`, written under
     *parameter* or as the positional argument after the path, or `None` when it has none.
     """
     value = bound_argument_value(cmd, parameter)
@@ -832,11 +856,11 @@ def _piped_environment_items(cmd: Ps1CommandInvocation) -> Iterator[str]:
 
 def _swept_second_item(cmd: Ps1CommandInvocation, command: str) -> str | None:
     """
-    The pattern over the `Env:` drive that the second item of a command of `_SECOND_ITEM_PARAMETERS`
+    The pattern over the `Env:` drive that the second item of a command of `SECOND_ITEM_PARAMETERS`
     is one of, or `None` where the item is on no such drive or is the one name that
     `_second_item_references` reads.
     """
-    parameter = _SECOND_ITEM_PARAMETERS.get(command)
+    parameter = SECOND_ITEM_PARAMETERS.get(command)
     if parameter is None:
         return None
     value = _second_item_value(cmd, command, parameter)

@@ -380,10 +380,6 @@ BEHAVIOUR_DEFECTS: dict[str, str] = {
     'function g { ,(1, 2) }; $t = @(& { return g }); Write-Host $t.Count':
         'The output writes `2` where the snippet writes `1`: a call under `return` hands on the '
         'one array it writes, and the inlined value is unrolled.',
-    "$env:k = 'x'; Write-Host (Test-Path Env:k)":
-        'The output writes `False` where the snippet writes `True`: `Test-Path` asks whether the '
-        'variable exists by its drive path, and the store that makes it exist is removed as one '
-        'nothing reads.',
 }
 
 
@@ -599,6 +595,21 @@ CLAIM_TRANSCRIPTS: dict[str, tuple[str, ...]] = {
     ),
     "$env:k = 'x'; Write-Host (Test-Path Env:k)":
         ('INFO\tTrue',),
+    "$k = 'x'; Write-Host (Test-Path Variable:k)":
+        ('INFO\tTrue',),
+    "$k = 'x'; Clear-Content Variable:k; Write-Host \"[$k]\"": (
+        'ERROR\tNotSupported,Microsoft.PowerShell.Commands.ClearContentCommand'
+        '\tSystem.Management.Automation.PSNotSupportedException',
+        'INFO\t[x]',
+    ),
+    "$env:k = 'x'; Clear-Content Env:k; Write-Host \"[$env:k]\"": (
+        'ERROR\tNotSupported,Microsoft.PowerShell.Commands.ClearContentCommand'
+        '\tSystem.Management.Automation.PSNotSupportedException',
+        'INFO\t[x]',
+    ),
+    "Resolve-Path Variable:ErrorActionPreference | Set-Item -Value SilentlyContinue; throw 'x'; "
+    "Write-Host 'after'":
+        ('INFO\tafter',),
     "$k = 'x'; Write-Host $ExecutionContext.InvokeCommand.ExpandString('$k')":
         ('INFO\tx',),
     '$v = 41; & { $v++; Write-Host $v }; Write-Host $v':
@@ -5630,10 +5641,8 @@ class TestPs1DeobfuscationPreservesBehaviour(Ps1OracleTest):
 #: store to the environment the analysis loses track of: a write it does not read between a store
 #: and a read of the same name, or a store whose only reader is a command it does not know to look
 #: the name up. That model keeps every store and every read of a stored name, so what the snippet
-#: leaves in the environment is what the output leaves there.
-PRESERVED_ENVIRONMENT_HEALS: frozenset[str] = frozenset({
-    "$env:k = 'x'; Write-Host (Test-Path Env:k)",
-})
+#: leaves in the environment is what the output leaves there. No row is known to be such a store.
+PRESERVED_ENVIRONMENT_HEALS: frozenset[str] = frozenset()
 
 
 @unittest.skipIf(windows_powershell() is None, 'Windows PowerShell is not available')

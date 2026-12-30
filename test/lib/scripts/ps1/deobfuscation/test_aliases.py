@@ -543,6 +543,18 @@ class TestPs1AliasRebindingTheToolCannotRead(TestPs1):
         """)
         self._assertDeobfuscatesToOneOf(script, script, "Write-Warning 'hi'")
 
+    def test_a_content_write_to_a_path_nobody_can_read_leaves_the_earlier_binding(self):
+        self._assertDeobfuscatesTo("""
+            Set-Alias q Write-Host
+            $p = Read-Host
+            Set-Content $p 'x'
+            q 'ab'
+        """, """
+            $p = Read-Host
+            Set-Content $p 'x'
+            Write-Host 'ab'
+        """)
+
     def test_an_unbind_through_the_alias_drive_ends_the_earlier_binding(self):
         script = cleandoc("""
             Set-Alias foo Write-Output

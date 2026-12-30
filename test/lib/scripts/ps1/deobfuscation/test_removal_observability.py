@@ -271,11 +271,43 @@ class TestPs1AStoreAFunctionReadsByNameIsKept(TestPs1):
 
 class TestPs1AStoreACommandAsksAboutByItsDrivePathIsKept(TestPs1):
 
-    @todo
     def test_an_environment_store_test_path_asks_about_is_kept(self):
         self._assertKept("""
             $env:k = 'x'
             Write-Host (Test-Path Env:k)
+        """)
+
+    def test_a_variable_store_test_path_asks_about_is_kept(self):
+        self._assertKept("""
+            $k = 'x'
+            Write-Host (Test-Path Variable:k)
+        """)
+
+    def test_a_store_clear_content_fails_to_empty_is_kept_and_still_read(self):
+        self._assertDeobfuscatesTo("""
+            $k = 'x'
+            Clear-Content Variable:k
+            Write-Host "[$k]"
+        """, """
+            $k = 'x'
+            Clear-Content Variable:k
+            Write-Host '[x]'
+        """)
+
+    @backlog
+    def test_a_store_asked_about_by_a_joined_drive_path_is_kept(self):
+        self._assertKept("""
+            $env:k = 'x'
+            Write-Host (Test-Path (Join-Path env: k))
+        """)
+
+    @backlog
+    def test_a_store_asked_about_by_a_drive_path_a_loop_hands_out_is_kept(self):
+        self._assertKept("""
+            $env:k = 'x'
+            foreach ($p in 'Env:k', 'Env:j') {
+              Write-Host (Test-Path $p)
+            }
         """)
 
 
@@ -1115,6 +1147,13 @@ class TestPs1AThrowCarriesOnWhereTheScriptMaySilenceErrors(TestPs1):
             throw 'x'
             Write-Host 'after'
         """))
+
+    def test_the_line_after_the_throw_stays_where_the_preference_is_set_through_its_resolved_path(self):
+        self._assertKept("""
+            Resolve-Path Variable:ErrorActionPreference | Set-Item -Value SilentlyContinue
+            throw 'x'
+            Write-Host 'after'
+        """)
 
     def test_the_line_after_the_throw_stays_in_every_body_an_advanced_function_runs(self):
         for source in (
