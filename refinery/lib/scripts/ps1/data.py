@@ -1009,6 +1009,15 @@ def parameter_set_layouts(command: str) -> tuple[Ps1ParameterSetLayout, ...]:
     return found
 
 
+def takes_a_path_first(command: str) -> bool:
+    """
+    Whether the first argument *command* is given without a parameter name may be a path, as it is
+    for `Test-Path` and `Set-Item`. `Select-String` takes a pattern there, `Set-Clipboard` a value,
+    and `Out-File` the name of a file. False for a command the collected surface does not carry.
+    """
+    return any(layout.positions[:1] == ('Path',) for layout in parameter_set_layouts(command))
+
+
 #: Whether a variable name is one the lexer reads unbraced, which is the language its unbraced
 #: reader accepts: ASCII letters, digits and underscores, a `?` never first. The match has to end
 #: at the end of the name — `$` alone would accept one ending in a newline — and the classes have

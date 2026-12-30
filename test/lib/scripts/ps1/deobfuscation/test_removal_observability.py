@@ -311,6 +311,27 @@ class TestPs1AStoreACommandAsksAboutByItsDrivePathIsKept(TestPs1):
         """)
 
 
+class TestPs1TextThatOnlyLooksLikeADrivePathReadsNoStore(TestPs1):
+
+    def test_a_store_nothing_reads_is_removed_beside_a_command_that_is_handed_such_text(self):
+        for command in (
+            '"Variable: $t" | Out-File -FilePath log.txt',
+            '"Variable: $t" | Tee-Object -FilePath log.txt',
+            '"Variable: $t" | Set-Clipboard',
+            'Set-Clipboard "Variable: $t"',
+            'Select-String "Variable: $t" log.txt',
+        ):
+            with self.subTest(command):
+                self._assertDeobfuscatesTo(F"""
+                    $k = 'x'
+                    $t = Get-Date
+                    {command}
+                """, F"""
+                    $t = Get-Date
+                    {command}
+                """)
+
+
 class TestPs1ATrapIsKeptWhereAStoreItSkipsIsLookedUpByName(TestPs1):
 
     def test_a_trap_skipping_a_store_a_function_reads_through_the_session_state_api_is_kept(self):
@@ -1151,6 +1172,27 @@ class TestPs1AThrowCarriesOnWhereTheScriptMaySilenceErrors(TestPs1):
     def test_the_line_after_the_throw_stays_where_the_preference_is_set_through_its_resolved_path(self):
         self._assertKept("""
             Resolve-Path Variable:ErrorActionPreference | Set-Item -Value SilentlyContinue
+            throw 'x'
+            Write-Host 'after'
+        """)
+
+    def test_the_line_after_the_throw_stays_where_the_preference_is_set_through_the_name_in_its_path(self):
+        for name in (
+            'Convert-Path Variable:ErrorActionPreference',
+            'Split-Path Variable:ErrorActionPreference -NoQualifier',
+        ):
+            with self.subTest(name):
+                self._assertKept(F"""
+                    $n = {name}
+                    Set-Item (Join-Path Variable: $n) SilentlyContinue
+                    throw 'x'
+                    Write-Host 'after'
+                """)
+
+    def test_the_line_after_the_throw_stays_where_the_path_of_the_preference_is_put_on_the_clipboard(self):
+        self._assertKept("""
+            Set-Clipboard Variable:ErrorActionPreference
+            Set-Item (Get-Clipboard) SilentlyContinue
             throw 'x'
             Write-Host 'after'
         """)

@@ -229,14 +229,16 @@ SECOND_ITEM_PARAMETERS: dict[str, str] = {
 }
 
 #: The commands that write out the variable they address, on the `Variable:` drive for the item
-#: commands, unless `Get-Variable` is told `-ValueOnly`. `Resolve-Path` writes out its path, which
-#: `Set-Item` takes from the pipeline like the item itself.
+#: commands, unless `Get-Variable` is told `-ValueOnly`. `Resolve-Path`, `Convert-Path` and
+#: `Split-Path` write out its path or a part of it, by which a later command may address it.
 _HANDING_OUT_COMMANDS = frozenset({
+    'convert-path',
     'get-childitem',
     'get-item',
     'get-variable',
     'new-item',
     'resolve-path',
+    'split-path',
 })
 
 #: The commands that write out the variable they address when told `-PassThru`.
@@ -646,12 +648,18 @@ def _subject_value(
     The positional fallback skips the arguments a preceding value-taking switch consumed, which is
     what tells `Set-Variable -Scope Global x 5` — where the name is `x` — from a reading of the
     argument list that would call it `Global`.
+
+    Not every item command takes its path there: the first argument of `Select-String` is a pattern,
+    and the text piped into `Out-File` is what it writes. Such a command is about a path only where
+    one is written under its parameter.
     """
     explicit = bound_argument_value(cmd, parameter)
     if explicit is None and parameter == 'path':
         explicit = bound_argument_value(cmd, 'literalpath')
     if explicit is not None:
         return explicit
+    if parameter == 'path' and not data.takes_a_path_first(command):
+        return None
     for value in free_positional_values(cmd, command):
         return value
     if parameter == 'path':
