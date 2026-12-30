@@ -20,11 +20,24 @@ if TYPE_CHECKING:
 CDFv2_MARKER = B'\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1'
 
 
+class RawHeaders(Compat32):
+    """
+    A policy for parsing messages from bytes. Header values keep the escaped form that 8-bit bytes
+    have in the parsed lines, so that a multipart boundary with such bytes matches its delimiters.
+    """
+    def header_fetch_parse(self, name: str, value: str) -> str:
+        return value
+
+
 class DecodedHeaders(Compat32):
     """
     A policy for messages parsed from bytes which decodes 8-bit header values with a given codec.
     """
-    codec = 'utf8'
+    codec: str
+
+    def __init__(self, codec: str):
+        super().__init__()
+        object.__setattr__(self, 'codec', codec)
 
     def header_fetch_parse(self, name: str, value: str) -> str:
         return value.encode('ascii', 'surrogateescape').decode(self.codec, 'replace')
@@ -181,11 +194,18 @@ class xtmail(PathExtractorUnit):
         else:
             raise ValueError('This is not a plaintext email message.')
 
-        if codec.lower().startswith(('utf-16', 'utf-32')):
-            codec = 'utf8'
-            data = text.encode(codec)
+        byte_order_mark = '\N{ZERO WIDTH NO-BREAK SPACE}'
+        extends_ascii = 'From:'.encode(codec) == B'From:'
 
-        msg = BytesParser(policy=DecodedHeaders(codec=codec)).parsebytes(data)
+        if text.startswith(byte_order_mark) or not extends_ascii:
+            codec = 'utf8'
+            data = text.removeprefix(byte_order_mark).encode(codec)
+
+        msg = BytesParser(policy=RawHeaders()).parsebytes(data)
+        decoded_headers = DecodedHeaders(codec)
+        for part in msg.walk():
+            part.policy = decoded_headers
+
         yield from self._get_headparts(msg.items())
 
         for k, part in enumerate(msg.walk()):
