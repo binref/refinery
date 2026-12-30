@@ -5,6 +5,8 @@ import inspect
 from types import ModuleType
 from typing import Callable
 
+import pytest
+
 from test import TestBase, skipped_without_batching
 from test.lib.scripts.js.deobfuscation.base91_programs import HEAD, accessor, decoder
 from test.lib.scripts.js.deobfuscation.selfcheck_programs import DOUBLE, DOUBLE_42, NEW_HELPERS
@@ -81,6 +83,7 @@ class TestAFirstRunOfEachSmallerPass(TestBase):
     def test_assignments_as_arguments_grow_linearly_with_the_wrappers_among_as_many_other_functions(self):
         self.assertWorkGrowsLinearly(_first_runs(_wrappers_among_other_functions, argwrap.JsAssignmentsAsFunctionArgs), 32)
 
+    @pytest.mark.exhaustive
     def test_base91_strings_grow_linearly_with_the_decoders_among_as_many_other_functions(self):
         self.assertWorkGrowsLinearly(_first_runs(_decoders_among_other_functions, b91strings.JsBase91StringDecoder), 8)
 

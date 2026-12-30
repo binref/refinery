@@ -14,6 +14,8 @@ sample and no stored obfuscator fixture may ever be added here.
 """
 from __future__ import annotations
 
+import pytest
+
 from test import TestBase
 from test.lib.scripts.js.deobfuscation.wrapper_programs import a_string_array_whose_rotation_runs
 from test.lib.scripts.js.differential import before_and_after, each_program_still_prints
@@ -777,6 +779,7 @@ class TestNeitherEscapeLeavesAProgramNothingCanSpell(TestBase):
 
 class TestARefusalStillLetsTheRunEnd(TestBase):
 
+    @pytest.mark.exhaustive
     def test_every_refused_shape_is_deobfuscated_within_the_bound(self):
         rows = [
             source

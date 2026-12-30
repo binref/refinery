@@ -376,6 +376,7 @@ class TestRemovalIsTriedInsideAProtectedBody(TestBase):
     question directly: which passes actually put a removal in front of it and were told no.
     """
 
+    @pytest.mark.exhaustive
     def test_every_pass_that_removes_is_tried_inside_a_protected_body(self):
         missing = sorted(_passes_that_remove() - _watched_run().vetoed)
         self.assertListEqual(
@@ -584,6 +585,7 @@ class TestNoSubstitutionDropsARedirection(TestBase):
                 found.append(module)
         return found
 
+    @pytest.mark.exhaustive
     def test_no_probe_loses_a_redirection_to_a_substitution(self):
         probes = self._probes()
         self.assertGreater(

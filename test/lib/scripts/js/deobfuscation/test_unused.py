@@ -7,6 +7,8 @@ import threading
 from typing import Callable
 from unittest import mock
 
+import pytest
+
 from test import (
     TestBase,
     fastest_processor_time,
@@ -4693,6 +4695,7 @@ class TestDeadDeclarationsInOneBodyLeaveItInOneEdit(TestJsDeobfuscator):
         self.assertEqual(few_edits, many_edits)
 
 
+@pytest.mark.exhaustive
 class TestUnusedCodeRemovalTakesTimeThatGrowsWithTheProgram(TestJsDeobfuscator):
 
     @staticmethod
@@ -4890,6 +4893,7 @@ class TestALaterRunOfTheRemovalAfterAnEdit(TestBase):
 
         self.assertWorkDoesNotGrow(work, 10)
 
+    @pytest.mark.exhaustive
     @skipped_without_pin
     def test_an_edit_in_a_function_nested_in_another_costs_a_later_run_work_linear_in_the_blocks_of_the_other(self):
         def work(count: int) -> int:

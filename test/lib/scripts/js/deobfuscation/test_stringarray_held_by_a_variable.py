@@ -5,6 +5,8 @@ import re
 
 from typing import Callable
 
+import pytest
+
 from test import TestBase, opportunity, wontfix
 from test.lib.scripts import a_program
 from test.lib.scripts.js.deobfuscation.string_array_programs import (
@@ -753,6 +755,7 @@ class TestAStringArrayHeldByAVariable(TestBase):
                         what_each_deobfuscated_script_pins({label: row}),
                     )
 
+    @pytest.mark.exhaustive
     def test_the_work_grows_linearly(self):
         for label, program in _GROWING.items():
             with self.subTest(label=label):

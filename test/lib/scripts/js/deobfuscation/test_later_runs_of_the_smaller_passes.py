@@ -3,6 +3,8 @@ from __future__ import annotations
 from types import ModuleType
 from typing import Callable, NamedTuple
 
+import pytest
+
 from test import TestBase, skipped_without_pin
 from test.lib.scripts.js.printing import top_statement_replaced
 from test.lib.scripts.js.run import A_SMALL_FUNCTION, lines_of_a_later_run, making_small_return_zero
@@ -180,6 +182,7 @@ def _declined(row: _Declined, size: int) -> str:
     return ' '.join(row.code(k) for k in range(size))
 
 
+@pytest.mark.exhaustive
 class TestALaterRunOfEachSmallerPass(TestBase):
 
     @skipped_without_pin

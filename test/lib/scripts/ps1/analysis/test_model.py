@@ -3,6 +3,8 @@ from __future__ import annotations
 import functools
 import inspect
 
+import pytest
+
 from test import TestBase, fastest_processor_time, processor_time_ratio
 
 from refinery.lib.scripts.ps1 import data
@@ -866,6 +868,7 @@ class TestPs1AChainOfAliasesCostsAboutWhatItsLengthCosts(TestBase):
         for tree in trees:
             build_semantic_model(tree)
 
+    @pytest.mark.exhaustive
     def test_quadrupling_the_chain_does_not_cost_twenty_times_as_much(self):
         long = self._cost(self._LONG)
         short = self._cost(self._SHORT)

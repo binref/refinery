@@ -6,6 +6,8 @@ import random
 from typing import Callable, Generator
 from unittest import mock
 
+import pytest
+
 from test import skipped_without_kept_looks
 from test.lib.scripts.js import readguard
 from test.lib.scripts.js.analysis.editgen import (
@@ -79,18 +81,23 @@ class TestAnalysesKeptAcrossRandomEditsOfBindingsAndTheGlobalObject(KeptAnalysis
     def test_seeds_0_to_99_agree_with_analyses_built_from_scratch(self):
         _agree(BINDINGS_AND_THE_GLOBAL_OBJECT, 0)
 
+    @pytest.mark.exhaustive
     def test_seeds_100_to_199_agree_with_analyses_built_from_scratch(self):
         _agree(BINDINGS_AND_THE_GLOBAL_OBJECT, 100)
 
+    @pytest.mark.exhaustive
     def test_seeds_200_to_299_agree_with_analyses_built_from_scratch(self):
         _agree(BINDINGS_AND_THE_GLOBAL_OBJECT, 200)
 
+    @pytest.mark.exhaustive
     def test_seeds_300_to_399_agree_with_analyses_built_from_scratch(self):
         _agree(BINDINGS_AND_THE_GLOBAL_OBJECT, 300)
 
+    @pytest.mark.exhaustive
     def test_seeds_400_to_499_agree_with_analyses_built_from_scratch(self):
         _agree(BINDINGS_AND_THE_GLOBAL_OBJECT, 400)
 
+    @pytest.mark.exhaustive
     def test_seeds_500_to_599_agree_with_analyses_built_from_scratch(self):
         _agree(BINDINGS_AND_THE_GLOBAL_OBJECT, 500)
 
@@ -100,18 +107,23 @@ class TestAnalysesKeptAcrossRandomEditsOfBuiltInsHandedAndReturned(KeptAnalysisT
     def test_seeds_0_to_99_agree_with_analyses_built_from_scratch(self):
         _agree(BUILT_INS_HANDED_AND_RETURNED, 0)
 
+    @pytest.mark.exhaustive
     def test_seeds_100_to_199_agree_with_analyses_built_from_scratch(self):
         _agree(BUILT_INS_HANDED_AND_RETURNED, 100)
 
+    @pytest.mark.exhaustive
     def test_seeds_200_to_299_agree_with_analyses_built_from_scratch(self):
         _agree(BUILT_INS_HANDED_AND_RETURNED, 200)
 
+    @pytest.mark.exhaustive
     def test_seeds_300_to_399_agree_with_analyses_built_from_scratch(self):
         _agree(BUILT_INS_HANDED_AND_RETURNED, 300)
 
+    @pytest.mark.exhaustive
     def test_seeds_400_to_499_agree_with_analyses_built_from_scratch(self):
         _agree(BUILT_INS_HANDED_AND_RETURNED, 400)
 
+    @pytest.mark.exhaustive
     def test_seeds_500_to_599_agree_with_analyses_built_from_scratch(self):
         _agree(BUILT_INS_HANDED_AND_RETURNED, 500)
 
@@ -121,18 +133,23 @@ class TestAnalysesKeptAcrossRandomEditsOfClassesTablesAndTheHost(KeptAnalysisTes
     def test_seeds_0_to_99_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CLASSES_TABLES_AND_THE_HOST, 0, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_100_to_199_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CLASSES_TABLES_AND_THE_HOST, 100, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_200_to_299_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CLASSES_TABLES_AND_THE_HOST, 200, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_300_to_399_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CLASSES_TABLES_AND_THE_HOST, 300, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_400_to_499_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CLASSES_TABLES_AND_THE_HOST, 400, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_500_to_599_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CLASSES_TABLES_AND_THE_HOST, 500, summaries_settle_by_round_robin)
 
@@ -142,18 +159,23 @@ class TestAnalysesKeptAcrossRandomEditsOfBlockFunctionsInWithAndEval(KeptAnalysi
     def test_seeds_0_to_99_agree_with_analyses_built_from_scratch(self):
         _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 0)
 
+    @pytest.mark.exhaustive
     def test_seeds_100_to_199_agree_with_analyses_built_from_scratch(self):
         _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 100)
 
+    @pytest.mark.exhaustive
     def test_seeds_200_to_299_agree_with_analyses_built_from_scratch(self):
         _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 200)
 
+    @pytest.mark.exhaustive
     def test_seeds_300_to_399_agree_with_analyses_built_from_scratch(self):
         _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 300)
 
+    @pytest.mark.exhaustive
     def test_seeds_400_to_499_agree_with_analyses_built_from_scratch(self):
         _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 400)
 
+    @pytest.mark.exhaustive
     def test_seeds_500_to_599_agree_with_analyses_built_from_scratch(self):
         _agree(BLOCK_FUNCTIONS_IN_WITH_AND_EVAL, 500)
 
@@ -163,18 +185,23 @@ class TestAnalysesKeptAcrossRandomEditsOfCallsWritesAndClosures(KeptAnalysisTest
     def test_seeds_0_to_99_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CALLS_WRITES_AND_CLOSURES, 0, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_100_to_199_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CALLS_WRITES_AND_CLOSURES, 100, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_200_to_299_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CALLS_WRITES_AND_CLOSURES, 200, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_300_to_399_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CALLS_WRITES_AND_CLOSURES, 300, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_400_to_499_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CALLS_WRITES_AND_CLOSURES, 400, summaries_settle_by_round_robin)
 
+    @pytest.mark.exhaustive
     def test_seeds_500_to_599_agree_with_analyses_built_from_scratch_and_with_a_round_robin(self):
         _agree(CALLS_WRITES_AND_CLOSURES, 500, summaries_settle_by_round_robin)
 

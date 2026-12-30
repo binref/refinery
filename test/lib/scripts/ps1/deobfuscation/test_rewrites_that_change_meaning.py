@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from inspect import cleandoc
 
+import pytest
+
 from test import backlog, lines_executed, todo, wontfix
 from test.lib.scripts.ps1.deobfuscation import TestPs1
 
@@ -114,6 +116,7 @@ class TestPs1AStoreBehindADispatchThatMayConstrainItIsNotFolded(TestPs1):
 
 class TestPs1InliningEveryPayloadCostsLinearWork(TestPs1):
 
+    @pytest.mark.exhaustive
     def test_functions_each_called_through_a_payload_under_a_try(self):
         def work(size: int) -> int:
             lines = [

@@ -1,3 +1,5 @@
+import pytest
+
 from refinery.lib.loader import load_pipeline as L
 from .. import TestUnitBase
 
@@ -20,6 +22,7 @@ class TestReduce(TestUnitBase):
         pl = L('emit 12 20 8 10000 [| pack -B4 | reduce add[t] | pack -RB4 ]')
         self.assertEqual(pl(), b'10040')
 
+    @pytest.mark.exhaustive
     def test_regression(self):
         pl = 'emit range::18 | chop 1 [| reduce add[t] ]'
         for k in range(2000):

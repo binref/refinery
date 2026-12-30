@@ -37,11 +37,23 @@ and one option that turns the checks of the kept analyses on in every test:
   option has found a kept analysis that differs from a fresh one on the edits a real run makes,
   which then gets a test of its own on that class.
 
+A last option, `--exhaustive`, adds what costs too much for every run, and is meant for one run of
+the whole suite once the others have passed:
+
+- It runs the tests marked `exhaustive`, which are skipped otherwise. The mark is for the tests that
+  ask Windows PowerShell, and for a test that costs ten seconds or more and whose outcome rarely
+  changes: a check of the machinery behind the results over many programs, a bound on time or
+  memory, a race that takes thousands of attempts to show, or a known defect that only its fix can
+  turn. Any other test of what a unit returns for an input is not marked.
+
+- It refuses, in every test, a read of what a JavaScript model cache serves once the tree has moved
+  past the version it describes, unless a pin holds that version (`test.lib.scripts.guard`): such a
+  read answers for a tree that no longer stands. Without the option, only the tests of
+  `test.lib.scripts.keptcheck.KeptAnalysisTest` refuse it, and those that ask for it themselves.
+
 Every run refuses a write to a field of a node a program holds that the shared edit functions did
 not make, at the write (`test.lib.scripts.writecheck`): such a write leaves no mark, and a model
-kept across it would describe a tree that no longer stands. And every run refuses a read of what a
-JavaScript model cache serves once the tree has moved past the version it describes, unless a pin
-holds that version (`test.lib.scripts.guard`): such a read answers for a tree that no longer stands.
+kept across it would describe a tree that no longer stands.
 
 Node's answers to the JavaScript oracle are kept between runs in the folder `node` of pytest's
 cache, which `--cache-clear` empties. Each process keeps them from its configuration to the end of
@@ -51,6 +63,8 @@ Which answers are kept, and when they are dropped, is `test.lib.scripts.js.node.
 from __future__ import annotations
 
 import os
+
+import pytest
 
 from contextlib import ExitStack
 from pathlib import Path
@@ -95,6 +109,15 @@ def pytest_addoption(parser):
         default=False,
         help='compare every analysis kept across an edit with one built from scratch, in every test',
     )
+    parser.addoption(
+        '--exhaustive',
+        action='store_true',
+        default=False,
+        help=(
+            'run the tests marked as exhaustive as well, which are skipped otherwise, and refuse every'
+            ' read of an outdated JavaScript model'
+        ),
+    )
 
 
 def node_answers_folder(config) -> Path | None:
@@ -112,14 +135,28 @@ def node_answers_folder(config) -> Path | None:
         return None
 
 
+def pytest_collection_modifyitems(config, items):
+    if config.getoption('--exhaustive'):
+        return
+    skipped = pytest.mark.skip(reason='an exhaustive test, which only runs with --exhaustive')
+    for item in items:
+        if item.get_closest_marker('exhaustive') is not None:
+            item.add_marker(skipped)
+
+
 def pytest_configure(config):
+    config.addinivalue_line(
+        'markers',
+        'exhaustive: expensive tests that rarely change their outcome and only run with --exhaustive',
+    )
     from test.lib.scripts.js.node.answers import answers_kept_in
     _NODE_ANSWERS.enter_context(answers_kept_in(lambda: node_answers_folder(config)))
     from refinery.lib.scripts.modelcache import ModelCacheBase
     from test.lib.scripts import guard, keptcheck, writecheck
     writecheck.install()
-    guard.install()
     keptcheck.install()
+    if config.getoption('--exhaustive'):
+        _CHECKS.enter_context(guard.guarding())
     if config.getoption('--check-kept'):
         _CHECKS.enter_context(keptcheck.checks())
     if config.getoption('--no-pin'):

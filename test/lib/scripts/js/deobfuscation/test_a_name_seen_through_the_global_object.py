@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import functools
 
+import pytest
+
 from test import TestBase, backlog, fastest_processor_time, processor_time_ratio, todo
 from test.lib.scripts import a_program, on_separate_lines
 from test.lib.scripts.js.differential import (
@@ -1072,12 +1074,14 @@ class TestUnusedCodeRemovalTakesTimeThatGrowsWithTheProgramWhereAGuardSeesTheGlo
         lines.append("console.log(scan('v0'));")
         return '\n'.join(lines)
 
+    @pytest.mark.exhaustive
     def test_names_beside_a_few_uses_seeing_them_are_kept_in_time_that_grows_with_the_program(self):
         small, large = self._guarded(1000, 16), self._guarded(8000, 16)
         ratio, output = self._cost_ratio(small, large)
         self.assertEqual(output, printed(large))
         self.assertLess(ratio, 2 * len(large) / len(small))
 
+    @pytest.mark.exhaustive
     def test_uses_seeing_a_few_names_are_kept_in_time_that_grows_with_the_program(self):
         small, large = self._guarded(16, 1000), self._guarded(16, 8000)
         ratio, output = self._cost_ratio(small, large)

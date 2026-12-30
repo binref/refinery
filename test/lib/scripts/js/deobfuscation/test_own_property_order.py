@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import inspect
 
+import pytest
+
 from test import TestBase
 from test.lib.scripts.js.node.oracle import Behavior, behavior, completion_values, requires_node
 from test.lib.scripts.js.run import deobfuscate_within, folded
@@ -263,6 +265,7 @@ class TestAPositionADeleteEmptiedIsNoLongerAnOwnKey(TestBase):
 @requires_node
 class TestTheEndOfTheSpaceAnArrayDrawsItsPositionsFrom(TestBase):
 
+    @pytest.mark.exhaustive
     def test_a_position_at_the_end_of_the_space_is_deobfuscated_in_bounded_time(self):
         finished = {
             body: deobfuscate_within(_walk(body), _SECONDS_A_DEOBFUSCATION_MAY_TAKE) is not None

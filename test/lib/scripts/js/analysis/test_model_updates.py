@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import Callable
 from unittest import mock
 
+import pytest
+
 from test import TestBase, backlog, lines_executed, skipped_without_pin, todo, wontfix
 from test.lib.scripts.guard import HeldModelRead
 from test.lib.scripts.js.analysis.test_units import A_ROOT_GIVEN_ANOTHER_HOLDER
@@ -1797,6 +1799,7 @@ class TestTheKeysAKeptModelsAnswersAssumed(KeptAnalysisTest):
 
 class TestTheWorkOfAnUpdate(KeptAnalysisTest):
 
+    @pytest.mark.exhaustive
     def test_an_edit_in_each_function_nested_in_one_wrapper_costs_work_growing_linearly_with_them(self):
         def work(count: int) -> int:
             functions = ' '.join(F'function f{index}() {{ a; }}' for index in range(count))
@@ -1886,6 +1889,7 @@ class TestTheWorkOfAnUpdate(KeptAnalysisTest):
 
         self.assertWorkGrowsLinearly(work, 50)
 
+    @pytest.mark.exhaustive
     @backlog
     def test_the_memory_of_a_model_handing_the_global_object_from_each_of_many_called_functions_grows_linearly_with_them(self):
         def memory(count: int) -> int:

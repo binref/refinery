@@ -7,9 +7,10 @@ that reads outside itself other than through a read path fails the read
 (`test.lib.scripts.js.readguard`), so does an update of the records of the bindings that changes
 what a reader of a binding gets without reporting it (`test.lib.scripts.js.recordcheck`), so does a
 finding of the sites of the built-ins check after an update whose report does not name a fact of the
-check that changed (`test.lib.scripts.js.sitecheck`), and a pass of the JavaScript deobfuscator is
-run where its record says it has nothing to do, and fails where it disagrees with the record
-(`refinery.lib.scripts.js.deobfuscation.passrecords.JsPassRecords.check`).
+check that changed (`test.lib.scripts.js.sitecheck`), a pass of the JavaScript deobfuscator is run
+where its record says it has nothing to do, and fails where it disagrees with the record
+(`refinery.lib.scripts.js.deobfuscation.passrecords.JsPassRecords.check`), and a read of what a
+JavaScript cache served for an older version of the tree fails (`test.lib.scripts.guard`).
 
 The tests of a `KeptAnalysisTest` class run with the checks on, and every other test runs with them
 off: a test that runs the deobfuscator states what comes out, not that a kept analysis equals a
@@ -25,6 +26,7 @@ import typing
 from typing import Generator
 
 from test import TestBase
+from test.lib.scripts import guard
 from test.lib.scripts.js import readguard, recordcheck, sitecheck
 
 from refinery.lib.scripts.js.deobfuscation.passrecords import JsPassRecords
@@ -71,14 +73,16 @@ def install() -> typing.Callable[[], None]:
 @contextlib.contextmanager
 def checks(on: bool = True) -> Generator[None, None, None]:
     """
-    Turn every check on, or off, for the length of the block.
+    Turn every check on, or off, for the length of the block. The checks tell the models a cache
+    served from others, so the reads of those models are checked wherever these checks are on.
     """
     before = _state()
-    _set(on, on, on, on, on)
-    try:
-        yield
-    finally:
-        _set(*before)
+    with guard.guarding() if on else contextlib.nullcontext():
+        _set(on, on, on, on, on)
+        try:
+            yield
+        finally:
+            _set(*before)
 
 
 class KeptAnalysisTest(TestBase):

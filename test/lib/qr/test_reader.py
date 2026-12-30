@@ -11,6 +11,8 @@ import PIL.Image
 
 from PIL.Image import Resampling
 
+import pytest
+
 from refinery.lib.qr import load
 from refinery.lib.qr.reader import codes
 
@@ -448,6 +450,7 @@ class TestCost(TestBase):
                 self.assertEqual([len(load(image)) for image in (clear, white, black)], [1, 1, 1])
                 self.assertLessEqual(self._work(clear), self._work(white) + self._work(black))
 
+    @pytest.mark.exhaustive
     def test_the_work_grows_linearly_with_the_number_of_finders_that_belong_to_no_code(self):
         self.assertWorkGrowsLinearly(lambda rows: self._work(pictures.wall_of_finders(pictures.SMALL, 8, rows)), 2)
 
@@ -459,6 +462,7 @@ class TestCost(TestBase):
         dots = pictures.dotted(200)
         self.assertLess(self._work(dots), 50 * dots.width * dots.height)
 
+    @pytest.mark.exhaustive
     def test_a_picture_that_is_half_a_busy_scene_and_half_noise_takes_at_most_18_traced_bytes_per_pixel(self):
         image = pictures.noise(700)
         image.paste(pictures.busy_scene(700, 350), (0, 0))

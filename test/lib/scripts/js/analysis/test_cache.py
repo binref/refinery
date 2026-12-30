@@ -7,6 +7,8 @@ import unittest.mock
 from contextlib import contextmanager
 from typing import Callable
 
+import pytest
+
 from test import (
     TestBase,
     lines_executed,
@@ -1284,6 +1286,7 @@ _CORPUS = tuple(generate(seed) for seed in range(16)) + (
 )
 
 
+@pytest.mark.exhaustive
 class TestPinnedAndUnpinnedRunsAgree(KeptAnalysisTest):
 
     def _unpinned(self, source: str) -> str:
@@ -1297,6 +1300,7 @@ class TestPinnedAndUnpinnedRunsAgree(KeptAnalysisTest):
                 self.assertEqual(deobfuscate_source(source), self._unpinned(source))
 
 
+@pytest.mark.exhaustive
 class TestAnUnpinnedRunOfTheFileTheObfuscationCompressedAndScrambled(KeptAnalysisTest):
 
     def test_reads_no_model_of_an_older_tree(self):
@@ -1308,6 +1312,7 @@ class TestAnUnpinnedRunOfTheFileTheObfuscationCompressedAndScrambled(KeptAnalysi
                 self.fail(F'a model of an older tree was read: {read}')
 
 
+@pytest.mark.exhaustive
 class TestAnUnpinnedRunApplyingEachPlanAsItIsDecided(KeptAnalysisTest):
 
     def test_it_reads_no_model_of_an_older_tree_and_reaches_the_output_of_a_pinned_run(self):
@@ -1326,6 +1331,7 @@ class TestAnUnpinnedRunApplyingEachPlanAsItIsDecided(KeptAnalysisTest):
                 self.assertEqual(pinned, unpinned)
 
 
+@pytest.mark.exhaustive
 class TestAnAnnouncedChangeMovesTheTree(KeptAnalysisTest):
 
     class _Recorder(PipelineObserver):
@@ -1354,6 +1360,7 @@ class TestAnAnnouncedChangeMovesTheTree(KeptAnalysisTest):
                 self.assertEqual([], recorder.unsited)
 
 
+@pytest.mark.exhaustive
 @skipped_without_pin
 class TestAKeptModelDescribesTheProgramItOutlivedThePinOn(KeptAnalysisTest):
 
@@ -1395,6 +1402,7 @@ class TestAKeptModelDescribesTheProgramItOutlivedThePinOn(KeptAnalysisTest):
                 self.assertEqual(0, self._models_kept_past_a_changed_program(source))
 
 
+@pytest.mark.exhaustive
 @skipped_without_pin
 class TestAHeldModelPlacesEveryNodeWhereItWasBuilt(KeptAnalysisTest):
 

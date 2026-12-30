@@ -9,6 +9,8 @@ from dataclasses import replace
 from typing import Callable, NamedTuple
 from unittest import mock
 
+import pytest
+
 from test import (
     TestBase,
     backlog,
@@ -2831,12 +2833,14 @@ class TestTheConversionScanCostsWhatTheProgramIsLong(TestBase):
         # which the bound of three times the size ratio refuses.
         self.assertLess(processor_time_ratio(large_time, small_time), 3 * len(large) / len(small))
 
+    @pytest.mark.exhaustive
     def test_fields_defined_on_this_in_one_constructor_build_in_time_that_grows_with_the_program(self):
         def program(count: int) -> str:
             fields = ' '.join(F'Object.defineProperty(this, "f{k}", {{ value: {k} }});' for k in range(count))
             return F'function Foo() {{ {fields} }} new Foo();'
         self._assert_build_grows_with_the_program(program(100), program(800), batch=25)
 
+    @pytest.mark.exhaustive
     def test_concatenations_beside_an_install_on_this_build_in_time_that_grows_with_their_length(self):
         def program(length: int) -> str:
             chain = ' + '.join(F'"p{k}"' for k in range(length))
@@ -3084,6 +3088,7 @@ class TestTheEffectModelBuildsForAProgramWithManyNames(TestBase):
         source = 'var c0 = function () {};\n' + ''.join(F'var c{k} = c{k - 1};\n' for k in range(1, 2000))
         build_effects(build_semantic_model(JsParser(source).parse()))
 
+    @pytest.mark.exhaustive
     def test_names_given_one_of_ten_names_build_in_time_that_grows_with_the_program(self):
         def build(depth: int) -> tuple[float, int]:
             width = 10

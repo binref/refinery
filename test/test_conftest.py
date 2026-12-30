@@ -8,10 +8,17 @@ import tempfile
 import unittest
 import unittest.mock
 
+import pytest
+
 from pathlib import Path
 
 from test import TestBase, conftest
+from test.lib.scripts.guard import HeldModelRead
 from test.lib.scripts.js.node.oracle import behavior, requires_node
+
+from refinery.lib.scripts import set_child_list
+from refinery.lib.scripts.js.analysis.cache import ModelCache
+from refinery.lib.scripts.js.parser import JsParser
 
 
 def a_configuration(cache: unittest.mock.Mock | None, **options: bool) -> unittest.mock.Mock:
@@ -73,3 +80,61 @@ class TestASessionKeepsWhatNodeAnsweredWhenItEnds(TestBase):
             with contextlib.closing(sqlite3.connect(Path(cache, 'd', 'node', 'answers.sqlite'))) as db:
                 kept = db.execute('SELECT count(*) FROM answers').fetchone()
         self.assertEqual(kept, (1,))
+
+
+class TestOutdatedModelsAreRefusedOnlyInAnExhaustiveRun(unittest.TestCase):
+
+    @pytest.fixture(autouse=True)
+    def _take_the_options_of_the_run(self, pytestconfig):
+        self.refusing = pytestconfig.getoption('--exhaustive') or pytestconfig.getoption('--check-kept')
+
+    def test_a_model_read_after_an_edit_is_refused_exactly_where_the_run_asks_for_it(self):
+        script = JsParser('var a = 1;').parse()
+        outdated = ModelCache(script).model
+        set_child_list(script, 'body', [])
+        try:
+            outdated.root_scope
+        except HeldModelRead:
+            refused = True
+        else:
+            refused = False
+        self.assertEqual(refused, self.refusing)
+
+
+class TestASessionOfOneExhaustiveTest(unittest.TestCase):
+
+    @pytest.mark.exhaustive
+    def test_it_passes(self):
+        self.assertTrue(True)
+
+
+class TestExhaustiveTestsRunOnlyWhenAskedFor(unittest.TestCase):
+
+    @staticmethod
+    def _summary(*options: str) -> str:
+        root = Path(__file__).resolve().parents[1]
+        session = F'{Path(__file__).resolve().relative_to(root).as_posix()}::{TestASessionOfOneExhaustiveTest.__name__}'
+        with tempfile.TemporaryDirectory() as cache:
+            completed = subprocess.run(
+                [sys.executable, '-m', 'pytest', '-q', '-rs', '--strict-markers', '-o', F'cache_dir={cache}', *options, session],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+        return completed.stdout
+
+    def test_a_run_without_the_option_skips_an_exhaustive_test_and_names_the_option(self):
+        summary = self._summary()
+        self.assertIn('1 skipped', summary)
+        self.assertNotIn('passed', summary)
+        self.assertIn('--exhaustive', summary)
+
+    def test_a_run_with_the_option_runs_an_exhaustive_test(self):
+        summary = self._summary('--exhaustive')
+        self.assertIn('1 passed', summary)
+        self.assertNotIn('skipped', summary)
+
+    def test_the_workers_of_a_parallel_run_are_given_the_option(self):
+        summary = self._summary('--exhaustive', '-n', '1')
+        self.assertIn('1 passed', summary)
+        self.assertNotIn('skipped', summary)
