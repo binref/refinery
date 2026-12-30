@@ -1,5 +1,6 @@
 from refinery.lib.frame import Chunk
 from .. import TestUnitBase
+from ... import backlog
 
 
 class TestJSONExtractor(TestUnitBase):
@@ -45,6 +46,12 @@ class TestJSONExtractor(TestUnitBase):
 
         unit = self.ldu('xtjson', 'foo.b0')
         self.assertEqual(bytes(document | unit), b'Binary')
+
+    @backlog
+    def test_text_with_half_a_surrogate_pair_is_extracted(self):
+        escape = B'%cud800' % 0x5C
+        document = B'{"key": "%s"}' % escape
+        self.assertEqual([bytes(t) for t in document | self.ldu('xtjson', 'key')], [escape])
 
     def test_json_type_of_each_item_is_reported(self):
         document = B'{"s": "text", "n": 1, "f": 1.5, "b": true, "a": [], "o": {}}'

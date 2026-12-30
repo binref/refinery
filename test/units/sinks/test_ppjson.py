@@ -1,6 +1,7 @@
 import json
 
 from .. import TestUnitBase
+from ... import backlog
 
 
 class TestJSON(TestUnitBase):
@@ -28,6 +29,16 @@ class TestJSON(TestUnitBase):
         test = unit(json.dumps(data, indent=4).encode(unit.codec))
         self.assertEqual(len(test), 38)
         self.assertEqual(json.loads(test), data)
+
+    @backlog
+    def test_tabular_output_of_text_with_half_a_surrogate_pair(self):
+        escape = B'%cud800' % 0x5C
+        unit = self.load(tabular=True)
+        try:
+            table = unit(B'{"key": "%s"}' % escape)
+        except UnicodeEncodeError as error:
+            self.fail(str(error))
+        self.assertEqual(table, B'key : %s' % escape)
 
     def test_tabular_output(self):
         unit = self.load(tabular=True)
