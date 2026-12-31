@@ -612,7 +612,7 @@ class VBADecompiler:
     def _op_argsmemsetwith(self, *args: str) -> None:
         var = ' '.join(args[:-1])
         params = self._pop_params(args[-1])
-        val = F'Set !{var}({self._join_params(params)}) = {self._stack.pop()}'
+        val = F'Set .{var}({self._join_params(params)}) = {self._stack.pop()}'
         self._stack.push(val)
 
     def _op_argsdictsetwith(self, *args: str) -> None:
