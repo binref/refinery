@@ -33,7 +33,7 @@ class urlfix(Unit):
         meta = self.args.meta
         parsed = urlparse(data.decode(self.codec))
         if not parsed.scheme or not parsed.netloc:
-            return None
+            return
         query_dict = {key: unquote(value) for key, value in parse_qsl(parsed.query)}
         query_string = '&'.join(F'{key}={quote(value)}' for key, value in query_dict.items())
         replacements = dict(
@@ -51,4 +51,4 @@ class urlfix(Unit):
         url = url.encode(self.codec)
         if meta:
             url = self.labelled(url, **query_dict)
-        return url
+        yield url

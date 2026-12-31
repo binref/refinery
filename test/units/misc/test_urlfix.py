@@ -12,3 +12,6 @@ class TestURLFixer(TestUnitBase):
         self.assertEqual(
             b'GOPHER://exAmpLE.COM/path/to/script.php?arg=1#fragmento' | self.load() | str,
             r'gopher://example.com/path/to/script.php')
+
+    def test_input_that_is_no_url_produces_no_output(self):
+        self.assertEqual(b'not a url' | self.load() | [], [])
