@@ -260,6 +260,12 @@ class TestPeek(TestUnitBase):
             with self.subTest(name=name):
                 self.assertRegex(output, F'(?m)^\\s*{name} = ')
 
+    def test_text_with_short_lines_is_decoded_as_utf8(self):
+        output = B'one\n\n\ntwo\n' | self.load(stdout=True, bare=True, decode=1, gray=True) | str
+        lines = output.splitlines()
+        self.assertTrue(lines[0].endswith('[utf8]---'))
+        self.assertListEqual(lines[1:-1], ['one', '', '', 'two'])
+
     def test_stdout_variant(self):
         test = 0 | self.load_pipeline('emit AA BB [| peek -2 ]') | [str]
         self.assertEqual(len(test), 2)

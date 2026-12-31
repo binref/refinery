@@ -173,7 +173,7 @@ class peek(HexViewer):
             unprintable = {'Cc', 'Cf', 'Co', 'Cs'}
             self.log_info(F'trying to decode as {codec}.')
             decoded = codecs.decode(data, codec, errors='strict')
-            count = sum(unicodedata.category(c) not in unprintable for c in decoded)
+            count = sum(c.isspace() or unicodedata.category(c) not in unprintable for c in decoded)
             ratio = count / len(decoded)
         except UnicodeDecodeError as DE:
             self.log_info('decoding failed:', DE.reason)
