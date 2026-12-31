@@ -119,3 +119,7 @@ class TestFormats(RegexTextBase):
         self.assertNoMatch(formats.vbaint, '&O')
         self.assertMatches(formats.vbaint, '&O0')
         self.assertMatches(formats.vbaint, '&O777')
+
+    def test_ascii85_accepts_the_abbreviation_of_four_zero_bytes(self):
+        self.assertMatches(formats.ascii85, 'z@:E_W')
+        self.assertMatches(formats.a85s, 'z@:E_W')
