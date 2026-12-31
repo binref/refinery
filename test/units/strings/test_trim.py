@@ -51,3 +51,6 @@ class TestTrim(TestUnitBase):
 
         self.assertEqual(goal, fo10 | self.load(B'FlArEon', unpad=True) | bytes)
         self.assertEqual(goal, fo10 | self.load(B'flareon', nocase=True, unpad=True) | bytes)
+
+    def test_default_trims_form_feeds(self):
+        self.assertEqual(B'\fA\f' | self.load() | bytes, B'A')
