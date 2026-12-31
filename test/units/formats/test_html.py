@@ -94,3 +94,9 @@ class TestHTMLExtractor(TestUnitBase):
 
     def test_text_in_front_of_the_first_tag_is_not_part_of_its_outer_html(self):
         self.assertEqual(B'hello <b>x</b>' | self.load('b', outer=True) | str, '<b>x</b>')
+
+    def test_void_elements_are_not_given_an_end_tag(self):
+        self.assertEqual(B'<p>a<br>b</p>' | self.load('p') | str, 'a<br>b')
+
+    def test_wbr_is_a_void_element(self):
+        self.assertEqual(B'a<wbr>b<i>c</i>' | self.load(list=True) | [str], ['html', 'html/wbr', 'html/i'])
