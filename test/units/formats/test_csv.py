@@ -73,3 +73,11 @@ class TestCSVConverter(TestUnitBase):
             'Sally,Programmer',
             'Morty,Programmer',
         ])
+
+    def test_reverse_writes_rows_of_mixed_lists(self):
+        csv = B'[["a", 1], [2, 3]]' | self.load(reverse=True) | str
+        self.assertListEqual(csv.splitlines(), ['a,1', '2,3'])
+
+    def test_reverse_refuses_rows_that_are_neither_lists_nor_objects(self):
+        with self.assertRaises(ValueError):
+            B'["ab"]' | self.load(reverse=True) | None
