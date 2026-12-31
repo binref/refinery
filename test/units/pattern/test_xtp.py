@@ -251,3 +251,10 @@ class TestPatternExtractor(TestUnitBase):
         unit = self.load('ipv4', filter=2)
         hits = data | unit | []
         self.assertEqual(len(hits), 0)
+
+    def test_email_filter_keeps_leading_digits(self):
+        data = B'2pac@evil-site.com 007bond@evil-site.com'
+        self.assertListEqual(data | self.load('email', filter=1) | [str], [
+            '2pac@evil-site.com',
+            '007bond@evil-site.com',
+        ])
