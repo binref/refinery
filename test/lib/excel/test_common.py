@@ -56,6 +56,11 @@ class TestCellReferences(TestBase):
             with self.subTest(ref=ref):
                 self.assertRaises(ValueError, ref2rc, ref)
 
+    def test_reference_with_trailing_newline_or_non_ascii_digits_is_malformed(self):
+        for ref in ('A1\n', 'B١٢'):
+            with self.subTest(ref=ref):
+                self.assertRaises(ValueError, ref2rc, ref)
+
     def test_zero_row_or_column(self):
         self.assertRaises(ValueError, rc2ref, 0, 1)
         self.assertRaises(ValueError, rc2ref, 1, 0)

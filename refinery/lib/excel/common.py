@@ -111,7 +111,7 @@ def ref2rc(ref: str) -> tuple[int, int]:
     """
     Convert a cell reference like `B12` into its one-based row and column.
     """
-    match = re.match(R'^([A-Za-z]+)(\d+)$', ref)
+    match = re.fullmatch(R'([A-Za-z]+)([0-9]+)', ref)
     if not match:
         raise ValueError
     col = functools.reduce(
