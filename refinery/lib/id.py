@@ -1289,11 +1289,11 @@ def get_compression_type(
                 return format
             for start in (0x1000, 0x400, 0x200, 0x100, 0x80, 0x40, 0x20, 0x10):
                 if len(view) >= start + entropy_look_at:
-                    view = view[start:]
+                    window = view[start:start + entropy_look_at]
                     break
             else:
                 return format
-            if entropy(view[:entropy_look_at]) >= entropy_minimum:
+            if entropy(window) >= entropy_minimum:
                 return format
 
 
