@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import itertools
-
 import msgpack as mp
 
 from refinery.lib import json
@@ -25,12 +23,12 @@ class msgpack(Unit):
 
     def process(self, data):
         unpacker: mp.fallback.Unpacker = mp.Unpacker(MemoryFile(data, output=bytes))
-        for k in itertools.count():
+        while True:
             last = unpacker.tell()
             try:
                 item = unpacker.unpack()
             except Exception as E:
-                if isinstance(E, mp.OutOfData) and k == 1:
+                if isinstance(E, mp.OutOfData) and last >= len(data):
                     break
                 raise RefineryPartialResult(str(E), memoryview(data)[last:]) from E
             else:
