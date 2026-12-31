@@ -182,6 +182,10 @@ class TestIDLib(TestBase):
         self.assertEqual(idlib.Fmt.LZMA.mime, 'application/octet-stream')
         self.assertEqual(idlib.Fmt.PYC.mime, 'application/octet-stream')
 
+    def test_registry_script_is_text_and_registry_hive_is_binary(self):
+        self.assertEqual(idlib.Fmt.REG_TEXT.mime, 'text/plain')
+        self.assertEqual(idlib.Fmt.REG_HIVE.mime, 'application/octet-stream')
+
     def test_guess_text_encoding_ascii(self):
         data = b'Hello, World! This is a plain ASCII text string for testing purposes.'
         enc = idlib.guess_text_encoding(data)

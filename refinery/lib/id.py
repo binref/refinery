@@ -283,8 +283,8 @@ class Fmt(Format, enum.Enum):
     DMP = (FC.Binary, 'dmp', 'MDMP', 'Mini DuMP Crash Report')
 
     REG = (FC.Binary, 'reg', 'WinReg', 'A Windows Registry Script or Hive File')
-    REG_HIVE = (FC.Binary, 'reg', 'WinReg/Hive', 'Windows Registry Hive File', 'text/plain')
-    REG_TEXT = (FC.Binary, 'reg', 'WinReg/Text', 'Windows Registry Script')
+    REG_HIVE = (FC.Binary, 'reg', 'WinReg/Hive', 'Windows Registry Hive File')
+    REG_TEXT = (FC.Binary, 'reg', 'WinReg/Text', 'Windows Registry Script', 'text/plain')
 
     OFFICE = (FC.Document, 'bin', 'OFFICE', 'A Microsoft Office Document')
     OFFICECRYPT = (FC.Document, 'bin', 'OFFICE/ENCRYPTED', 'Encrypted Microsoft Office Document')
