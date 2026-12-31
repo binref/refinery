@@ -1025,8 +1025,10 @@ class XlmEngine:
                             if window in anchors:
                                 if self._steps - digest_step >= _DIGEST_STEPS:
                                     digest_step = self._steps
-                                    if self.state_digest() == anchors[window]:
+                                    digest = self.state_digest()
+                                    if digest == anchors[window]:
                                         break
+                                    anchors[window] = digest
                             else:
                                 anchors[window] = self.state_digest()
                                 digest_step = self._steps

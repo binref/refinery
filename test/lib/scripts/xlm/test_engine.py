@@ -433,6 +433,16 @@ class TestXlmEngineControl(TestBase):
         self.assertEqual(steps[-1].status, XlmStatus.FullEvaluation)
         self.assertEqual(_value(engine, 108, 56), 'b')
 
+    def test_a_goto_loop_whose_state_settles_after_some_passes_ends_by_loop_detection(self):
+        steps, engine = _run(
+            ('AZ109', 'SET.VALUE(BD108,0)'),
+            ('AZ110', 'SET.VALUE(BD108,MIN(BD108+1,50))'),
+            ('AZ112', 'GOTO(AZ110)'),
+            max_steps=10000,
+        )
+        self.assertNotEqual(steps[-1].text, 'step budget of 10000 exhausted')
+        self.assertEqual(_value(engine, 108, 56), 50)
+
     def test_a_goto_loop_whose_file_grows_each_pass_runs_to_its_budget(self):
         steps, engine = _run(
             ('AZ109', 'FOPEN("f",3)'),
