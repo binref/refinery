@@ -539,7 +539,7 @@ class XMLToPathExtractorUnit(PathExtractorUnit, abstract=True):
 
     @staticmethod
     def _normalize_val(attr: str):
-        _bad = '[/\\$&%#:.]'
+        _bad = R'[/\\$&%#:.]'
         attr = attr.replace('[', '(')
         attr = attr.replace(']', ')')
         attr = re.sub(F'\\s*{_bad}+\\s+', ' ', attr)
