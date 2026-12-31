@@ -149,6 +149,6 @@ class pack(BlockTransformationBase):
         elif base <= 10:
             pattern = re.compile(B'[-+]?[0-%d]{1,64}' % (base - 1))
         else:
-            pattern = re.compile(B'[-+]?[0-9a-%c]{1,20}' % (0x57 + base), re.IGNORECASE)
+            pattern = re.compile(B'[-+]?[0-9a-%c]{1,20}' % (0x56 + base), re.IGNORECASE)
 
         return self.unchunk(evaluate_literals(m[0] for m in pattern.finditer(data)))
