@@ -708,7 +708,7 @@ class JSONEncoderUnit(Unit, abstract=True):
         elif u := self.args.digest:
             def _digest(o: buf):
                 return o | unit | str
-            unit = load(u, test=True)
+            unit = load(u, text=True)
             _byte_converter = _digest
         else:
             def _str_encode(o: buf):
