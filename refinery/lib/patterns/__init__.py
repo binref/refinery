@@ -669,7 +669,7 @@ class wallets(_PatternEnum):
     BTC = pattern("(?:[13][a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-z0-9]{25,59})")
     DASH = pattern("X[1-9A-HJ-NP-Za-km-z]{33}")
     DOGE = pattern("D{1}[5-9A-HJ-NP-U]{1}[1-9A-HJ-NP-Za-km-z]{32}")
-    DOT = pattern("1[0-9a-zA-Z]{47}")
+    DOT = pattern("1[1-9A-HJ-NP-Za-km-z]{46,47}")
     ETH = pattern("0x[0-9a-fA-F]{40}")
     IOTA = pattern("iota[a-z0-9]{10,}")
     LSK = pattern("[0-9]{19}L")

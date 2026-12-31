@@ -125,3 +125,10 @@ class TestXTW(TestUnitBase):
         data = b'pay to ' + b' or '.join(addresses) + b' but not ' + bad + b' now'
         labels = {bytes(chunk): chunk.meta['type'] for chunk in data | self.load()}
         self.assertEqual(labels, {address: 'ADA' for address in addresses})
+
+    def test_extract_polkadot_addresses_of_both_lengths(self):
+        short = B'1bBbz78AeV1nheSvd3RssaTopgdUTUibPhCFWqGBXt5fcdd'
+        long = B'14WUwoFcqZ6eyqKkB4Q5mEJvootrfhiGPYoooKAJxNztDWZ8'
+        data = B'pay to ' + short + B' or ' + long + B' now'
+        labels = {bytes(chunk): chunk.meta['type'] for chunk in data | self.load()}
+        self.assertEqual(labels, {short: 'DOT', long: 'DOT'})
