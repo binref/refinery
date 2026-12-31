@@ -97,7 +97,9 @@ class csv(Unit):
 
         with io.TextIOWrapper(MemoryFile(data), self.codec) as stream:
             rows = _csv.reader(stream, quotechar=quote, delimiter=delim, skipinitialspace=True)
-            keys = next(rows)
+            keys = next(rows, None)
+            if keys is None:
+                return
             for row in rows:
                 out = {key: convert(value) for key, value in zip(keys, row)}
                 yield json.dumps(out, self.args.pretty)

@@ -73,3 +73,6 @@ class TestCSVConverter(TestUnitBase):
             'Sally,Programmer',
             'Morty,Programmer',
         ])
+
+    def test_empty_input_produces_no_output(self):
+        self.assertEqual(B'' | self.load() | [], [])
