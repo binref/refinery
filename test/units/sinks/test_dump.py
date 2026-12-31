@@ -232,6 +232,15 @@ class TestDump(TestUnitBase):
             with open(expected, 'rb') as f:
                 self.assertEqual(f.read(), data)
 
+    def test_plain_mode_does_not_format_file_names(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, 'x{index}')
+            dump = self.load(path, plain=True)
+            self.ldu('emit', 'coca', 'cola', 'code')[dump]()
+            self.assertListEqual(os.listdir(root), ['x{index}'])
+            with open(path, 'rb') as result:
+                self.assertEqual(result.read(), b'coca')
+
     def test_dump_tee_forwards_data(self):
         with tempfile.TemporaryDirectory() as root:
             path = os.path.join(root, 'out.bin')

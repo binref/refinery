@@ -82,7 +82,7 @@ class dump(Unit):
     ):
         if stream and len(files) != 1:
             raise ValueError('Can only use exactly one file in stream mode.')
-        super().__init__(files=files, tee=tee, stream=stream, force=force)
+        super().__init__(files=files, tee=tee, stream=stream, plain=plain, force=force)
         self.stream = None
         self._formatted = not plain and any(_has_format(f) for f in files)
         self._fixed_paths: dict[Path, Path] = {}
@@ -235,7 +235,7 @@ class dump(Unit):
                 except StopIteration:
                     self.exhausted = True
                 else:
-                    if _has_format(path):
+                    if not self.args.plain and _has_format(path):
                         meta = metavars(chunk)
                         meta.index = index
                         path = meta.format_str(path, self.codec, [chunk], lenient=self.leniency >= 1)
