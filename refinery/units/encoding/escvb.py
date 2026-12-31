@@ -91,7 +91,7 @@ class escvb(Unit):
             return out
 
         for b in data:
-            if 0x22 <= b <= 0x7E or b == 0x20:
+            if 0x20 <= b <= 0x7E:
                 run.append(b)
                 if b == 0x22:
                     run.append(b)
