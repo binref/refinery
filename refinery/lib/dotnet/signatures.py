@@ -168,7 +168,7 @@ class ArrayTypeSig(TypeSig):
 
     @property
     def name(self) -> str:
-        dims = ','.join([''] * (self.rank - 1))
+        dims = ',' * (self.rank - 1)
         return F'{self.element.name}[{dims}]'
 
     @property
