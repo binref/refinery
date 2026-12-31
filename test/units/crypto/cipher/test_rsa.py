@@ -131,3 +131,12 @@ class TestMicrosoftKeyBlobs(TestUnitBase):
             data = self.generate_random_buffer(k)
             blob = B'\0\x02' + (61 - k) * B'\x01' + B'\0' + data
             self.assertEqual(data, unit(blob))
+
+    def test_oaep_decryption_with_private_key_blob(self):
+        from Cryptodome.Cipher import PKCS1_OAEP
+        from Cryptodome.PublicKey import RSA
+        from .test_rsakey import TestRSAKeyParser
+        public = RSA.construct((TestRSAKeyParser.KEY_N, TestRSAKeyParser.KEY_E))
+        data = PKCS1_OAEP.new(public).encrypt(B'secret')
+        unit = self.load(TestRSAKeyParser.KEY_MS, padding='OAEP')
+        self.assertEqual(data | unit | bytes, B'secret')

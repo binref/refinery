@@ -207,7 +207,6 @@ class PRIVATEKEYBLOB(Struct):
             self.exponent,
             self.prime1,
             self.prime2,
-            self.coefficient
         )
         try:
             return RSA.construct(parameters, consistency_check=True)
@@ -219,7 +218,7 @@ class PRIVATEKEYBLOB(Struct):
                     d=Integer(self.exponent),
                     p=Integer(self.prime1),
                     q=Integer(self.prime2),
-                    u=Integer(self.coefficient),
+                    u=Integer(self.prime1).inverse(self.prime2),
                 )
             except Exception as E:
                 raise E from V
