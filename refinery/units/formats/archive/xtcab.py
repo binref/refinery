@@ -23,7 +23,7 @@ class xtcab(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
             self.log_info(str(ce))
         arc.process()
         one = len(arc.files) == 1
-        self.log_info(F'processing CAB with {len(arc)} disk{"s" * (1 - one)}')
+        self.log_info(F'processing CAB with {len(arc)} disk{"s" * (len(arc) != 1)}')
         for id, files in arc.files.items():
             for file in files:
                 path = file.name

@@ -321,6 +321,16 @@ class TestCabExtractor(TestUnitBase):
         self.assertEqual(len(log), len(intact) - before)
         self.assertTrue(all(F'block {middle} of the folder fails its checksum' in message for message in log))
 
+    def test_the_log_counts_the_disks_of_a_multi_volume_cabinet_in_plural(self):
+        with self.load_logged('-v') as (unit, log):
+            _KADATH_CAB_PARTS | unit | None
+        self.assertIn(F'processing CAB with {len(_KADATH_CAB_PARTS)} disks', log)
+
+    def test_the_log_counts_a_single_disk_in_singular(self):
+        with self.load_logged('-v') as (unit, log):
+            _QUANTUM_CAB | unit | None
+        self.assertIn('processing CAB with 1 disk', log)
+
     def test_every_cabinet_in_a_frame_is_extracted(self):
         frame = [_QUANTUM_CAB, _MSZIP_LZX_QTM_CAB, _QUANTUM_CAB]
         paths = [str(chunk['path']) for chunk in frame | self.load() | [...]]
