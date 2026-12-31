@@ -70,7 +70,7 @@ class httprequest(Unit):
 
         if method == b'GET' and not body:
             mode = _Fmt.UrlEncode
-            body = path.partition(B'?')[1]
+            body = path.partition(B'?')[2]
         if method in (b'POST', B'PATCH', B'PUT') and (ct := headers.get('content-type', None)):
             ct, _ = _parse_header(ct)
             try:
