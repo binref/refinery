@@ -64,3 +64,13 @@ class TestRSAKeyParser(TestUnitBase):
         '8DBB38F2D3A9600EFC39DD7198F950D9862FAEE1D0466AE9CB3E7D57CDA9EA1287C65DC77B950B8CD52CEB6D10142AE7'
         '7E244CD11C87BF325C106FDBEF51DF6B', 16)
     KEY_E = 0x10001
+    def test_input_shorter_than_key_blob_header_is_reported_as_unsupported_format(self):
+        with self.assertRaisesRegex(ValueError, 'RSA key format is not supported'):
+            B'hello' | self.load() | bytes
+
+    def test_der_public_key_shorter_than_cng_blob_header_is_read(self):
+        from Cryptodome.PublicKey import RSA
+        der = bytes.fromhex('3006020123020103')
+        key = RSA.import_key(der | self.load() | bytes)
+        self.assertEqual(key.n, 0x23)
+        self.assertEqual(key.e, 3)
