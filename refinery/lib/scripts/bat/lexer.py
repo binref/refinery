@@ -200,7 +200,6 @@ class BatchLexer:
         number.  The %~ modifiers may not be used with %*
         """
         state = self.state
-        flags = var.flags
 
         if (k := var.offset) is (...):
             return state.command_line
@@ -211,6 +210,15 @@ class BatchLexer:
             argval = args[j]
         else:
             return ''
+
+        return self.apply_modifiers(argval, var.flags)
+
+    def apply_modifiers(self, argval: str, flags: ArgVarFlags):
+        """
+        Applies the modifiers of an argument or FOR variable reference, such as the `nx` in
+        `%~nx1`, to the value of that argument or variable.
+        """
+        state = self.state
 
         if not flags:
             return argval

@@ -421,7 +421,7 @@ class BatchEmulator:
             flags = ArgVarFlags.Empty
             for flag in match[1]:
                 flags |= ArgVarFlags.FromToken(ord(flag))
-            return _vars[match[3]]
+            return self.parser.lexer.apply_modifiers(_vars[match[3]], flags)
         if not vars:
             return block
         _vars = vars
