@@ -482,7 +482,7 @@ def get_elf_type(data: buf):
     elif abo == B'\x01\x02':
         return Fmt.ELF32BE
     elif abo == B'\x02\x01':
-        return Fmt.ELF64BE
+        return Fmt.ELF64LE
     elif abo == B'\x02\x02':
         return Fmt.ELF64BE
 

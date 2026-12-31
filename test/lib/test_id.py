@@ -118,6 +118,10 @@ class TestIDLib(TestBase):
         result = idlib.get_structured_data_type(data)
         self.assertLessEqual(idlib.Fmt.ELF, result)
 
+    def test_elf_64bit_little_endian_header(self):
+        data = B'\x7FELF\x02\x01\x01' + bytes(0x40)
+        self.assertEqual(idlib.get_elf_type(data), idlib.Fmt.ELF64LE)
+
     def test_zip_detection(self):
         data = self.download_sample('e90b970c5e5ddf821d6f9f4d7d710d6dc01d59b517e8fb39da726803dc52b5ad')
         result = idlib.get_structured_data_type(data)
