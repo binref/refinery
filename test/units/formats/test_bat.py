@@ -291,6 +291,17 @@ class TestBAT(TestUnitBase):
         test = [F'{chunk["path"]}' for chunk in batch | self.ldu('batfs')]
         self.assertListEqual(test, [F'{x}.txt' for x in 'hbgafced'])
 
+    def test_batfs_paths_do_not_depend_on_the_host(self):
+        for target, path in (
+            (R'd:\x.txt', R'd:\x.txt'),
+            (R'\\server\share\x.txt', R'\\server\share\x.txt'),
+            (R'x\nul', R'x\nul'),
+            (R'"a."', R'a.'),
+        ):
+            with self.subTest(target=target):
+                test = [F'{chunk["path"]}' for chunk in F'echo hi>{target}\n'.encode() | self.ldu('batfs')]
+                self.assertListEqual(test, [path])
+
     def test_batfs_does_not_emit_the_script_itself(self):
         @multiline
         class batch:
