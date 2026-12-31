@@ -37,7 +37,7 @@ class snip(Unit):
         view = memoryview(data)
         offset = 0
 
-        if opt_stream and any(b.step or 1 < 0 for b in slices):
+        if opt_stream and any((b.step or 1) < 0 for b in slices):
             raise RuntimeError('Streaming is incompatible with negative step slices.')
 
         for k, bounds in enumerate(slices):
