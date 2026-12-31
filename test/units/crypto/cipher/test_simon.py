@@ -283,3 +283,8 @@ class TestSimon(TestUnitBase):
         ct = simon_encrypt32(pt, rk)
         self.assertEqual(ct, ct_expected)
         self.assertEqual(simon_decrypt32(ct, rk), pt)
+
+    def test_unsupported_block_size_is_reported_as_invalid_combination(self):
+        unit = self.load(range(16), block_size=4, reverse=True)
+        with self.assertRaisesRegex(ValueError, 'Invalid block size'):
+            bytes(8) | unit | bytes
