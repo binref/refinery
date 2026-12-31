@@ -1417,7 +1417,7 @@ def get_media_format(data: buf):
 
     stop = min(len(data), 0x10000)
     if all(data[i] == 0x47 for i in range(0, stop, 188)):
-        if any(data[i - 1] != 0x47 for i in range(0, stop, 188)):
+        if any(data[i - 1] != 0x47 for i in range(188, stop, 188)):
             return Fmt.MPG
 
 
