@@ -82,6 +82,14 @@ class TestRSA(TestUnitBase):
         cipher = self.load(self.key_public)
         self.assertEqual(cipher(data), B'Taste the real thing.')
 
+    def test_rsautl_switch_with_public_key(self):
+        cipher = self.load(self.key_public, rsautl=True)
+        self.assertEqual(cipher(self.RSAUTL_EXAMPLE), B'Taste the real thing.')
+
+    def test_swapkeys_switch_with_public_key(self):
+        cipher = self.load(self.key_public, swapkeys=True)
+        self.assertEqual(cipher(self.RSAUTL_EXAMPLE), B'Taste the real thing.')
+
     def test_invertible_01(self):
         M = self.generate_random_buffer(200)
         E = self.load(self.key_public, reverse=True)

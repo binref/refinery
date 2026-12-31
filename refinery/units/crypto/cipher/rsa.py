@@ -138,7 +138,8 @@ class rsa(Unit):
 
     @property
     def pub(self):
-        return self.key.d if self.args.swapkeys else self.key.e
+        key = self.key
+        return key.d if self.args.swapkeys and key.has_private() else key.e
 
     @property
     def prv(self):
