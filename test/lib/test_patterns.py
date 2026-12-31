@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 from inspect import getdoc as multiline
-from refinery.lib.patterns import indicators, formats
+from refinery.lib.patterns import indicators, formats, wallets
 
 from .. import TestBase
 
@@ -119,3 +119,11 @@ class TestFormats(RegexTextBase):
         self.assertNoMatch(formats.vbaint, '&O')
         self.assertMatches(formats.vbaint, '&O0')
         self.assertMatches(formats.vbaint, '&O777')
+
+    def test_base58_wallets_reject_letters_outside_the_base58_alphabet(self):
+        self.assertNoMatch(wallets.TRON, 'T' + 'O' * 33)
+        self.assertNoMatch(wallets.DOT, '1' + '0' * 47)
+        self.assertNoMatch(wallets.XRP, 'r' + '0' * 25)
+        self.assertMatches(wallets.TRON, 'TQvf32i7Z4tFT2BQ2nqryKqzKDKQciEMc2')
+        self.assertMatches(wallets.DOT, '14WUwoFcqZ6eyqKkB4Q5mEJvootrfhiGPYoooKAJxNztDWZ8')
+        self.assertMatches(wallets.XRP, 'rD9oqq555eqnsQqKFbaAjpirMmStcTrEtY')
