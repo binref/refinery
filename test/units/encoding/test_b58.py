@@ -39,3 +39,6 @@ class TestBase58(TestUnitBase):
         )
         unit = self.load()
         self.assertEqual(data | -unit | unit | bytes, data)
+
+    def test_handles_base58_string(self):
+        self.assertTrue(self.unit().handles(B'JxF12TrwUP45BMd'))
