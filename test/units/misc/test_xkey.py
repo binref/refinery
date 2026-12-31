@@ -30,3 +30,12 @@ class TestXKey(TestUnitBase):
     def test_frame_scope_regression(self):
         data = self.load_pipeline('emit rep[2000]:A | chop 500 [| autoxor | pf {key} ]')()
         self.assertEqual(data, B'AAAA')
+
+    def test_every_result_is_labelled_with_the_name_of_its_method(self):
+        encrypted = B'This program cannot be run in DOS mode. ' * 4 | self.ldu('xor', 1) | bytes
+        for args, method in [
+            (dict(freq=True), 'freq'),
+            (dict(plaintext=B'This program'), 'crib'),
+        ]:
+            result, = encrypted | self.load(**args) | [...]
+            self.assertEqual(result.meta['method'], method)

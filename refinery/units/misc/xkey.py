@@ -211,10 +211,7 @@ class xkey(Unit):
 
     def process(self, data: bytearray):
         for result in self._attack(data):
-            out = result.key
-            if how := result.how:
-                out = self.labelled(out, **{MV.METHOD: how})
-            return out
+            return self.labelled(result.key, **{MV.METHOD: result.how.name})
 
     def _attack(self, data: bytearray):
         bounds: slice = self.args.range
