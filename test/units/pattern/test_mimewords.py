@@ -89,3 +89,6 @@ class TestMimeWords(TestUnitBase):
         }.items():
             with self.subTest(data):
                 self.assertEqual(data.encode('utf8') | self.load() | str, goal)
+
+    def test_empty_word_with_unknown_charset_is_left_unchanged(self):
+        self.assertEqual(B'a =?unknown?Q??= b' | self.load() | str, 'a =?unknown?Q??= b')

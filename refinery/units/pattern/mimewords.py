@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import itertools
 import re
 
@@ -35,6 +36,7 @@ class _DecodableWord(NamedTuple):
                 return None
             codec: str = charset.partition('*')[0]
             codec = _CODEC_BY_CHARSET.get(codec, codec)
+            codecs.lookup(codec)
             data.decode(codec, 'surrogateescape')
         except (HeaderParseError, LookupError, ValueError):
             return None
