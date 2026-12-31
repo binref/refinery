@@ -35,3 +35,6 @@ class TestStructParser(TestUnitBase):
         unit = self.load('{name:a}', '{name}')
         result = next(data | unit)
         self.assertEqual(bytes(result), b'hello')
+
+    def test_nested_format_field_with_colon_in_field_format(self):
+        self.assertEqual(B'\x03abcd' | self.load('{n:B}{d:{n:d}}', '{d}') | bytes, B'abc')

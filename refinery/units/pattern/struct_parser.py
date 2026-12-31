@@ -24,6 +24,22 @@ def identity(x):
 _REST_MARKER = '#'
 
 
+def _split_field_spec(field_spec: str) -> tuple[str, str]:
+    """
+    Splits a field specification at its first colon outside of braces into the field format and
+    the pipeline.
+    """
+    depth = 0
+    for k, character in enumerate(field_spec):
+        if character == '{':
+            depth += 1
+        elif character == '}':
+            depth -= 1
+        elif character == ':' and depth == 0:
+            return field_spec[:k], field_spec[k + 1:]
+    return field_spec, ''
+
+
 class _RecordParser:
     """
     Extracts all fields of a single record of structured data, as described by the format
@@ -78,7 +94,7 @@ class _RecordParser:
         if name and not name.isdecimal():
             check_variable_name(name)
         alignment = self._parse_conversion(conversion)
-        spec, _, pipeline = (field_spec or '').partition(':')
+        spec, pipeline = _split_field_spec(field_spec or '')
         if spec:
             spec = self._evaluate_spec(spec)
         if alignment == 0:
