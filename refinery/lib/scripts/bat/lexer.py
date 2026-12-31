@@ -767,7 +767,7 @@ class BatchLexer:
         for k, line in enumerate(lines):
             if k > 0:
                 utf16.append(LINEBREAK)
-            encoded = line.encode('utf-16le')
+            encoded = line.encode('utf-16le', 'surrogatepass')
             if not encoded:
                 continue
             encoded = memoryview(encoded).cast('H')
