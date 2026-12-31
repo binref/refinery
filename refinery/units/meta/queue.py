@@ -21,11 +21,17 @@ class QueueUnit(Unit, abstract=True):
 
     def _queue(self, chunks: Iterable[Chunk], front: bool) -> Generator[Chunk]:
         it = iter(chunks)
+        lead: list[Chunk] = []
 
-        try:
-            head = next(it)
-        except StopIteration as SI:
-            raise RuntimeError('unexpected empty frame: cannot determine depth') from SI
+        for chunk in it:
+            lead.append(chunk)
+            if chunk.visible:
+                break
+
+        if not lead:
+            raise RuntimeError('unexpected empty frame: cannot determine depth')
+
+        head = lead[0]
 
         def queue():
             data = self.args.data or [B'']
@@ -36,7 +42,7 @@ class QueueUnit(Unit, abstract=True):
                 yield chunk
 
         def frame():
-            yield head
+            yield from lead
             yield from it
 
         a, b = frame(), queue()
