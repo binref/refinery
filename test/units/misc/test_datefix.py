@@ -24,3 +24,6 @@ class TestDateFix(TestUnitBase):
         unit = self.load(dos=True)
         self.assertEqual(b'2019-04-02 10:58:44', unit(b'1317164886'))
         self.assertEqual(b'2019-04-02 10:58:44', unit(b'1317164886000'))
+
+    def test_timestamp_after_year_3001(self):
+        self.assertEqual(b'3001-01-19 22:00:00', self.load()(b'32536850400'))

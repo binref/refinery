@@ -53,7 +53,7 @@ def date_from_timestamp(ts: int | float):
     """
     Convert a UTC timestamp to a datetime object.
     """
-    return datetime.fromtimestamp(ts, timezone.utc).replace(tzinfo=None)
+    return datetime(1970, 1, 1) + timedelta(seconds=ts)
 
 
 def filetime(value: int) -> datetime | None:
