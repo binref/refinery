@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime
 import math
 import operator
+import re
 
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -17,6 +18,9 @@ from refinery.lib.scripts.xlm.trace import XlmStatus
 
 if TYPE_CHECKING:
     from refinery.lib.scripts.xlm.references import XlmArrival, XlmCursor
+
+#: The wildcards of a search pattern, and the tilde that makes the one after it literal.
+_WILDCARDS = re.compile(r'~([?*~])|([?*])')
 
 _DATETIME_FORMATS = (
     '%Y-%m-%d %H:%M:%S.%f',
@@ -108,6 +112,28 @@ def unwrap_literal(text: str) -> str:
     if len(text) > 1 and text.startswith('"') and text.endswith('"'):
         return text[1:-1].replace('""', '"')
     return text
+
+
+def wildcard_pattern(pattern: str) -> re.Pattern[str]:
+    """
+    The case-insensitive regular expression a search pattern spells: a question mark matches any
+    one character, an asterisk any run of characters, and a tilde makes the wildcard or tilde
+    after it literal; every other character matches itself.
+    """
+    parts = []
+    position = 0
+    for match in _WILDCARDS.finditer(pattern):
+        parts.append(re.escape(pattern[position:match.start()]))
+        literal, wildcard = match.groups()
+        if literal:
+            parts.append(re.escape(literal))
+        elif wildcard == '?':
+            parts.append('.')
+        else:
+            parts.append('.*')
+        position = match.end()
+    parts.append(re.escape(pattern[position:]))
+    return re.compile(''.join(parts), re.IGNORECASE | re.DOTALL)
 
 
 def ansi_bytes(text: str) -> bytes:
