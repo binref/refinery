@@ -103,3 +103,7 @@ class TestRex(TestUnitBase):
         result, = data | self.load('AB', unicode=True) | []
         self.assertEqual(bytes(result), b'AB')
         self.assertEqual((result['start'], result['end']), (8, 12))
+
+    def test_group_without_match_formats_as_empty_string(self):
+        self.assertListEqual(B'ac and abc' | self.load(R'a(b)?c', 'x{1}') | [str], ['x', 'xb'])
+        self.assertListEqual(B'ab' | self.load(R'(a)|(b)', '[{1}{2}]') | [str], ['[a]', '[b]'])
