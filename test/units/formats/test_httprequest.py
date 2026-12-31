@@ -51,3 +51,8 @@ class TestHTTPRequest(TestUnitBase):
 
         test = data | self.load() | {'file': str}
         self.assertEqual(test['message.txt'], 'The Binary Refinery refines the Finest Binaries.')
+
+    def test_get_query_parameters(self):
+        data = B'GET /x?a=1&b=2 HTTP/1.1\r\n\r\n'
+        test = data | self.load() | {'name': str}
+        self.assertDictEqual(test, {'a': '1', 'b': '2'})
