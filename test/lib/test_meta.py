@@ -215,6 +215,9 @@ class TestMeta(TestBase):
             displayed = repr(ByteStringWrapper(value.encode()))
             self.assertEqual(regexp(displayed), value.encode(), displayed)
 
+    def test_repr_falls_back_to_latin1_when_the_given_codec_cannot_decode(self):
+        self.assertEqual(repr(ByteStringWrapper(b'\xff', codec='utf8')), 'a:\xff')
+
     def test_a_string_that_the_first_codec_cannot_decode_leaves_nothing_to_the_collector(self):
         from refinery.lib.meta import ByteStringWrapper
         data = bytes(self.download_sample('c6bb166294257e53d0d4b9ef6fe362c8cbacef5ec2bd26f98c6d7043284dec73'))
