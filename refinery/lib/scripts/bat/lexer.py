@@ -220,6 +220,9 @@ class BatchLexer:
         if flags.StripQuotes and argval.startswith('"') and argval.endswith('"'):
             argval = argval[1:-1]
 
+        if flags == ArgVarFlags.StripQuotes:
+            return argval
+
         if flags.ShortName and not has_path:
             flags |= ArgVarFlags.FullPath
             has_path = True
