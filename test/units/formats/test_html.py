@@ -91,3 +91,6 @@ class TestHTMLExtractor(TestUnitBase):
             B'  <html><head></head><body></body></html>',
         ):
             self.assertEqual(document | self.load(list=True) | [str], ['html', 'html/head', 'html/body'])
+
+    def test_text_in_front_of_the_first_tag_is_not_part_of_its_outer_html(self):
+        self.assertEqual(B'hello <b>x</b>' | self.load('b', outer=True) | str, '<b>x</b>')

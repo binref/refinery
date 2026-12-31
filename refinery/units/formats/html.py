@@ -94,7 +94,10 @@ class HTMLTreeParser(HTMLParser):
             return
         if previous.tag is not None:
             return
-        if self.getpos() == (1, len(previous.content)):
+        if (
+            self.getpos() == (1, len(previous.content))
+            and previous.content.isspace()
+        ):
             node.content = previous.content + node.content
             previous.content = ''
             return
