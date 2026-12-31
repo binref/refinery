@@ -10,8 +10,8 @@ from refinery.units.formats.archive import ArchiveUnit
 class CPIOEntry(Struct):
     def __init__(self, reader: StructReader):
         def readint(length: int):
-            return int(bytes(reader.read(length * 2)), 16)
-        self.signature = reader.read(6)
+            return int(bytes(reader.read_exactly(length * 2)), 16)
+        self.signature = reader.read_exactly(6)
         if self.signature != b'070701':
             raise ValueError('invalid CPIO header signature')
         self.inode = readint(4)
@@ -26,7 +26,7 @@ class CPIOEntry(Struct):
         self.rdev = readint(4), readint(4)
         namesize = readint(4)
         self.checksum = readint(4)
-        self.name = bytes(reader.read(namesize)).decode('ascii').rstrip('\0')
+        self.name = bytes(reader.read_exactly(namesize)).decode('ascii').rstrip('\0')
         reader.byte_align(4)
         self.data = reader.read(self.size)
         reader.byte_align(4)
