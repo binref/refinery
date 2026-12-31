@@ -95,3 +95,11 @@ class TestMinMax(TestMetaBase):
     def test_min_by_content_lexicographic(self):
         pl = L('emit apple banana cherry [| min ]')
         self.assertEqual(pl(), b'apple')
+
+    def test_max_evaluates_key_expression(self):
+        pl = L('emit aaa c bb [| max size+0 ]')
+        self.assertEqual(pl(), b'aaa')
+
+    def test_min_evaluates_key_expression(self):
+        pl = L('emit c aaa bb [| min size+0 ]')
+        self.assertEqual(pl(), b'c')

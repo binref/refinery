@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from refinery.lib.argformats import ParserVariableMissing, PythonExpression
 from refinery.lib.meta import metavars
 from refinery.lib.types import Param
 from refinery.units import Arg, Chunk, Unit
@@ -22,11 +23,15 @@ class min(Unit):
 
     def filter(self, chunks: Iterable[Chunk]):
         def get_value(chunk: Chunk):
-            if key is None:
+            if expression is None:
                 return chunk
-            return metavars(chunk).get(key)
+            try:
+                return expression(metavars(chunk))
+            except ParserVariableMissing:
+                return None
 
         key = self.args.key
+        expression = None if key is None else PythonExpression(key, all_variables_allowed=True)
         it = iter(chunks)
 
         for min_chunk in it:
