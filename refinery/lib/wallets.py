@@ -129,7 +129,10 @@ def bech32_valid(data: buf, hrp: bytes) -> bool:
     The distinction between the two checksum variants is irrelevant for address validation, so
     either constant is accepted.
     """
-    address = bytes(data).lower()
+    original = bytes(data)
+    address = original.lower()
+    if address != original and original.upper() != original:
+        return False
     if not address.startswith(hrp + B'1'):
         return False
     values = []

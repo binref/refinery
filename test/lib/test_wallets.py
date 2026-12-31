@@ -29,6 +29,12 @@ class TestWalletValidation(TestBase):
     def test_bech32_rejects_wrong_hrp(self):
         self.assertFalse(bech32_valid(b'ltc1qc99jrz7rvshd63ksryxedv5gk4nh0s4vup304n', b'bc'))
 
+    def test_bech32_accepts_upper_case(self):
+        self.assertTrue(bech32_valid(b'LTC1QC99JRZ7RVSHD63KSRYXEDV5GK4NH0S4VUP304N', b'ltc'))
+
+    def test_bech32_rejects_mixed_case(self):
+        self.assertFalse(bech32_valid(b'ltc1QC99JRZ7RVSHD63KSRYXEDV5GK4NH0S4VUP304N', b'ltc'))
+
     def test_bech32_rejects_corrupted(self):
         self.assertFalse(bech32_valid(b'ltc1qc99jrz7rvshd63ksryxedv5gk4nh0s4vup304A', b'ltc'))
 
