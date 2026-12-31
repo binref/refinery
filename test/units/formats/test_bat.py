@@ -275,6 +275,22 @@ class TestBAT(TestUnitBase):
             ('out\\log.txt', b'new\r\n'),
         ])
 
+    def test_batfs_emits_leftover_files_in_order_of_creation(self):
+        @multiline
+        class batch:
+            R'''
+            echo h>h.txt
+            echo b>b.txt
+            echo g>g.txt
+            echo a>a.txt
+            echo f>f.txt
+            echo c>c.txt
+            echo e>e.txt
+            echo d>d.txt
+            '''
+        test = [F'{chunk["path"]}' for chunk in batch | self.ldu('batfs')]
+        self.assertListEqual(test, [F'{x}.txt' for x in 'hbgafced'])
+
     def test_batfs_does_not_emit_the_script_itself(self):
         @multiline
         class batch:
