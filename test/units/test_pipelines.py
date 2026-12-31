@@ -185,6 +185,11 @@ class TestMetaProperties(TestUnitBase):
             self.assertEqual(unit_single.args.nesting, -1)
             self.assertTrue(unit_single.args.squeeze)
 
+    def test_last_argument_starting_with_squeeze_brackets_followed_by_data_does_not_squeeze(self):
+        unit = L('emit a b "[]x"')
+        self.assertFalse(unit.args.squeeze)
+        self.assertEqual(unit | [bytes], [B'a', B'b', B'[]x'])
+
     def test_loglevel_detached_in_code_01(self):
         unit = self.ldu('ccp', 'var:x')
         with self.assertRaises(Exception):
