@@ -100,7 +100,7 @@ class StreamCipherUnit(CipherUnit, abstract=True):
             np = self._numpy
         except ImportError:
             self.log_info('this unit could perform faster if numpy was installed.')
-            data[:] = (a ^ b for a, b in zip(it, data))
+            data[:] = (a ^ b for a, b in zip(data, it))
         else:
             key = np.fromiter(it, dtype=np.uint8, count=len(data))
             tmp = np.frombuffer(
@@ -111,7 +111,7 @@ class StreamCipherUnit(CipherUnit, abstract=True):
 
     def filter(self, chunks: Iterable):
         if self.args.stateful:
-            self._keystream = self.keystream()
+            self._keystream = iter(self.keystream())
         yield from chunks
         self._keystream = None
 
