@@ -257,6 +257,13 @@ class TestIDLib(TestBase):
         self.assertTrue(idlib.is_likely_plist(B'<?xml version="1.0"?><!DOCTYPE plist'))
         self.assertFalse(idlib.is_likely_plist(B'<?xml version="1.0"?><!DOCTYPE plist' + body))
 
+    def test_format_gates_accept_wide_character_encodings(self):
+        xml = '<?xml version="1.0"?><root attr="1">text</root>'
+        htm = '<html><body>hello</body></html>'
+        self.assertTrue(idlib.is_likely_xml(xml.encode('utf-16le')))
+        self.assertTrue(idlib.is_likely_htm(htm.encode('utf-16')))
+        self.assertFalse(idlib.is_likely_plist(xml.encode('utf-16le')))
+
     def test_utf16_document_with_a_null_padded_tail(self):
         note = (
             'the analyst notes every address the sample would have contacted, and writes it down. '
