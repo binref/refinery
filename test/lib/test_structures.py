@@ -447,6 +447,14 @@ class TestStructuresExtended(TestBase):
         result = sr.read_terminated_array(b'\x00')
         self.assertEqual(result, b'World')
 
+    def test_struct_reader_missing_terminator_behind_the_end_reports_no_negative_size(self):
+        from refinery.lib.structures import EOF
+        sr = StructReader(b'ab')
+        sr.skip(4)
+        with self.assertRaises(EOF) as context:
+            sr.read_c_string()
+        self.assertGreaterEqual(context.exception.size, 0)
+
     def test_struct_reader_read_terminated_array_wide(self):
         data = b'A\x00B\x00\x00\x00C\x00\x00\x00'
         sr = StructReader(data)

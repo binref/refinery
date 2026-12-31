@@ -745,7 +745,7 @@ class StructReader(MemoryFile[T, T]):
             result = self.read_exactly(end - pos)
             self.skip(n)
             return result
-        raise EOF(len(buf) - pos + n)
+        raise EOF(max(0, len(buf) - pos) + n)
 
     def read_guid(self) -> UUID:
         return UUID(bytes_le=self.read_bytes(16))
