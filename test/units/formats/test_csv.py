@@ -73,3 +73,7 @@ class TestCSVConverter(TestUnitBase):
             'Sally,Programmer',
             'Morty,Programmer',
         ])
+
+    def test_line_breaks_in_quoted_fields_are_preserved(self):
+        result = B'k\n"1\r\n2"\n' | self.load() | json.loads
+        self.assertEqual(result, {'k': '1\r\n2'})
