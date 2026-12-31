@@ -4,8 +4,6 @@ and the ranges they count and search.
 """
 from __future__ import annotations
 
-import re
-
 from typing import TYPE_CHECKING
 
 from refinery.lib.excel import parse_formula, synthesize_formula
@@ -24,6 +22,7 @@ from refinery.lib.scripts.xlm.values import (
     condition,
     error_outcome,
     is_number,
+    wildcard_pattern,
 )
 
 if TYPE_CHECKING:
@@ -130,23 +129,18 @@ def _hlookup(engine: XlmEngine, call: XlFunctionCall, cursor: XlmCursor) -> XlmO
         or exact.value is not False and str(exact.value).upper() != 'FALSE'
     ):
         return _partial(spelled)
-    pattern = needle.unwrap()
-    if pattern == '*':
-        pattern = '.*'
+    pattern = wildcard_pattern(needle.unwrap())
     first, last = corners
     answer_row = first.row + int(float(index.value)) - 1
     if answer_row < first.row or answer_row > last.row:
         return _partial(spelled)
-    try:
-        for reference in engine.range_cells(corners):
-            if reference.row != first.row:
-                break
-            value = engine.read_reference(reference, cursor).value
-            if value is not None and value != '' and re.match(pattern, str(value)):
-                answer = XlmReference(first.sheet, answer_row, reference.col)
-                return XlmOutcome(value=engine.read_reference(answer, cursor))
-    except re.error:
-        return _partial(spelled)
+    for reference in engine.range_cells(corners):
+        if reference.row != first.row:
+            break
+        value = engine.read_reference(reference, cursor).value
+        if value is not None and value != '' and pattern.fullmatch(str(value)):
+            answer = XlmReference(first.sheet, answer_row, reference.col)
+            return XlmOutcome(value=engine.read_reference(answer, cursor))
     return _partial(spelled)
 
 

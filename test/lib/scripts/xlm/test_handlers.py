@@ -393,6 +393,37 @@ class TestLookupCommands(TestBase):
         self.assertEqual(outcome.value.partial, True)
         self.assertEqual(outcome.value.text, 'HLOOKUP("needle",AZ112:AZ116,3,FALSE)')
 
+    def test_hlookup_reads_regular_expression_characters_of_its_needle_literally(self):
+        data = replace_cell_formula(self.download_sample(XLM_MACRO_TEXT_XLSM), 'AZ112', '"abc"')
+        data = replace_cell_formula(data, 'AZ113', '"(a"')
+        data = replace_cell_formula(data, 'AZ114', '123')
+        data = replace_cell_formula(data, 'AZ115', '"("')
+        engine = XlmEngine(XlmView(data))
+        self.assertEqual(
+            engine.call(_parsed_call('HLOOKUP("a.c",AZ112:AZ116,3,FALSE)'), _CURSOR).value.partial,
+            True,
+        )
+        self.assertEqual(
+            engine.call(_parsed_call('HLOOKUP("(a",AZ113:AZ116,2,FALSE)'), _CURSOR).value.value,
+            123,
+        )
+
+    def test_hlookup_does_not_match_a_needle_that_is_only_a_prefix_of_the_cell(self):
+        data = replace_cell_formula(self.download_sample(XLM_MACRO_TEXT_XLSM), 'AZ112', '"needles"')
+        data = replace_cell_formula(data, 'AZ114', '123')
+        engine = XlmEngine(XlmView(data))
+        outcome = engine.call(_parsed_call('HLOOKUP("needle",AZ112:AZ116,3,FALSE)'), _CURSOR)
+        self.assertEqual(outcome.value.partial, True)
+
+    def test_hlookup_matches_ignoring_case_and_with_wildcards(self):
+        data = replace_cell_formula(self.download_sample(XLM_MACRO_TEXT_XLSM), 'AZ112', '"needles"')
+        data = replace_cell_formula(data, 'AZ114', '123')
+        engine = XlmEngine(XlmView(data))
+        for needle in ['NEEDLES', 'n?edles', 'ne*']:
+            with self.subTest(needle=needle):
+                call = _parsed_call(F'HLOOKUP("{needle}",AZ112:AZ116,3,FALSE)')
+                self.assertEqual(engine.call(call, _CURSOR).value.value, 123)
+
     def test_hlookup_answers_nothing_for_an_index_below_one(self):
         data = replace_cell_formula(self.download_sample(XLM_MACRO_TEXT_XLSM), 'AZ112', '"leaked"')
         data = replace_cell_formula(data, 'AZ113', '"needle"')

@@ -4,8 +4,6 @@ strings the macro program assembles.
 """
 from __future__ import annotations
 
-import re
-
 from typing import TYPE_CHECKING
 
 from refinery.lib.excel import synthesize_formula
@@ -17,6 +15,7 @@ from refinery.lib.scripts.xlm.values import (
     ansi_bytes,
     error_value,
     is_number,
+    wildcard_pattern,
     wrap_literal,
 )
 
@@ -26,33 +25,8 @@ if TYPE_CHECKING:
     from refinery.lib.scripts.xlm.references import XlmCursor
 
 
-#: The wildcards of a search pattern, and the tilde that makes the one after it literal.
-_WILDCARDS = re.compile(r'~([?*~])|([?*])')
-
-
 def _partial(spelled: str) -> XlmOutcome:
     return XlmOutcome(value=XlmValue(value=spelled, partial=True))
-
-
-def _wildcard_pattern(pattern: str) -> str:
-    """
-    The regular expression a search pattern spells: a question mark matches any one character,
-    an asterisk any run of characters, and a tilde makes the wildcard or tilde after it literal.
-    """
-    parts = []
-    position = 0
-    for match in _WILDCARDS.finditer(pattern):
-        parts.append(re.escape(pattern[position:match.start()]))
-        literal, wildcard = match.groups()
-        if literal:
-            parts.append(re.escape(literal))
-        elif wildcard == '?':
-            parts.append('.')
-        else:
-            parts.append('.*')
-        position = match.end()
-    parts.append(re.escape(pattern[position:]))
-    return ''.join(parts)
 
 
 def _char(engine: XlmEngine, call: XlFunctionCall, cursor: XlmCursor) -> XlmOutcome:
@@ -144,7 +118,7 @@ def _search(engine: XlmEngine, call: XlFunctionCall, cursor: XlmCursor) -> XlmOu
     within = haystack.unwrap()
     if not is_number(start.value) or not 1 <= float(start.value) <= len(within):
         return XlmOutcome(value=error_value('#VALUE!'))
-    pattern = re.compile(_wildcard_pattern(needle.unwrap()), re.IGNORECASE | re.DOTALL)
+    pattern = wildcard_pattern(needle.unwrap())
     match = pattern.search(within, int(float(start.value)) - 1)
     if match is None:
         return XlmOutcome(value=error_value('#VALUE!'))
