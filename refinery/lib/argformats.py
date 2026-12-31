@@ -1606,6 +1606,15 @@ class DelayedRegexpArgument(DelayedArgument):
     inherited from `refinery.lib.argformats.DelayedArgument`.
     """
 
+    def __call__(self, data: buf | None = None) -> bytes | str:
+        value = super().__call__(data=data)
+        if not isbuffer(value) and not isinstance(value, str):
+            raise ArgumentTypeError(
+                F'The expression {self.expression} returned a value of type {type(value).__name__}, '
+                R'which could not be converted to a byte string.'
+            )
+        return value
+
     @DelayedArgumentDispatch.Inherit(DelayedArgument)
     def handler(self, expression: str) -> bytes:
         """
@@ -1809,7 +1818,7 @@ def multibin(expression: str | bytes | bytearray, reverse=False, seed=None) -> b
     return arg
 
 
-def regexp(expression: str) -> int | bytes | DelayedRegexpArgument:
+def regexp(expression: str) -> bytes | str | DelayedRegexpArgument:
     """
     This is the argument parser type that uses `refinery.lib.argformats.DelayedRegexpArgument`.
     """

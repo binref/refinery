@@ -36,6 +36,10 @@ class TestArgumentFormats(TestBase):
     def test_yara_regular_expression_lowercase(self):
         self.assertEqual(argformats.DelayedRegexpArgument('yara:deefaced')(), BR'\xde\xef\xac\xed')
 
+    def test_regular_expression_that_evaluates_to_integer_is_rejected(self):
+        with self.assertRaises(ArgumentTypeError):
+            argformats.regexp('e:5')
+
     def test_no_yara_in_other_handlers(self):
         self.assertEqual(argformats.DelayedArgument('yara:??')(), B'yara:??')
 
