@@ -139,3 +139,19 @@ class TestAES(TestUnitBase):
                 'aes -m=gcm -i=schokolade12 schokoladentorte --aad=refined --tag=16 -R [',
                 'aes -m=gcm -i=schokolade12 schokoladentorte               --tag=v:tag ]',
             ))) | None
+
+    def test_gcm_tag_shorter_than_default_is_verified(self):
+        from Cryptodome.Cipher import AES
+        key = bytes.fromhex('2b7e151628aed2a6abf7158809cf4f3c')
+        nonce = B'123456789012'
+        data, tag = AES.new(key, AES.MODE_GCM, nonce=nonce, mac_len=12).encrypt_and_digest(B'hello world')
+        unit = self.load(key, mode='gcm', iv=nonce, tag=tag)
+        self.assertEqual(data | unit | bytes, B'hello world')
+
+    def test_ccm_tag_shorter_than_default_is_verified(self):
+        from Cryptodome.Cipher import AES
+        key = bytes.fromhex('2b7e151628aed2a6abf7158809cf4f3c')
+        nonce = B'12345678901'
+        data, tag = AES.new(key, AES.MODE_CCM, nonce=nonce, mac_len=8).encrypt_and_digest(B'hello world')
+        unit = self.load(key, mode='ccm', iv=nonce, tag=tag)
+        self.assertEqual(data | unit | bytes, B'hello world')
