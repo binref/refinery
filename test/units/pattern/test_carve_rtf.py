@@ -50,3 +50,15 @@ class TestCarveRTF(TestUnitBase):
         self.assertListEqual(
             [result['start'] for result in results],
             [10, 10 + len(RTF_DOCUMENT) + 5])
+
+    def test_document_behind_one_that_is_not_closed_is_carved(self):
+        data = BR'{\rtf1 cut off ... {\rtf1 complete}'
+        self.assertListEqual(data | self.load() | [bytes], [BR'{\rtf1 complete}'])
+
+    def test_escaped_braces_are_not_counted(self):
+        data = BR'{\rtf1 a brace \} in the text} tail'
+        self.assertListEqual(data | self.load() | [bytes], [BR'{\rtf1 a brace \} in the text}'])
+
+    def test_escaped_backslash_before_brace_does_not_escape_the_brace(self):
+        data = BR'{\rtf1 a backslash \\} tail'
+        self.assertListEqual(data | self.load() | [bytes], [BR'{\rtf1 a backslash \\}'])

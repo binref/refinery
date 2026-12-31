@@ -23,12 +23,15 @@ class carve_rtf(Unit):
             end = pos + 1
             depth = 1
             while depth and end < len(mem):
-                if mem[end] == 0x7B:  # {
+                if mem[end] == 0x5C:  # \
+                    end += 1
+                elif mem[end] == 0x7B:  # {
                     depth += 1
-                if mem[end] == 0x7D:  # }
+                elif mem[end] == 0x7D:  # }
                     depth -= 1
                 end += 1
             if depth > 0:
-                break
+                pos += 1
+                continue
             yield self.carved(mem[pos:end], pos, end)
             pos = end
