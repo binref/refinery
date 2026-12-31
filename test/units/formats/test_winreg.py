@@ -1,4 +1,5 @@
 import json
+import codecs
 import inspect
 
 from .. import TestUnitBase
@@ -240,3 +241,14 @@ class TestWindowsRegistryExtractor(TestUnitBase):
                 'HKEY_CURRENT_USER/Software/X/a': F'one{separator}two'.encode(self.load().codec),
                 'HKEY_CURRENT_USER/Software/X/b': B'kept',
             }, repr(separator))
+
+    def test_a_utf16_export_as_written_by_regedit_is_handled(self):
+        export = '\r\n'.join((
+            'Windows Registry Editor Version 5.00',
+            '',
+            R'[HKEY_CURRENT_USER\Software\X]',
+            '"a"="b"',
+            '',
+        ))
+        self.assertTrue(self.unit().handles(codecs.BOM_UTF16_LE + export.encode('utf-16le')))
+        self.assertTrue(self.unit().handles(export.encode('utf-16le')))
