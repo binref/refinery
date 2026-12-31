@@ -42,3 +42,9 @@ class TestScrypt(TestUnitBase):
         r1 = b'password1' | unit | bytes
         r2 = b'password2' | unit | bytes
         self.assertNotEqual(r1, r2)
+
+    def test_memory_cost_beyond_openssl_default_limit(self):
+        import hashlib
+        wish = hashlib.scrypt(b'password', salt=b'salt', n=32768, r=8, p=1, dklen=32, maxmem=1 << 30)
+        unit = self.load(32, b'salt', memorycost=32768)
+        self.assertEqual(b'password' | unit | bytes, wish)
