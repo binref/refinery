@@ -63,6 +63,12 @@ class CBORReader(StructReader[memoryview]):
         """
         Read and decode a single CBOR data item. Returns the decoded Python object.
         """
+        item = self._read_item_or_break()
+        if item is self.BREAK:
+            raise ValueError('Unexpected break code outside of an indefinite-length item.')
+        return item
+
+    def _read_item_or_break(self):
         ib = self.u8()
         major = ib >> 5
         additional = ib & 0x1F
@@ -77,7 +83,7 @@ class CBORReader(StructReader[memoryview]):
             if additional == 31:
                 chunks = []
                 while True:
-                    item = self.read_item()
+                    item = self._read_item_or_break()
                     if item is self.BREAK:
                         break
                     if not isinstance(item, (bytes, bytearray, memoryview)):
@@ -91,7 +97,7 @@ class CBORReader(StructReader[memoryview]):
             if additional == 31:
                 chunks = []
                 while True:
-                    item = self.read_item()
+                    item = self._read_item_or_break()
                     if item is self.BREAK:
                         break
                     if not isinstance(item, str):
@@ -105,7 +111,7 @@ class CBORReader(StructReader[memoryview]):
             if additional == 31:
                 items = []
                 while True:
-                    item = self.read_item()
+                    item = self._read_item_or_break()
                     if item is self.BREAK:
                         break
                     items.append(item)
@@ -117,7 +123,7 @@ class CBORReader(StructReader[memoryview]):
             if additional == 31:
                 pairs = {}
                 while True:
-                    key = self.read_item()
+                    key = self._read_item_or_break()
                     if key is self.BREAK:
                         break
                     value = self.read_item()

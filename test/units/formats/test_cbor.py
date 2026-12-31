@@ -282,3 +282,23 @@ class TestCBORDecoder(TestUnitBase):
         self.assertEqual(
             self._decode('bf6346756ef563416d7421ff'),
             {'Fun': True, 'Amt': -2})
+
+    def test_break_code_as_a_key_of_a_definite_map_is_an_error(self):
+        with self.assertRaises(ValueError):
+            self._decode('a1ff01')
+
+    def test_break_code_as_an_item_of_a_definite_array_is_an_error(self):
+        with self.assertRaises(ValueError):
+            self._decode('81ff')
+
+    def test_break_code_as_a_value_of_an_indefinite_map_is_an_error(self):
+        with self.assertRaises(ValueError):
+            self._decode('bf01ffff')
+
+    def test_break_code_as_tag_content_is_an_error(self):
+        with self.assertRaises(ValueError):
+            self._decode('c1ff')
+
+    def test_break_code_at_the_top_level_is_an_error(self):
+        with self.assertRaises(ValueError):
+            self._decode('ff')
