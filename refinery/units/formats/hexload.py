@@ -13,6 +13,8 @@ from refinery.units.sinks import HexViewer
 
 
 class HexLineCheck(NamedTuple):
+    line_number: int
+    line: str
     decoded_length: int
     preview_length: int
     matched_binary: bool
@@ -114,7 +116,7 @@ class hexload(HexViewer):
                 pattern = re.compile(
                     '.'.join(re.escape(x.decode('ascii')) for x in re.split(b'[^!-~]', decoded)))
                 matched = pattern.search(preview) is not None
-            line_checks.append(HexLineCheck(len(decoded), len(preview), matched))
+            line_checks.append(HexLineCheck(k, check, len(decoded), len(preview), matched))
 
         decoded_sizes: set[int] = set()
         for last, hl in lookahead(line_checks):
@@ -123,9 +125,9 @@ class hexload(HexViewer):
                 if len(decoded_sizes) > 1:
                     raise RefineryPartialResult('inconsistent text preview sizes', result)
 
-        for k, check in enumerate(line_checks, 1):
+        for check in line_checks:
             if check.preview_length and not check.matched_binary:
-                self.log_warn(F'preview mismatch in line {k}: {lines[k - 1]}', result)
+                self.log_warn(F'preview mismatch in line {check.line_number}: {check.line}')
 
         if result:
             yield result
