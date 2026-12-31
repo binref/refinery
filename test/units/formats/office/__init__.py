@@ -68,6 +68,33 @@ def list_part_twice(
     return output.getvalue()
 
 
+def alter_part(
+    document: bytes | bytearray,
+    name: str,
+    alter: Callable[[bytes], bytes],
+) -> bytes:
+    """
+    Repacks the given document with the zip writer of the standard library, keeping the order and
+    compression of its parts and naming them with forward slashes, and replaces the content of the
+    part with the given name by the result of the given function.
+    """
+    output = io.BytesIO()
+    altered = False
+    with zipfile.ZipFile(io.BytesIO(document)) as source, zipfile.ZipFile(output, 'w') as target:
+        for info in source.infolist():
+            content = source.read(info)
+            if (filename := part_name(info)) == name:
+                if (content := alter(original := content)) == original:
+                    raise ValueError(F'The altered content of {name} does not differ from the original.')
+                altered = True
+            entry = zipfile.ZipInfo(filename, info.date_time)
+            entry.compress_type = info.compress_type
+            target.writestr(entry, content)
+    if not altered:
+        raise KeyError(F'The document has no part named {name}.')
+    return output.getvalue()
+
+
 def invert_checksum(document: bytes | bytearray, name: str) -> bytes:
     """
     Inverts the CRC-32 of the part with the given name in its local header and in its entry of the
