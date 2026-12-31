@@ -6,7 +6,7 @@ from __future__ import annotations
 import codecs
 import zlib
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 from enum import IntEnum
 from typing import Generator
 
@@ -16,7 +16,7 @@ from refinery.lib.types import buf
 _HFS_SIGNATURE_PLUS = b'H+'
 _HFS_SIGNATURE_X = b'HX'
 _VOLUME_HEADER_OFFSET = 0x400
-_MAC_EPOCH_OFFSET = 2082844800
+_MAC_EPOCH = datetime(1904, 1, 1)
 _HFS_ROOT_FOLDER_ID = 2
 _EXTENTS_FILE_ID = 3
 _ATTRIBUTES_FILE_ID = 8
@@ -45,11 +45,7 @@ class _NODE(IntEnum):
 def _mac_to_datetime(ts: int) -> datetime | None:
     if ts == 0:
         return None
-    try:
-        unix_ts = ts - _MAC_EPOCH_OFFSET
-        return datetime.fromtimestamp(unix_ts, timezone.utc).replace(tzinfo=None)
-    except (OSError, OverflowError, ValueError):
-        return None
+    return _MAC_EPOCH + timedelta(seconds=ts)
 
 
 class HFSFork:

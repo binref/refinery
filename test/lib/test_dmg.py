@@ -3,7 +3,10 @@ import struct
 
 import pytest
 
+from datetime import datetime
+
 from refinery.lib.dmg.arc import DiskImage
+from refinery.lib.dmg.hfs import _mac_to_datetime
 
 from test import TestBase
 
@@ -38,3 +41,8 @@ class TestDiskImage(TestBase):
         self.assertEqual(len(partition.data), 16304 * 512)
         self.assertEqual(partition.data[16302 * 512 + 137:], bytes(512 - 137 + 512))
         self.assertEqual(len(partition.warnings), 1)
+
+    def test_hfs_dates_before_1970_are_converted(self):
+        self.assertEqual(_mac_to_datetime(1), datetime(1904, 1, 1, 0, 0, 1))
+        self.assertEqual(_mac_to_datetime(2082844799), datetime(1969, 12, 31, 23, 59, 59))
+        self.assertEqual(_mac_to_datetime(2082844800), datetime(1970, 1, 1))
