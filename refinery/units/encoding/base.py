@@ -63,6 +63,8 @@ class base(Unit):
             return base, _DEFAULT_ALPHABET[:base]
         if len(set(base)) != len(base):
             raise ValueError('the given alphabet contains duplicate letters')
+        if len(base) < 2:
+            raise ValueError('the given alphabet needs at least two letters')
         return len(base), bytearray(base)
 
     def reverse(self, data):

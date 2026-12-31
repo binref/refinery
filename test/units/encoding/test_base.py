@@ -44,3 +44,9 @@ class TestBaseUnit(TestUnitBase):
             b = self.generate_random_buffer(k)
             self.assertEqual(b | -base | b64 | bytes, b)
             self.assertEqual(b | -b64 | base | bytes, b)
+
+    def test_single_letter_alphabet_is_rejected(self):
+        with self.assertRaises(ValueError):
+            B'x' | -self.load(B'a') | ...
+        with self.assertRaises(ValueError):
+            B'a' | self.load(B'a') | ...

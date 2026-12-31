@@ -63,3 +63,9 @@ class TestBigIntUnit(TestUnitBase):
             data = B''
             test = data | self.load(b) | bytes
             self.assertEqual(data, test)
+
+    def test_single_letter_alphabet_is_rejected(self):
+        with self.assertRaises(ValueError):
+            B'x' | -self.load(B'a') | ...
+        with self.assertRaises(ValueError):
+            B'a' | self.load(B'a') | ...
