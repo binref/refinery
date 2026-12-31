@@ -133,6 +133,12 @@ class TestIDLib(TestBase):
         result = idlib.get_structured_data_type(data)
         self.assertEqual(result, idlib.Fmt.PE32GUI)
 
+    def test_xz_stream_is_identified_as_xz(self):
+        data = lzma.compress(bytes(range(0x100)) * 64, format=lzma.FORMAT_XZ)
+        result = idlib.get_compression_type(data)
+        self.assertEqual(result, idlib.Fmt.XZ)
+        self.assertEqual(result.extension, 'xz')
+
     def test_macho_detection(self):
         data = self.download_sample('6c121f2b2efa6592c2c22b29218157ec9e63f385e7a1d7425857d603ddef8c59')
         result = idlib.get_structured_data_type(data)
