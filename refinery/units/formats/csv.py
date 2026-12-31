@@ -31,11 +31,12 @@ def json_to_csv(table: list | dict, quote: str = '"', delim: str = ',', codec: s
         for row in table:
             if not isinstance(row, list):
                 break
-            if not all(isinstance(item, str) for item in row):
-                break
-            writer.writerow(row)
+            writer.writerow([str(item) for item in row])
         else:
             return out.getvalue()
+
+    if not all(isinstance(row, dict) for row in table):
+        raise ValueError('Input must be a list of lists or a list of objects.')
 
     keys = {}
     # A dictionary is used here over a set because dictionaries remember insertion order.
