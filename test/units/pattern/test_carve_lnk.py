@@ -31,3 +31,8 @@ class TestCarveLNK(TestUnitBase):
             test = self.generate_random_buffer(42) + concatenation + self.generate_random_buffer(12)
             test = test | self.load() | []
             self.assertListEqual(test, sequence)
+
+    def test_truncated_header_is_not_carved(self):
+        sample = self.download_sample('03160be7cb698e1684f47071cb441ff181ff299cb38429636d11542ba8d306ae')
+        data = bytes(9) + sample[:66]
+        self.assertListEqual(data | self.load() | [], [])

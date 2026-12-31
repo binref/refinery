@@ -45,7 +45,7 @@ class ShellLinkHeader(Struct[memoryview]):
         except ValueError:
             self.hot_key_low = HotKeyLow.Unset
         self.hot_key_high = HotKeyHigh(hot_key_high)
-        reader.skip(10)
+        reader.read_exactly(10)
 
     def __json__(self) -> dict:
         result = {}
