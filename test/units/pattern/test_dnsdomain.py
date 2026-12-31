@@ -13,3 +13,9 @@ class TestDNSDomainCarver(TestUnitBase):
             '00000000005E0001010A00273BD1A50800450000340164400080064BD7C0A8F06BB97642FE'
         )
         self.assertIn(B'amongolia', unit(data))
+
+    def test_upper_case_labels(self):
+        self.assertEqual(B'\x03WWW\x07EXAMPLE\x03COM\x00' | self.load() | str, 'WWW.EXAMPLE.COM')
+
+    def test_mixed_case_labels(self):
+        self.assertEqual(B'\x03www\x07Example\x03com\x00' | self.load() | str, 'www.Example.com')
