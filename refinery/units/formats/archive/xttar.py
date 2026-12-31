@@ -12,27 +12,25 @@ class xttar(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
     Extract files from a Tar archive.
     """
     def unpack(self, data: bytearray):
-        with MemoryFile(data) as stream:
+        try:
+            archive = tarfile.open(fileobj=MemoryFile(data))
+        except Exception:
+            ustar = data.find(B'ustar')
+            if ustar < 257:
+                raise
+            archive = tarfile.open(fileobj=MemoryFile(memoryview(data)[ustar - 257:], output=bytes))
+        for info in archive.getmembers():
+            if not info.isfile() and not info.islnk():
+                continue
             try:
-                archive = tarfile.open(fileobj=stream)
-            except Exception:
-                ustar = data.find(B'ustar')
-                if ustar < 257:
-                    raise
-                stream.seek(ustar - 257)
-                archive = tarfile.open(fileobj=stream)
-            for info in archive.getmembers():
-                if not info.isfile() and not info.islnk():
-                    continue
-                try:
-                    extractor = archive.extractfile(info)
-                except KeyError:
-                    self.log_warn(F'link target of {info.name} is not in the archive: {info.linkname}')
-                    continue
-                if extractor is None:
-                    continue
-                date = datetime.datetime.fromtimestamp(info.mtime)
-                yield self._pack(info.name, date, lambda e=extractor: e.read())
+                extractor = archive.extractfile(info)
+            except KeyError:
+                self.log_warn(F'link target of {info.name} is not in the archive: {info.linkname}')
+                continue
+            if extractor is None:
+                continue
+            date = datetime.datetime.fromtimestamp(info.mtime)
+            yield self._pack(info.name, date, lambda e=extractor: e.read())
 
     @classmethod
     def handles(cls, data) -> bool:

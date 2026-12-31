@@ -1,4 +1,6 @@
 import base64
+import gzip
+import tarfile
 
 from ... import TestUnitBase
 
@@ -34,3 +36,14 @@ class TestTarFileExtractor(TestUnitBase):
             ('data.bin', B'the content'),
             ('copy.bin', B'the content'),
         })
+
+    def test_damaged_archive_behind_other_data_is_an_error(self):
+        archive = bytearray(gzip.decompress(base64.b64decode(
+            'H4sIAP+BNmsAA+3UPQ6AIAwFYI7SE5gWBM+DP4kuYLQO3l4cHGQ1SIx8S9OFvA6P3rKt2smJhBDRGAPnDOIZkALSirRGbHQN'
+            'SGiUFIApQ122le0Sojx9Jz7uI3gcoPOOB8e5oxQZdH7es/c/LPf+S9mQAOpf+Jx+3v+iKP7rACaTjkMACgAA'
+        )))
+        prefix = bytes(400)
+        self.assertEqual(len(prefix + archive | self.load(list=True) | []), 2)
+        archive[0] ^= 0xFF
+        with self.assertRaises(tarfile.ReadError):
+            prefix + archive | self.load(list=True) | None
