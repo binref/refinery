@@ -82,3 +82,6 @@ class TestHTMLExtractor(TestUnitBase):
         self.assertEqual(str(path),
             'html/20.alertset/alertdisplay/daid/html/body/a/1.form/select/option/option/option/option/option/option')
         self.assertEqual(len(test), 1127)
+
+    def test_text_in_front_of_the_first_tag_is_not_part_of_its_outer_html(self):
+        self.assertEqual(B'hello <b>x</b>' | self.load('b', outer=True) | str, '<b>x</b>')
