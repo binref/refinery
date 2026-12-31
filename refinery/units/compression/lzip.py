@@ -356,7 +356,7 @@ class lzip(Unit):
                         raise ValueError(F'Data error in stream {k}.')
                     crc32, data_size, member_size = reader.read_struct('<LQQ')
                     if crc32 != decoder.crc32:
-                        self.log_warn(F'checksum in stream {k} was {decoder.crc:08X}, should have been {crc32:08X}.')
+                        self.log_warn(F'checksum in stream {k} was {decoder.crc32:08X}, should have been {crc32:08X}.')
                     if member_size - 20 != decoder.member_position:
                         self.log_warn(F'member size in stream {k} was {decoder.member_position}, should have been {member_size}.')
                     if data_size != decoder.data_position:
