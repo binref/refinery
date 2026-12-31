@@ -63,3 +63,16 @@ class TestBigIntUnit(TestUnitBase):
             data = B''
             test = data | self.load(b) | bytes
             self.assertEqual(data, test)
+
+    def test_strict_digits_rejects_letters_outside_the_alphabet(self):
+        with self.assertRaises(ValueError):
+            B'0101' | self.load(B'ab', strict_digits=True) | ...
+        with self.assertRaises(ValueError):
+            B' 5 ' | self.load(10, strict_digits=True) | ...
+        with self.assertRaises(ValueError):
+            B'1_2' | self.load(10, strict_digits=True) | ...
+        with self.assertRaises(ValueError):
+            B'-5' | self.load(10, strict_digits=True) | ...
+
+    def test_strict_digits_accepts_letters_of_the_alphabet(self):
+        self.assertEqual(B'baba' | self.load(B'ab', strict_digits=True) | bytes, B'\x0A')

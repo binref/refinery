@@ -44,3 +44,8 @@ class TestBaseUnit(TestUnitBase):
             b = self.generate_random_buffer(k)
             self.assertEqual(b | -base | b64 | bytes, b)
             self.assertEqual(b | -b64 | base | bytes, b)
+
+    def test_strict_base64_decodes_unpadded_input(self):
+        self.assertEqual(B'QUJD' | self.load(64, strict_digits=True) | bytes, B'ABC')
+        self.assertEqual(B'QUI' | self.load(64, strict_digits=True) | bytes, B'AB')
+        self.assertEqual(B'QQ' | self.load(64, strict_digits=True) | bytes, B'A')
