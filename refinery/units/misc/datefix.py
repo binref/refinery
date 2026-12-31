@@ -115,7 +115,7 @@ class datefix(Unit):
                 pass
 
         # parses timestamps and dates without much format
-        if data.isdigit():
+        if data.isdecimal():
             time_stamp = int(data)
             if len(data) > 14:
                 raise Exception('cannot parse all-numeric string as date: %s' % data)

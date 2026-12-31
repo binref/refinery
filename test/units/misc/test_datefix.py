@@ -24,3 +24,6 @@ class TestDateFix(TestUnitBase):
         unit = self.load(dos=True)
         self.assertEqual(b'2019-04-02 10:58:44', unit(b'1317164886'))
         self.assertEqual(b'2019-04-02 10:58:44', unit(b'1317164886000'))
+
+    def test_superscript_digit_is_returned_unchanged(self):
+        self.assertEqual('²'.encode('utf8'), self.load()('²'.encode('utf8')))
