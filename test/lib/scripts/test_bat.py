@@ -1660,6 +1660,14 @@ class TestBatchEmulator(TestBase):
         tokens = list(lexer.tokens(0))
         self.assertIn(Ctrl.Label, tokens)
 
+    def test_variable_on_last_line_without_line_break(self):
+        self.assertEqual(list(BatchEmulator('echo %foo%').emulate_commands()), ['echo '])
+
+    def test_script_without_final_line_break_does_not_crash(self):
+        for code in ('echo %1', 'echo 100%', 'echo a>', 'echo Done:'):
+            with self.subTest(code=code):
+                self.assertEqual(len(list(BatchEmulator(code).emulate_commands())), 1)
+
 
 class TestBatchUtil(TestBase):
 
