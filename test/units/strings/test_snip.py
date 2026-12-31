@@ -94,3 +94,12 @@ class TestSnip(TestUnitBase):
         data = B'REFINERY'
         self.assertEqual(data | self.load('--', '-2:-2:-1', length=True) | bytes, B'RE')
         self.assertEqual(data | self.load('--', '-2:-4:-1', remove=True) | bytes, B'REFINY')
+
+    def test_stream_accepts_slice_with_positive_step(self):
+        unit = self.load('::2', stream=True)
+        self.assertEqual(B'abcdef' | unit | bytes, B'ace')
+
+    def test_stream_rejects_slice_with_negative_step(self):
+        unit = self.load('::-1', stream=True)
+        with self.assertRaises(Exception):
+            B'abcdef' | unit | bytes
