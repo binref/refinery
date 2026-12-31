@@ -141,7 +141,7 @@ class batfs(BatchEmulatorUnit):
         script = state.resolve_path(state.name)
         ingested = None
         previous: dict[str, str] = dict(state.file_system)
-        touched: set[str] = set()
+        touched: dict[str, None] = {}
 
         def artifacts(path: str, content: str):
             if not content or path == script and content == ingested:
@@ -159,10 +159,10 @@ class batfs(BatchEmulatorUnit):
                     if path == script:
                         ingested = new
                     else:
-                        touched.add(path)
+                        touched[path] = None
                     previous[path] = new
                 elif new != old:
-                    touched.add(path)
+                    touched[path] = None
                     previous[path] = new
                     if not new.startswith(old):
                         yield from artifacts(path, old)
