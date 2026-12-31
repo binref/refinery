@@ -401,7 +401,7 @@ class BatchEmulator:
         )
 
     def get_for_variable_regex(self, vars: Iterable[str]):
-        return re.compile(RF'%((?:~[fdpnxsatz]*)?)((?:\\$\\w+)?)([{"".join(vars)}])')
+        return re.compile(RF'%((?:~[fdpnxsatz]*)?)((?:\\$\\w+)?)([{"".join(map(re.escape, vars))}])')
 
     def expand_delayed_variables(self, block: str):
         def expansion(match: re.Match[str]):
@@ -1553,7 +1553,7 @@ class BatchEmulator:
                             if not winfnmatch(name, path, cwd):
                                 continue
                             yield from content.splitlines(False)
-                lines = lines_from_files()
+                lines = list(lines_from_files())
             opt = _for.options
             tokens = sorted(opt.tokens)
             count = tokens[-1] + 1 if tokens else 0
