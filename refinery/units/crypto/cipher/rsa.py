@@ -60,7 +60,7 @@ def normalize_rsa_key(key: bytes, force_public=False):
             return KF.XML, RSA.construct(components)
     try:
         blob = CRYPTOKEY.Parse(key)
-    except ValueError:
+    except (ValueError, EOFError):
         pass
     else:
         if not isinstance((ms_rsa_key := blob.key), (RSAPUBKEY, PRIVATEKEYBLOB)):
@@ -70,7 +70,7 @@ def normalize_rsa_key(key: bytes, force_public=False):
         return KF.MSB, ms_rsa_key.convert()
     try:
         blob = BCRYPT_RSAKEY_BLOB.Parse(key)
-    except ValueError:
+    except (ValueError, EOFError):
         fmt = KF.PEM if B'----' in key else KF.DER
         pem_key = RSA.import_key(key)
         if force_public:
