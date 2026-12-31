@@ -957,9 +957,11 @@ class BatchEmulator:
                     label = ''
                 break
         else:
+            label = ''
+        if not (words := label.split(maxsplit=1)):
             std.e.write('No batch label specified to GOTO command.\r\n')
             raise AbortExecution
-        label, *_ = label.split(maxsplit=1)
+        label = words[0]
         key = label.upper()
         if mark and key == 'EOF':
             raise Exit(int(self.state.ec), False)
