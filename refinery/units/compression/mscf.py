@@ -124,7 +124,7 @@ class mscf(Unit):
                 writer.flush()
                 written = writer.tell() - start
                 if written != target:
-                    raise RuntimeError(F'decompressed output had unexpected size {written} instead of {chunk_size}')
+                    raise RuntimeError(F'decompressed output had unexpected size {written} instead of {target}')
 
             if not reader.eof:
                 self.log_info(F'compression complete with {reader.remaining_bytes} bytes remaining in input')
