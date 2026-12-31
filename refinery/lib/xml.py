@@ -4,6 +4,7 @@ Custom XML parser that is intended to be less strict than the standard library o
 from __future__ import annotations
 
 import collections
+import copy
 import re
 import uuid
 import weakref
@@ -222,7 +223,10 @@ class XMLNode(XMLNodeBase):
         """
         Write the element tree rooted at this node to the given I/O stream.
         """
-        return ElementTree(self.source).write(stream)
+        element = copy.copy(self.source)
+        if element is not None:
+            element.tail = None
+        return ElementTree(element).write(stream)
 
 
 def _translate(element: Element, cursor: XMLNode) -> XMLNode:

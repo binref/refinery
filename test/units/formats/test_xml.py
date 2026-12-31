@@ -108,3 +108,9 @@ class TestXMLUnpacker(TestUnitBase):
             'r/v/2',
             'r/v/2/c',
         ])
+
+    def test_element_followed_by_text_is_extracted_without_that_text(self):
+        self.assertEqual(
+            B'<a><b><c>1</c></b>tail</a>' | self.load('a/b') | bytes,
+            B'<a><b><c>1</c></b></a>' | self.load('a/b') | bytes,
+        )
