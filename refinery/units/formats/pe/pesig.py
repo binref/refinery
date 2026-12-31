@@ -27,6 +27,8 @@ class pesig(Unit):
             raise ValueError('IMAGE_DIRECTORY_ENTRY_SECURITY is corrupt.')
         sgnoff = security.rva + 8
         sgnend = sgnoff + security.size
+        if len(view) < sgnoff:
+            raise ValueError('IMAGE_DIRECTORY_ENTRY_SECURITY points beyond the end of the file.')
         length, _, _ = struct.unpack('<IHH', view[sgnoff - 8:sgnoff])
         signature = view[sgnoff:sgnend]
         if len(signature) + 8 != length:
