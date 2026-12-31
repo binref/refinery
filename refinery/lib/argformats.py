@@ -238,13 +238,13 @@ class PythonExpression:
         return self.definition
 
     def __call__(self, mapping: MutableMapping[str, Any] | None = None, **values):
-        if mapping is not None:
-            values, tmp = mapping, values
-            values.update(tmp)
-        variables = dict(values)
+        if mapping is None:
+            mapping = values
+        variables = dict(mapping)
+        variables.update(values)
         for v in self.variables.difference(variables):
             try:
-                variables[v] = values[v]
+                variables[v] = mapping[v]
             except KeyError:
                 raise ParserVariableMissing(v)
         variables.update(self.constants)

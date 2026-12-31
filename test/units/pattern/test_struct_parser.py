@@ -35,3 +35,10 @@ class TestStructParser(TestUnitBase):
         unit = self.load('{name:a}', '{name}')
         result = next(data | unit)
         self.assertEqual(bytes(result), b'hello')
+
+    def test_expression_in_output_does_not_store_symbols_as_variables(self):
+        chunks = B'\x01\x02' | self.load('{a:B}{b:B}', '{a}', '{b+1}') | []
+        self.assertListEqual([bytes(c) for c in chunks], [B'1', B'3'])
+        for chunk in chunks:
+            self.assertNotIn('a', chunk.meta)
+            self.assertNotIn('#', chunk.meta)
