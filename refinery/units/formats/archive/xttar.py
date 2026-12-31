@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import datetime
 import tarfile
 
+from refinery.lib.dt import date_from_timestamp
 from refinery.lib.structures import MemoryFile
 from refinery.units.formats.archive import ArchiveUnit
 
@@ -29,7 +29,10 @@ class xttar(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
                 continue
             if extractor is None:
                 continue
-            date = datetime.datetime.fromtimestamp(info.mtime)
+            try:
+                date = date_from_timestamp(info.mtime)
+            except (OSError, OverflowError, ValueError):
+                date = None
             yield self._pack(info.name, date, lambda e=extractor: e.read())
 
     @classmethod
