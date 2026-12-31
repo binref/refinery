@@ -1672,6 +1672,16 @@ class TestBatchEmulator(TestBase):
         bat.execute()
         self.assertEqual(bat.std.o.getvalue(), 'file.txt c:\\dir\\file.txt\r\n')
 
+    def test_type_command_is_reported(self):
+        @emulate
+        class bat:
+            '''
+            echo x>f.txt
+            type f.txt
+            ver
+            '''
+        self.assertEqual(list(bat.emulate_commands()), ['1>f.txt echo x', 'type f.txt', 'ver'])
+
 
 class TestBatchUtil(TestBase):
 

@@ -664,6 +664,7 @@ class BatchEmulator:
 
     @_command('TYPE')
     def execute_type(self, cmd: SynCommand, std: IO, *_):
+        yield cmd
         path = unquote(cmd.argument_string.strip())
         data = self.state.ingest_file(path)
         if data is None:
