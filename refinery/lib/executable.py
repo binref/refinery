@@ -664,7 +664,7 @@ class Executable(ABC):
             return
         offsets.setdefault(0, ib)
         for gap in missing:
-            p_floor = min((k for k in offsets if k <= gap.lower), key=lambda p: p - gap.lower)
+            p_floor = max(k for k in offsets if k <= gap.lower)
             v_floor = offsets[p_floor]
             v_lower = v_floor + (gap.lower - p_floor)
             v_upper = v_lower + len(gap)

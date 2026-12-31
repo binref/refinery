@@ -390,3 +390,16 @@ class TestExecutableLifetime(TestBase):
         del exe
         gc.collect()
         self.assertIsNone(alive())
+
+
+class TestExecutableSynthesizedSections(TestBase):
+
+    def test_overlay_continues_the_virtual_addresses_of_the_last_section(self):
+        exe = Executable.Load(self.download_sample('19ccf1d4389f624fb166c5828c1633ea4234c976e044e5b61e53000f4a098be8'))
+        sections = {section.name: section for section in exe.sections()}
+        rsrc = sections['.rsrc']
+        overlay = sections['synthesized/.overlay']
+        self.assertEqual(rsrc.physical.lower, 0x7600)
+        self.assertEqual(rsrc.virtual.lower, 0x49B000)
+        self.assertEqual(overlay.physical.lower, 0xBA00)
+        self.assertEqual(overlay.virtual.lower, 0x49F400)
