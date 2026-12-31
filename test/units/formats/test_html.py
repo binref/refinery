@@ -82,3 +82,12 @@ class TestHTMLExtractor(TestUnitBase):
         self.assertEqual(str(path),
             'html/20.alertset/alertdisplay/daid/html/body/a/1.form/select/option/option/option/option/option/option')
         self.assertEqual(len(test), 1127)
+
+    def test_attributes_named_like_internal_parameters_become_meta_variables(self):
+        document = B'<p>x</p><a self="1" cls="2" _br__path="3" _br__data="4">y</a>'
+        chunks = document | self.load('a', attributes=True) | []
+        self.assertEqual(len(chunks), 1)
+        chunk, = chunks
+        self.assertEqual(bytes(chunk), B'y')
+        for name, value in (('self', '1'), ('cls', '2'), ('_br__path', '3'), ('_br__data', '4')):
+            self.assertEqual(str(chunk.meta[name]), value)

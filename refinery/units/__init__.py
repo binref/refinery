@@ -2399,28 +2399,28 @@ class Unit(UnitBase, abstract=True):
 
     @classmethod
     @overload
-    def labelled(cls, ___br___data: None, **meta) -> None:
+    def labelled(cls, data: None, /, **meta) -> None:
         ...
 
     @classmethod
     @overload
-    def labelled(cls, ___br___data: Chunk | buf, **meta) -> Chunk:
+    def labelled(cls, data: Chunk | buf, /, **meta) -> Chunk:
         ...
 
     @classmethod
-    def labelled(cls, ___br___data: Chunk | buf | None, **meta) -> Chunk | None:
+    def labelled(cls, data: Chunk | buf | None, /, **meta) -> Chunk | None:
         """
         This class method can be used to label a chunk of binary output with metadata. This
         metadata will be visible inside pipeline frames, see `refinery.lib.frame`.
         """
-        if ___br___data is None:
+        if data is None:
             return None
         check_variable_names_of_unit(meta)
-        if not isinstance(___br___data, Chunk):
-            ___br___data = Chunk(___br___data, meta=meta)
+        if not isinstance(data, Chunk):
+            data = Chunk(data, meta=meta)
         elif meta:
-            ___br___data.meta.update(meta)
-        return ___br___data
+            data.meta.update(meta)
+        return data
 
     @classmethod
     def carved(cls, data: Chunk | buf, start: int, end: int, **meta) -> Chunk:

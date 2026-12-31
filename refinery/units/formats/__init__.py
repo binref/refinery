@@ -76,13 +76,13 @@ class UnpackResult:
         """
         self.data = None
 
-    def __init__(self, _br__path: str, _br__data: buf | Callable[[], buf], **_br__meta):
-        check_variable_names_of_unit(_br__meta)
-        self.path = _br__path
-        self.data: buf | Callable[[], buf] | None = _br__data
-        self.meta = _br__meta
-        for key in [key for key, value in _br__meta.items() if value is None]:
-            del _br__meta[key]
+    def __init__(self, path: str, data: buf | Callable[[], buf], /, **meta):
+        check_variable_names_of_unit(meta)
+        self.path = path
+        self.data: buf | Callable[[], buf] | None = data
+        self.meta = meta
+        for key in [key for key, value in meta.items() if value is None]:
+            del meta[key]
 
 
 class EndOfStringNotFound(ValueError):
