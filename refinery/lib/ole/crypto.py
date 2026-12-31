@@ -480,7 +480,8 @@ class ECMA376Standard:
         data = ibuf.read()
         pad = (AES.block_size - len(data) % AES.block_size) % AES.block_size
         if pad:
-            data = data + b'\x00' * pad
+            data = bytearray(data)
+            data.extend(bytes(pad))
         cipher = AES.new(key, AES.MODE_ECB)
         dec = cipher.decrypt(data)
         obuf.write(dec[:total_size])
