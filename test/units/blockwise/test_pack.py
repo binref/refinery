@@ -103,3 +103,7 @@ class TestPack(TestUnitBase):
             B'1.7408250028434934e+25',
             B'7.8662067389579605e+34',
         ])
+
+    def test_pack_hex_letter_beyond_base_separates_numbers(self):
+        pack = self.load(16)
+        self.assertEqual(pack(B'12 1g 5'), bytes.fromhex('120105'))
