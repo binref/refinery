@@ -32,3 +32,12 @@ class TestCPIOFileExtractor(TestUnitBase):
             B'root.3/opt/ack/modules/lib/libCEopt.a',
             B'root.3/opt/ack/modules/lib/libemopt.a',
         })
+
+    def test_archive_without_trailer_is_extracted(self):
+        data = self.download_sample('0ae14747558a41431488dbe4138cb0e17eae273093b04eab0c493cefb3f3de77')
+        expected = data | self.load(list=True) | {str}
+        trailer = data.find(B'070701', data.find(B'TRAILER!!!') - 110)
+        self.assertEqual(len(expected), 23)
+        self.assertEqual(data[:trailer] | self.load(list=True) | {str}, expected)
+        self.assertEqual(data[:trailer + 50] | self.load(list=True) | {str}, expected)
+        self.assertEqual(data[:trailer + 3] | self.load(list=True) | {str}, expected)
