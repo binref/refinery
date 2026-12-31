@@ -82,3 +82,12 @@ class TestHTMLExtractor(TestUnitBase):
         self.assertEqual(str(path),
             'html/20.alertset/alertdisplay/daid/html/body/a/1.form/select/option/option/option/option/option/option')
         self.assertEqual(len(test), 1127)
+
+    def test_paths_do_not_depend_on_whitespace_in_front_of_the_html_element(self):
+        for document in (
+            B'<!DOCTYPE html><html><head></head><body></body></html>',
+            B'<!DOCTYPE html>\n<html><head></head><body></body></html>',
+            B'\n<html><head></head><body></body></html>',
+            B'  <html><head></head><body></body></html>',
+        ):
+            self.assertEqual(document | self.load(list=True) | [str], ['html', 'html/head', 'html/body'])

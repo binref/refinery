@@ -177,8 +177,10 @@ class xthtml(XMLToPathExtractorUnit):
             self.log_info(F'tag was not closed: {root.tag}')
             root = root.parent
 
-        while len(root.children) == 1:
-            child, = root.children
+        while len(children := [
+            child for child in root.children if not child.textual or child.content.strip()
+        ]) == 1:
+            child, = children
             if child.tag != root.tag:
                 break
             root = child
