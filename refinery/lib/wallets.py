@@ -272,10 +272,7 @@ def _avalanche_valid(data: buf) -> bool:
 
 
 def _ripple_valid(data: buf) -> bool:
-    body = bytes(data)
-    if body[:1] == B'X':
-        return True
-    return base58check(body, _RIPPLE) is not None
+    return base58check(data, _RIPPLE) is not None
 
 
 def _stellar_valid(data: buf) -> bool:
