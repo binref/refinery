@@ -1413,11 +1413,18 @@ def get_media_format(data: buf):
         if data[:len(signature)] == signature:
             return format
 
-    if data[4:12] in (B'ftypisom', B'ftypMSNV'):
-        return Fmt.MPG
-
-    if data[4:10] == B'ftypM4':
-        return Fmt.MP4
+    if data[4:8] == B'ftyp':
+        if data[8:12] in (
+            B'isom',
+            B'iso2',
+            B'MSNV',
+            B'mp41',
+            B'mp42',
+            B'avc1',
+        ):
+            return Fmt.MP4
+        if data[8:10] == B'M4':
+            return Fmt.MP4
 
     if len(data) < 0x1000:
         return None
