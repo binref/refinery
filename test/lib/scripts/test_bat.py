@@ -1660,6 +1660,10 @@ class TestBatchEmulator(TestBase):
         tokens = list(lexer.tokens(0))
         self.assertIn(Ctrl.Label, tokens)
 
+    def test_numeric_for_loop_ignores_fourth_number(self):
+        bat = BatchEmulator('for /l %%i in (1,1,3,4) do echo %%i\n')
+        self.assertEqual(list(bat.emulate_commands()), ['echo 1', 'echo 2', 'echo 3'])
+
 
 class TestBatchUtil(TestBase):
 

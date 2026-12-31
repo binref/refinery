@@ -497,7 +497,7 @@ class BatchParser:
 
         if variant == AstForVariant.NumericLoop:
             init = [0, 0, 0]
-            for k, v in enumerate(spec):
+            for k, v in enumerate(spec[:3]):
                 init[k] = batchint(v, 0)
             spec = batchrange(*init)
 
