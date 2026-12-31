@@ -255,6 +255,18 @@ class TestEmailUnpacker(TestUnitBase):
         out = data | self.load() | {'path': ...}
         self.assertEqual(json.loads(out['headers.json'])['Subject'], '谢谢')
 
+    def test_a_single_received_header_produces_a_trace(self):
+        data = inspect.cleandoc("""
+            Received: from mail.example.com by mx.example.org with ESMTP
+            From: sender@example.com
+            Subject: Invoice
+
+            Hello
+        """).encode('utf8')
+        out = data | self.load() | {'path': ...}
+        trace = json.loads(out['headers.json'])['ReceivedTrace']
+        self.assertEqual(trace, [{'Source': 'mail.example.com', 'Target': 'mx.example.org'}])
+
     def test_message_saved_as_utf16_without_byte_order_mark(self):
         for codec in ('utf-16-le', 'utf-16-be'):
             data = self._message_with_raw_attachment(B'Invoice', B'World')
