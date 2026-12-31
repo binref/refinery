@@ -434,8 +434,12 @@ class OleFile:
         if byte_order != 0xFFFE:
             self._raise_defect(DEFECT_INCORRECT, F'Invalid byte order: {byte_order:#06x}')
         sector_shift = reader.u16()
+        if not 7 <= sector_shift <= 16:
+            self._raise_defect(DEFECT_FATAL, F'Invalid sector shift: {sector_shift}')
         self._sector_size = 1 << sector_shift
         mini_sector_shift = reader.u16()
+        if mini_sector_shift > sector_shift:
+            self._raise_defect(DEFECT_FATAL, F'Mini sector shift {mini_sector_shift} exceeds sector shift {sector_shift}')
         self._mini_sector_size = 1 << mini_sector_shift
 
         reader.seekrel(6)

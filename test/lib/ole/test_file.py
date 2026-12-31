@@ -568,6 +568,20 @@ class TestOleCorruptedData(unittest.TestCase):
         with self.assertRaises(OleFileError):
             OleFile(data)
 
+    def test_sector_shift_too_small_for_a_difat_sector_raises_ole_file_error(self):
+        data = bytearray(TestOleSamples.BASIC)
+        struct.pack_into('<H', data, 30, 1)
+        struct.pack_into('<II', data, 68, 0, 1)
+        data[76:512] = b'\xFF' * 436
+        with self.assertRaises(OleFileError):
+            OleFile(data)
+
+    def test_mini_sector_shift_above_sector_shift_raises_ole_file_error(self):
+        data = bytearray(TestOleSamples.BASIC)
+        struct.pack_into('<H', data, 32, 10)
+        with self.assertRaises(OleFileError):
+            OleFile(data)
+
     def test_corrupted_property_section_offset(self):
         """Set the property set section offset past EOF → getproperties returns {}."""
         data = bytearray(TestOleSamples.PROPERTIES)
