@@ -50,3 +50,8 @@ class TestSpeck(TestUnitBase):
         cipher = b"\x43\x8f\x18\x9c\x8d\xb4\xee\x4e\x3e\xf5\xc0\x05\x04\x01\x09\x41"
         unit = self.load(key=key, padding='raw', block_size=16)
         self.assertEqual(plaintext | -unit | bytes, cipher)
+
+    def test_unsupported_block_size_is_reported_as_invalid_combination(self):
+        unit = self.load(range(16), block_size=4, reverse=True)
+        with self.assertRaisesRegex(ValueError, 'Invalid block size'):
+            bytes(8) | unit | bytes

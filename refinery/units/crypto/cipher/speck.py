@@ -57,9 +57,8 @@ class Speck(BlockCipher):
         self._key = key
         block_size = self.block_size
         key_length = len(key)
-        rounds = self._ROUND_BY_BLOCK_AND_KEY_SIZE[block_size][key_length]
-        self._rounds = rounds
         try:
+            rounds = self._ROUND_BY_BLOCK_AND_KEY_SIZE[block_size][key_length]
             schedule = _DISPATCH[block_size, key_length]
         except KeyError:
             possible_values = ', '.join(F'{b}/{n}' for b, n in _DISPATCH)
@@ -67,6 +66,7 @@ class Speck(BlockCipher):
                 F'Invalid block size ({block_size}) and key length ({key_length}) combination. '
                 F'Choose from the following combinations: {possible_values}.')
         else:
+            self._rounds = rounds
             self._round_keys = schedule(key)
 
     def __init__(self, key: BufferType, mode: CipherMode | None, block_size: int = 16):
