@@ -49,7 +49,7 @@ class doctxt(Unit):
             except ImportError:
                 raise
             except Exception as error:
-                self.log_info(F'failed extractring as {filetype}: {error!s}')
+                self.log_info(F'failed extracting as {filetype}: {error!s}')
             else:
                 return result.encode(self.codec)
         raise ValueError('All extractors failed, the input data is not recognized as any known document format.')

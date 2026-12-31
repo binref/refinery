@@ -85,3 +85,9 @@ class TestDocumentTextExtractor(TestUnitBase):
         text = str(data | self.load())
         data = rename_ole_entry(data, '\x01CompObj', 'WORDDOCUMENT')
         self.assertEqual(str(data | self.load()), text)
+
+    def test_each_extractor_that_fails_is_reported_by_the_type_it_tried(self):
+        with self.load_logged('-v') as (unit, log):
+            self.assertEqual(str(B'some plaintext data' | unit), '')
+        for filetype in ('doc', 'docx', 'odt'):
+            self.assertTrue(any(message.startswith(F'failed extracting as {filetype}:') for message in log), log)
