@@ -5,8 +5,9 @@ import lzma
 import functools
 import struct
 
-from refinery.lib.ole.decompiler import vba_string_literal
+from refinery.lib.ole.decompiler import VBADecompiler, VBAStack, vba_string_literal
 from refinery.lib.ole.file import OleFile
+from refinery.lib.ole.pcode import FuncInfo
 from refinery.lib.ole.vba import copytoken_help
 
 from ... import TestUnitBase
@@ -423,3 +424,16 @@ class TestCopyTokenHelp(TestUnitBase):
 
     def test_one_difference_clamps_to_minimum(self):
         self.assertEqual(copytoken_help(1, 0), (0x0FFF, 0xF000, 4, 0x1002))
+
+
+class TestDecompilerOpcodes(TestUnitBase):
+    def _decompile(self, *instructions: tuple[str, ...]) -> str:
+        stack = VBAStack()
+        decompiler = VBADecompiler(stack)
+        for opcode, *arguments in instructions:
+            decompiler.execute(opcode, *arguments)
+        return stack.pop()
+
+    def test_an_event_declaration_decompiles_like_a_procedure_declaration(self):
+        event = FuncInfo(scope='', is_static=False, kind='Sub', name='Changed')
+        self.assertEqual(self._decompile(('EventDecl', event)), 'Event Changed()')

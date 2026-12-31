@@ -12,6 +12,7 @@ original GPL license.
 """
 from __future__ import annotations
 
+import dataclasses
 import io
 import logging
 import math
@@ -899,11 +900,8 @@ class VBADecompiler:
     def _op_error(self) -> None:
         self._stack.push(F'Error {self._stack.pop()}')
 
-    def _op_eventdecl(self, *args: str) -> None:
-        val = args[1]
-        for a in args[2:-1]:
-            val += F' {a}'
-        self._stack.push(F'Event {val} {args[-1][:-1]}')
+    def _op_eventdecl(self, func: FuncInfo) -> None:
+        self._stack.push(self._render_func(dataclasses.replace(func, kind='Event')))
 
     def _op_raiseevent(
         self, evt_name: str, nb_params: str
