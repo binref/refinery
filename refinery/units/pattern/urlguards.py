@@ -53,8 +53,14 @@ class urlguards(Unit):
 
     @unguard(r'https?://urldefense(?:\.proofpoint)?\.com/v3/__(.+?)__;(.*?)![-\w!?$]+')
     def _proofpointV3(self, match):
-        data = unquote(match[1])
-        cmap = match[2] + '=' * (-len(match[2]) % 4)
+        try:
+            return self._decode_proofpoint_v3(unquote(match[1]), match[2])
+        except (ValueError, LookupError):
+            self.log_warn('not able to translate unexpected proofpoint format:', match[0])
+            return match[0]
+
+    def _decode_proofpoint_v3(self, data: str, encoded_cmap: str):
+        cmap = encoded_cmap + '=' * (-len(encoded_cmap) % 4)
         cmap = urlsafe_b64decode(cmap).decode('UTF-8')
         cursor = 0
         result = ''
@@ -63,7 +69,7 @@ class urlguards(Unit):
             if ast < 0:
                 break
             result += data[cursor:ast]
-            if data[ast + 1] == '*':
+            if data[ast + 1:ast + 2] == '*':
                 end = self._PP3RLENC[data[ast + 2]]
                 result += cmap[k:end]
                 ast += 2
