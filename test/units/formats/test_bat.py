@@ -46,6 +46,18 @@ class TestBAT(TestUnitBase):
             'BmAGcAZAApAC4ATABlAG4AZwB0AGgAIAAtAGcAZQAgADQANQAwADAAMAApAHsAYgByAGUAYQBrADsAfQ'
             'B9AH0A', out)
 
+    def test_display_switches_show_what_is_hidden_by_default(self):
+        for code, switch in (
+            (B'set a=1\n', 'show_sets'),
+            (B':label\n', 'show_labels'),
+            (B'rem x\n', 'show_comments'),
+            (B'foo bar\n', 'show_junk'),
+            (B'echo on\n', 'show_nops'),
+        ):
+            with self.subTest(switch=switch):
+                self.assertEqual(code | self.load() | [str], [])
+                self.assertEqual(code | self.load(**{switch: True}) | [str], [code.decode().strip()])
+
     def test_real_world_01(self):
         data = self.download_sample('6a1bc124f945ddfde62b4137d627f3958b23d8a2a6507e3841cab84416c54eea')
         deob = data | self.load() | str

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import codecs
+import dataclasses
 import ntpath
 import uuid
 
@@ -41,13 +42,16 @@ class BatchEmulatorUnit(Unit, abstract=True):
             **kwargs
         )
 
-    def _emulator(self, data: buf | str):
-        state = BatchState()
-        cfg = BatchEmulatorConfig(
+    def _config(self):
+        return BatchEmulatorConfig(
             skip_goto=self.args.skip_goto,
             skip_call=self.args.skip_call,
             skip_exit=self.args.skip_exit,
         )
+
+    def _emulator(self, data: buf | str):
+        state = BatchState()
+        cfg = self._config()
         if (name := self.args.name):
             state.name = codecs.decode(name, self.codec)
         else:
@@ -100,6 +104,16 @@ class bat(BatchEmulatorUnit):
             show_labels=show_labels,
             show_nops=show_nops,
             show_comments=show_comments,
+        )
+
+    def _config(self):
+        return dataclasses.replace(
+            super()._config(),
+            show_junk=self.args.show_junk,
+            show_labels=self.args.show_labels,
+            show_nops=self.args.show_nops,
+            show_comments=self.args.show_comments,
+            show_sets=self.args.show_sets,
         )
 
     def process(self, data):
