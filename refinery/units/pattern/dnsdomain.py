@@ -7,7 +7,7 @@ def _lps(maxlen):
     """
     Brute force regular expression pattern for a length prefixed domain name component.
     """
-    return BR'|'.join(BR'\x%02x[a-z0-9\-\_]{%d}' % (d, d) for d in range(1, maxlen + 1))
+    return BR'|'.join(BR'\x%02x[a-zA-Z0-9\-\_]{%d}' % (d, d) for d in range(1, maxlen + 1))
 
 
 class dnsdomain(PatternExtractorBase):
@@ -17,12 +17,6 @@ class dnsdomain(PatternExtractorBase):
     This can be used as a quick and dirty way to extract domains from PCAP files,
     for example.
     """
-
-    _DOMAIN_CHARACTERS = (
-        B'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-        B'abcdefghijklmnopqrstuvwxyz'
-        B'0123456789-_'
-    )
 
     _DOMAIN_PATTERN = BR'(?:%s){1,20}(?:%s)\b' % (_lps(0xFF), _lps(25))
 
@@ -34,10 +28,6 @@ class dnsdomain(PatternExtractorBase):
             while pos < len(match):
                 length = match[pos]
                 match[pos] = 0x2E
-                if len(match) < length + pos:
-                    return None
-                if any(x not in self._DOMAIN_CHARACTERS for x in match[pos + 1 : pos + length]):
-                    return None
                 pos += 1 + length
             return match[1:]
 
