@@ -82,3 +82,8 @@ class TestCarvePNG(TestUnitBase):
         unit = self.load()
         result = data | unit | []
         self.assertEqual(len(result), 0)
+
+    def test_carves_image_at_offset_zero(self):
+        result, = PNG_IMAGE | self.load() | []
+        self.assertEqual((result['start'], result['end']), (0, len(PNG_IMAGE)))
+        self.assertEqual(bytes(result), PNG_IMAGE)

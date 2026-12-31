@@ -15,7 +15,7 @@ class carve_png(Unit):
         memory = memoryview(data)
         stream = StructReader(data, bigendian=True)
         offset = 0
-        while (p := data.find(PNG_SIGNATURE, offset)) > 0:
+        while (p := data.find(PNG_SIGNATURE, offset)) >= 0:
             stream.seekset(start := p)
             success = True
             stream.skip(8)
