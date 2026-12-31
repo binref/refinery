@@ -11,6 +11,26 @@ from refinery.lib.types import Param, buf
 from refinery.units import Arg, Unit
 
 
+def _emulated_relpath(path: str, start: str) -> str:
+    """
+    The path relative to the folder `start`, computed from the two normalized emulated paths
+    alone, without consulting the host. A path on another drive than `start` remains absolute.
+    """
+    path_drive, path_rest = ntpath.splitdrive(path)
+    start_drive, start_rest = ntpath.splitdrive(start)
+    if path_drive != start_drive:
+        return path
+    path_parts = [part for part in path_rest.split('\\') if part]
+    start_parts = [part for part in start_rest.split('\\') if part]
+    common = 0
+    for a, b in zip(path_parts, start_parts):
+        if a != b:
+            break
+        common += 1
+    parts = ['..'] * (len(start_parts) - common) + path_parts[common:]
+    return '\\'.join(parts) or '.'
+
+
 class BatchEmulatorUnit(Unit, abstract=True):
     def __init__(
         self,
@@ -146,7 +166,7 @@ class batfs(BatchEmulatorUnit):
         def artifacts(path: str, content: str):
             if not content or path == script and content == ingested:
                 return
-            relpath = ntpath.relpath(path, state.cwd)
+            relpath = _emulated_relpath(path, state.cwd)
             yield self.labelled(content.encode(self.codec), **{MV.PATH: relpath})
 
         def changes():
