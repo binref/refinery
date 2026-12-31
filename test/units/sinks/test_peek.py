@@ -254,6 +254,12 @@ class TestPeek(TestUnitBase):
             'metadata output should contain entropy, size, or magic information'
         )
 
+    def test_third_meta_level_shows_the_remaining_derived_variables(self):
+        output = self.load_pipeline('emit Hello [| peek -2 -mmm -l0 ]') | str
+        for name in ('ext', 'mime', 'ic', 'md5', 'sha1', 'sha512'):
+            with self.subTest(name=name):
+                self.assertRegex(output, F'(?m)^\\s*{name} = ')
+
     def test_stdout_variant(self):
         test = 0 | self.load_pipeline('emit AA BB [| peek -2 ]') | [str]
         self.assertEqual(len(test), 2)

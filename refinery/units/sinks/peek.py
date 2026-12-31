@@ -295,7 +295,7 @@ class peek(HexViewer):
                 meta.derive('sha256')
             if self.args.meta > 2:
                 for name in meta.derivations:
-                    meta[name]
+                    meta.derive(name)
             for line in self._peekmeta(metrics.hexdump_width, line, meta, peek=peek):
                 empty = False
                 yield line
