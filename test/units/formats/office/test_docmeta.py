@@ -152,6 +152,11 @@ class TestRtfInfoParser(TestUnitBase):
         self.assertEqual(info['num_pages'], 1)
         self.assertEqual(info['num_words'], 0)
 
+    def test_date_with_month_beyond_c_long_is_dropped(self):
+        info = RtfInfoParser(BR'{\rtf1{\info{\author A}{\creatim\yr2020\mo99999999999}}}').info
+        self.assertEqual(info['author'], 'A')
+        self.assertNotIn('create_time', info)
+
 
 class TestVbaReferenceParser(TestUnitBase):
 

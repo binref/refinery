@@ -718,7 +718,7 @@ def _assemble_date(parts: dict[str, int]) -> datetime | None:
             parts.get('minute', 0),
             parts.get('second', 0),
         )
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
