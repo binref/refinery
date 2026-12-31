@@ -71,6 +71,14 @@ class TestIDLib(TestBase):
                 if (test := idlib.slice_offset(h_slice, n_slice)) is not None:
                     self.assertEqual(goal, test, F'sliced {msg}'.format(test))
 
+    def test_buffer_offset_of_long_needles_in_a_view_at_a_nonzero_offset(self):
+        base = bytearray(range(0x100)) * 8
+        view = memoryview(base)[1:]
+        for length in (0x100, 0x101, 300, 0x200, 0x201, 600):
+            needle = bytes(base[200:200 + length])
+            with self.subTest(length=length):
+                self.assertEqual(idlib.buffer_offset(view, needle), 199)
+
     def test_comparison(self):
         self.assertLessEqual(idlib.Fmt.PE, idlib.Fmt.PE32CUI)
         self.assertLessEqual(idlib.Fmt.MACHO, idlib.Fmt.MACHO32BE)

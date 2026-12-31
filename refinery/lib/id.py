@@ -662,6 +662,7 @@ def buffer_offset(
                     rest -= ncopy
                 else:
                     suffix = needle[-rest:]
+                    rest = 0
                 if isinstance(suffix, memoryview):
                     suffix = bytes(suffix)
             if suffix:
@@ -669,7 +670,7 @@ def buffer_offset(
                 if rest > 0:
                     suffix = B'.{%d}%s' % (rest, suffix)
                 pattern += suffix
-            for m in re.finditer(pattern, hs):
+            for m in re.finditer(pattern, hs, flags=re.DOTALL):
                 offset = start + m.start()
                 if match_sufficient or haystack[offset:offset + nc] == needle:
                     return offset
