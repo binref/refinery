@@ -1235,7 +1235,6 @@ def get_compression_type(
         (Fmt.BZ2         , T, 0, B'BZh'),                                       # noqa
         (Fmt.JCALG       , T, 0, B'JC'),                                        # noqa
         (Fmt.LZMA        , T, 0, B'\x5D\0\0\0'),                                # noqa
-        (Fmt.LZMA        , T, 0, B'\xFD7zXZ'),                                  # noqa
         (Fmt.RNC         , T, 0, B'RNC\x01'),                                   # noqa
         (Fmt.RNC         , T, 0, B'RNC\x02'),                                   # noqa
         (Fmt.LZF         , T, 0, B'ZV'),                                        # noqa
