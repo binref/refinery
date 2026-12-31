@@ -27,3 +27,9 @@ class TestHC128(TestUnitBase):
         unit = self.load(key)
         result = unit(data)
         self.assertEqual(len(result), 16)
+
+    def test_stateful_mode_continues_the_key_stream_across_chunks(self):
+        data = bytes(5000)
+        whole = data | self.load_pipeline('hc128 H:00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF') | bytes
+        split = data | self.load_pipeline('chop 5 [| hc128 -s H:00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF ]') | bytes
+        self.assertEqual(split, whole)
