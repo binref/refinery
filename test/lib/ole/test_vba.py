@@ -32,3 +32,10 @@ class TestDirStream(TestBase):
         data[position + 2:position + 6] = len(data).to_bytes(4, 'little')
         with self.assertRaises(EOF):
             VBADirectory.Parse(memoryview(data))
+
+
+class TestDecompressStream(TestBase):
+
+    def test_a_copy_token_that_reaches_before_the_start_of_the_chunk_is_invalid(self):
+        with self.assertRaises(ValueError):
+            decompress_stream(bytes.fromhex('0104B00441420030'))

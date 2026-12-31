@@ -239,6 +239,8 @@ def decompress_stream(data: bytes | bytearray | memoryview) -> bytearray:
                         temp2 = 16 - bit_count
                         offset = (temp1 >> temp2) + 1
                         copy_source = len(decompressed) - offset
+                        if copy_source < decompressed_chunk_start:
+                            raise ValueError('Invalid CopyToken in VBA stream: source lies before the start of the chunk')
                         for index in range(
                             copy_source, copy_source + length
                         ):
