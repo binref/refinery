@@ -89,3 +89,7 @@ class TestMimeWords(TestUnitBase):
         }.items():
             with self.subTest(data):
                 self.assertEqual(data.encode('utf8') | self.load() | str, goal)
+
+    def test_word_that_decodes_to_lone_surrogate_is_left_unchanged(self):
+        data = B'=?utf-8?Q?fine?= =?unicode-escape?Q?=5Cud800?='
+        self.assertEqual(data | self.load() | str, 'fine =?unicode-escape?Q?=5Cud800?=')
