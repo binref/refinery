@@ -57,6 +57,10 @@ def normalize_rsa_key(key: bytes, force_public=False):
         except Exception:
             pass
         else:
+            if len(components) == 3:
+                _, e, d = components
+                if d * e <= 1:
+                    raise ValueError('The private exponent of the XML key is not an inverse of the public exponent.')
             return KF.XML, RSA.construct(components)
     try:
         blob = CRYPTOKEY.Parse(key)

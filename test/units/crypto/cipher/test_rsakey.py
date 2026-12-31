@@ -74,3 +74,8 @@ class TestRSAKeyParser(TestUnitBase):
         key = RSA.import_key(der | self.load() | bytes)
         self.assertEqual(key.n, 0x23)
         self.assertEqual(key.e, 3)
+
+    def test_xkms_key_whose_exponents_multiply_to_one_is_rejected(self):
+        data = B'<RSAKeyPair><Modulus>DKE=</Modulus><Exponent>AQ==</Exponent><D>AQ==</D></RSAKeyPair>'
+        with self.assertRaises(ValueError):
+            data | self.load() | bytes
