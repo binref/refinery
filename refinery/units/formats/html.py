@@ -52,7 +52,7 @@ class HTMLTreeParser(HTMLParser):
         'param',
         'source',
         'track',
-        'wb',
+        'wbr',
     }
 
     tos: HTMLNode
@@ -86,6 +86,7 @@ class HTMLTreeParser(HTMLParser):
         tag, _, _ = tag.partition('=')
         node = HTMLNode(tag, None, self.tos, self.get_starttag_text(), attributes={
             key: value for key, value in attrs if key and value})
+        node.empty = tag in self._SELF_CLOSING_TAGS
         children = self.tos.children
         previous = children[-1] if children else None
         self.tos = node

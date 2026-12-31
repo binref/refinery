@@ -82,3 +82,9 @@ class TestHTMLExtractor(TestUnitBase):
         self.assertEqual(str(path),
             'html/20.alertset/alertdisplay/daid/html/body/a/1.form/select/option/option/option/option/option/option')
         self.assertEqual(len(test), 1127)
+
+    def test_void_elements_are_not_given_an_end_tag(self):
+        self.assertEqual(B'<p>a<br>b</p>' | self.load('p') | str, 'a<br>b')
+
+    def test_wbr_is_a_void_element(self):
+        self.assertEqual(B'a<wbr>b<i>c</i>' | self.load(list=True) | [str], ['html', 'html/wbr', 'html/i'])
