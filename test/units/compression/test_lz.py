@@ -25,6 +25,9 @@ class TestLZMA(TestUnitBase):
             unit(data)
         self.assertIn(B'This program cannot be run in DOS mode.', cm.exception.partial)
 
+    def test_unit_has_no_filter_argument(self):
+        self.assertFalse(hasattr(self.load().args, 'filter'))
+
     def test_pylzma(self):
         data = bytes.fromhex(
             '5d00008000'

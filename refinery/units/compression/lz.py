@@ -54,8 +54,7 @@ class lzma(Unit):
             raise ValueError('Only one container format can be enabled.')
         if level not in range(10):
             raise ValueError('Compression level must be a number between 0 and 9.')
-        super().__init__(filter=filter, raw=raw, alone=alone, xz=xz, delta=delta,
-            level=level | PRESET_EXTREME)
+        super().__init__(raw=raw, alone=alone, xz=xz, delta=delta, level=level | PRESET_EXTREME)
 
     def reverse(self, data):
         filters = []
