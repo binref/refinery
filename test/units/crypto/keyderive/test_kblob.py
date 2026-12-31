@@ -38,3 +38,14 @@ class TestMicrosoftKeyBlob(TestUnitBase):
         result, = data | self.load() | []
         self.assertEqual(str(result['type']), 'PLAINTEXTKEYBLOB')
         self.assertEqual(str(result['algorithm']), 'CALG_DES')
+
+    def test_private_key_blob_is_returned_as_pem_private_key(self):
+        from Cryptodome.PublicKey import RSA
+        from ..cipher import test_rsakey
+        blob = test_rsakey.TestRSAKeyParser.KEY_MS
+        pem = blob | self.load() | bytes
+        key = RSA.import_key(pem)
+        self.assertTrue(pem.startswith(B'-----BEGIN RSA PRIVATE KEY-----'))
+        self.assertTrue(key.has_private())
+        self.assertEqual(key.n, test_rsakey.TestRSAKeyParser.KEY_N)
+        self.assertEqual(key.e, test_rsakey.TestRSAKeyParser.KEY_E)
