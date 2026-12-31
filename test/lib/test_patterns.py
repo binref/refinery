@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 from inspect import getdoc as multiline
-from refinery.lib.patterns import indicators, formats
+from refinery.lib.patterns import checks, indicators, formats
 
 from .. import TestBase
 
@@ -119,3 +119,8 @@ class TestFormats(RegexTextBase):
         self.assertNoMatch(formats.vbaint, '&O')
         self.assertMatches(formats.vbaint, '&O0')
         self.assertMatches(formats.vbaint, '&O777')
+
+    def test_json_check_accepts_null_and_rejects_none(self):
+        self.assertMatches(checks.json, '[null]')
+        self.assertMatches(checks.json, '{"a": null}')
+        self.assertNoMatch(checks.json, '[none]')
