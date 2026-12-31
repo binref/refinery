@@ -99,10 +99,12 @@ class bigint(Unit):
             lcased = (c + 0x20 if 0x41 <= c <= 0x5a else c for c in data)
             if all(x == y for x, y in zip(data, lcased)):
                 data = data.upper()
-        if base and be_lenient:
+        if base:
             check = '[^{}]'.format(
                 ''.join(F'\\x{c:02x}' for c in sorted(set(alphabet)))).encode('ascii')
             if re.search(check, data) is not None:
+                if not be_lenient:
+                    raise ValueError('the input contains digits that are not part of the alphabet')
                 stripped = re.sub(check, B'', data)
                 self.log_info(
                     F'stripped {len(data) - len(stripped)} invalid digits from input data')

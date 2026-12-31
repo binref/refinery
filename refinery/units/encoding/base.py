@@ -122,8 +122,9 @@ class base(Unit):
             _b64_alphabet = _LARGER_ALPHABETS[64]
             if alphabet != _b64_alphabet:
                 data = data.translate(bytes.maketrans(alphabet, _b64_alphabet))
-            return bytearray(b64mod.b64decode(
-                data + b'===', validate=self.args.strict_digits))
+            if self.args.strict_digits:
+                return bytearray(b64mod.b64decode(data + b'=' * (-len(data) % 4), validate=True))
+            return bytearray(b64mod.b64decode(data + b'==='))
         if base == 85:
             _b85_alphabet = _LARGER_ALPHABETS[85]
             if alphabet != _b85_alphabet:
