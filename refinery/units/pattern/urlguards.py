@@ -74,29 +74,27 @@ class urlguards(Unit):
         self.log_debug(data[cursor:])
         return result + data[cursor:]
 
-    @unguard(r'https?://\w+.safelinks\.protection\.outlook\.com/([:;/_=!?#&.,\w\%\-\+|]+)')
+    @unguard(r'https?://\w+\.safelinks\.protection\.outlook\.com/([:;/_=!?#&.,\w\%\-\+|]+)')
     def _outlook(self, match):
         result = match[0]
         self.log_info('outlook match:', result)
-        parsed = urlparse(result)
-        params = parse_qs(parsed.query)
         try:
+            params = parse_qs(urlparse(result).query)
             result = unquote(params['url'][0])
         except Exception:
             pass
         return result
 
-    @unguard(r'https?://outlook.office.com/actions/ei\?u=([:;/_=!?#&.,\w\%\-\+|]+)')
+    @unguard(r'https?://outlook\.office\.com/actions/ei\?u=([:;/_=!?#&.,\w\%\-\+|]+)')
     def _outlook_image_proxy(self, match):
         return unquote(match[1])
 
-    @unguard(r'https?://(?:[\w-]+\.)?trendmicro.com(?::\d+)?/wis/clicktime/v[12]/(?:query|clickthrough)[:;/_=!?#&.,\w\%\-\+|]+')
+    @unguard(r'https?://(?:[\w-]+\.)?trendmicro\.com(?::\d+)?/wis/clicktime/v[12]/(?:query|clickthrough)[:;/_=!?#&.,\w\%\-\+|]+')
     def _trendmicro(self, match):
         result = match[0]
         self.log_info('trendmicro match:', result)
-        parsed = urlparse(result)
-        params = parse_qs(parsed.query)
         try:
+            params = parse_qs(urlparse(result).query)
             result = unquote(params['url'][0])
         except Exception:
             pass
