@@ -30,3 +30,8 @@ class TestXKey(TestUnitBase):
     def test_frame_scope_regression(self):
         data = self.load_pipeline('emit rep[2000]:A | chop 500 [| autoxor | pf {key} ]')()
         self.assertEqual(data, B'AAAA')
+
+    def test_key_lengths_up_to_the_input_length_do_not_fail(self):
+        data = B'The quick brown fox jumps over the lazy dog. ' * 10
+        for bounds in (slice(40, None), slice(None)):
+            data | self.load(bounds) | []
