@@ -242,3 +242,8 @@ class TestCarve(TestUnitBase):
         data = B'\xFFa\xFFbb\xFFccc\xFF'
         test = data | self.load('printable', take=2, longest=True) | []
         self.assertListEqual(test, [b'bb', b'ccc'])
+
+    def test_carve_base64u_minimum_length_counts_letters(self):
+        data = B'the data is SGVsbG8tV29ybGQ_SGVs and more'
+        test = data | self.load('b64u', min=13) | [str]
+        self.assertListEqual(test, ['SGVsbG8tV29ybGQ_SGVs'])

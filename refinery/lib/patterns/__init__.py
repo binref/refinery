@@ -607,7 +607,7 @@ class formats(_PatternEnum):
         description="Z85 encoded strings")
     base92 = pattern(_pattern_b92,
         description="Base92 encoded strings")
-    base64u = alphabet(R'[-\w]{4}', suffix=R'(?:[-\w]{2,3}={0,3})?', suffix_max=6,
+    base64u = alphabet(R'[-\w]{4}', suffix=R'(?:[-\w]{2,3}={0,3})?', suffix_max=6, token_size=4,
         description="Base64 encoded strings using URL-safe alphabet")
     hex = alphabet(R'[0-9a-fA-F]{2}', token_size=2,
         description="hexadecimal strings")
