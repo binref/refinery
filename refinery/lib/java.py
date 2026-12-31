@@ -613,8 +613,8 @@ class JvClassFile(Struct):
         self.pool: list[Struct | int | float | str] = []
         self._read_pool(reader)
 
-        self.strings: list[str] = {
-            s.value for s in self.pool if isinstance(s, Struct) and s.tag == JvConstType.String}
+        self.strings: list[str] = list(dict.fromkeys(
+            s.value for s in self.pool if isinstance(s, Struct) and s.tag == JvConstType.String))
 
         self.access = JvAccessFlags(reader)
 
