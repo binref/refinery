@@ -93,7 +93,7 @@ class lzma(Unit):
                         output.write(lz.decompress(stream.read(size)))
                     except (EOFError, LZMAError) as e:
                         raise RefineryPartialResult(
-                            F'Compression failed at offset {offset}: {e!s}', temp)
+                            F'Decompression failed at offset {offset}: {e!s}', temp)
         if n := len(lz.unused_data):
             raise RefineryPartialResult(F'Data stream is truncated, {n} bytes unused.', temp)
         return temp
