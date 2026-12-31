@@ -177,6 +177,11 @@ class TestIDLib(TestBase):
         self.assertEqual(idlib.Fmt.PE32DLL.extension, 'dll')
         self.assertEqual(idlib.Fmt.PE32SYS.extension, 'sys')
 
+    def test_default_mime_type_of_binary_formats(self):
+        self.assertEqual(idlib.MimeByExtension['bin'], 'application/octet-stream')
+        self.assertEqual(idlib.Fmt.LZMA.mime, 'application/octet-stream')
+        self.assertEqual(idlib.Fmt.PYC.mime, 'application/octet-stream')
+
     def test_guess_text_encoding_ascii(self):
         data = b'Hello, World! This is a plain ASCII text string for testing purposes.'
         enc = idlib.guess_text_encoding(data)

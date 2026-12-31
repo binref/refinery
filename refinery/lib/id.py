@@ -57,7 +57,7 @@ else:
     meminfo = _meminfo_c
 
 MimeByExtension = {
-    'bin'   : 'application/ocet-stream',
+    'bin'   : 'application/octet-stream',
     'exe'   : 'application/exe',
     'sys'   : 'application/exe',
     'dll'   : 'application/exe',
@@ -176,7 +176,7 @@ class Format:
                 if category == FormatCategory.Text:
                     mime = 'text/plain'
                 else:
-                    mime = 'application/ocet-stream'
+                    mime = 'application/octet-stream'
 
         self.mime = mime
 
