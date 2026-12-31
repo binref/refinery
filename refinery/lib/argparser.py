@@ -183,16 +183,18 @@ class ArgumentParserWithKeywordHooks(ArgumentParser):
                             k -= 1
             nestarg = ''.join(args[k:])
             nesting = len(nestarg)
-            if nestarg.startswith('[]'):
-                self.set_defaults(squeeze=True)
+            if squeeze := nestarg.startswith('[]'):
                 nestarg = nestarg[2:]
                 nesting = nesting - 2
             if nestarg == ']' * nesting:
-                del args[k:]
-                self.set_defaults(nesting=-nesting)
-            elif nestarg == '[' * nesting:
+                nesting = -nesting
+            elif nestarg != '[' * nesting:
+                nesting = None
+            if nesting is not None:
                 del args[k:]
                 self.set_defaults(nesting=nesting)
+                if squeeze:
+                    self.set_defaults(squeeze=True)
         self.set_defaults(**self.keywords)
         try:
             parsed = self.parse_args(args=args, namespace=namespace)
