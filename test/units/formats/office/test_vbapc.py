@@ -7,6 +7,7 @@ import struct
 
 from refinery.lib.ole.decompiler import vba_string_literal
 from refinery.lib.ole.file import OleFile
+from refinery.lib.ole.pcode import _get_id
 from refinery.lib.ole.vba import copytoken_help
 
 from ... import TestUnitBase
@@ -423,3 +424,12 @@ class TestCopyTokenHelp(TestUnitBase):
 
     def test_one_difference_clamps_to_minimum(self):
         self.assertEqual(copytoken_help(1, 0), (0x0FFF, 0xF000, 4, 0x1002))
+
+
+class TestIdentifierNames(TestUnitBase):
+    def test_a_vba7_identifier_code_just_below_the_identifier_table_gets_a_placeholder_name(self):
+        identifiers = ['first', 'second', 'last']
+        self.assertEqual(_get_id(0x200, identifiers, 7, False), 'id_0200')
+        self.assertEqual(_get_id(0x202, identifiers, 7, False), 'id_0202')
+        self.assertEqual(_get_id(0x206, identifiers, 7, False), 'id_0206')
+        self.assertEqual(_get_id(0x208, identifiers, 7, False), 'first')
