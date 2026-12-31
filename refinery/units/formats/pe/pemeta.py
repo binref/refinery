@@ -459,8 +459,7 @@ class pemeta(JSONTableUnit):
                     k.replace(' ', ''): _STRING(v) for k, v in entries.items()
                 })
 
-        if rsrc.has_icons:
-            icon = next(iter(rsrc.icons))
+        if rsrc.has_icons and (icon := next(iter(rsrc.icons), None)) is not None:
             version_info.update(
                 LangID=self._vint(pe, icon.lang << 0x10 | icon.sublang),
                 Language=LCID.get(icon.lang, 'Language Neutral'),

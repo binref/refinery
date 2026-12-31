@@ -251,3 +251,21 @@ class TestPEMeta(TestUnitBase):
         self.assertEqual(test['Version']['ProductName'], 'rewrwr')
         self.assertEqual(test['Version']['ProductVersion'], '7.4.1.7')
         self.assertEqual(test['Version']['AssemblyVersion'], '4.2.6.1')
+
+    def test_version_is_kept_when_the_icon_group_names_no_existing_icon(self):
+        import struct
+        from refinery.lib.shared.pefile import pefile
+        data = bytearray(self.download_sample('7fa4aeffba01ad34ed2fa4b77d3dee11fd881075f37a5b840e15ec86bef320ab'))
+        pe = pefile.PE(data=data, fast_load=True)
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_RESOURCE']])
+        group_icons = next(e for e in pe.DIRECTORY_ENTRY_RESOURCE.entries if e.id == pefile.RESOURCE_TYPE['RT_GROUP_ICON'])
+        for name in group_icons.directory.entries:
+            for language in name.directory.entries:
+                offset = pe.get_offset_from_rva(language.data.struct.OffsetToData)
+                count = struct.unpack_from('<H', data, offset + 4)[0]
+                for k in range(count):
+                    struct.pack_into('<H', data, offset + 6 + 14 * k + 12, 0x7FFF)
+        test = data | self.load('-V') | json.loads
+        self.assertEqual(test['Version']['ProductName'], 'ChogolisaPurviewInstall')
+        self.assertEqual(test['Version']['FileVersion'], '1.3.9.7')
+        self.assertNotIn('Language', test['Version'])
