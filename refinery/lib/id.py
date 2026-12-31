@@ -198,7 +198,7 @@ FC = FormatCategory
 PycMagicPattern = re.compile(br'''(?x)
    [\x02\x03]\x99\x99\x00
   |(?:
-  | \xca\xfe
+    \xca\xfe
   | \x89\x2e
   | \x04\x17
   | \x99\x4e
