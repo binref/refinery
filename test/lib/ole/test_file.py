@@ -579,6 +579,14 @@ class TestOleCorruptedData(unittest.TestCase):
         from refinery.lib.ole.file import _parse_property_set
         self.assertEqual(_parse_property_set(memoryview(raw), False, []), {})
 
+    def test_string_property_of_only_zero_bytes_is_empty(self):
+        from refinery.lib.ole.file import _parse_property_set
+        ole = OleFile(TestOleSamples.RICH_PROPERTIES)
+        raw = bytearray(ole.openstream('\x05SummaryInformation').read())
+        title = raw.find(b'Rich Props Title')
+        raw[title:title + 16] = bytes(16)
+        self.assertEqual(_parse_property_set(memoryview(raw), False, [])[2], '')
+
     def test_corrupted_property_num_sections_zero(self):
         """Set num_sections to 0 in property stream → returns {}."""
         from refinery.lib.ole.file import _parse_property_set
