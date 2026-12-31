@@ -22,9 +22,13 @@ class xttar(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
                 stream.seek(ustar - 257)
                 archive = tarfile.open(fileobj=stream)
             for info in archive.getmembers():
-                if not info.isfile():
+                if not info.isfile() and not info.islnk():
                     continue
-                extractor = archive.extractfile(info)
+                try:
+                    extractor = archive.extractfile(info)
+                except KeyError:
+                    self.log_warn(F'link target of {info.name} is not in the archive: {info.linkname}')
+                    continue
                 if extractor is None:
                     continue
                 date = datetime.datetime.fromtimestamp(info.mtime)

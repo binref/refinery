@@ -1,3 +1,5 @@
+import base64
+
 from ... import TestUnitBase
 
 
@@ -22,3 +24,13 @@ class TestTarFileExtractor(TestUnitBase):
             {B'Refinery!', B'Binary Refinery!'},
             {bytes(c) for c in self.load('*sub/*').process(data)}
         )
+
+    def test_hard_link_is_extracted_with_the_content_of_its_target(self):
+        data = base64.b64decode(
+            'H4sIAP+BNmsAA+3UPQ6AIAwFYI7SE5gWBM+DP4kuYLQO3l4cHGQ1SIx8S9OFvA6P3rKt2smJhBDRGAPnDOIZkALSirRGbHQN'
+            'SGiUFIApQ122le0Sojx9Jz7uI3gcoPOOB8e5oxQZdH7es/c/LPf+S9mQAOpf+Jx+3v+iKP7rACaTjkMACgAA'
+        )
+        self.assertEqual({(str(chunk['path']), bytes(chunk)) for chunk in data | self.load()}, {
+            ('data.bin', B'the content'),
+            ('copy.bin', B'the content'),
+        })
