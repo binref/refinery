@@ -10,7 +10,6 @@ from refinery.lib.magic import magicparse
 
 FileTypeMap = {
     'application/x-setupscript': 'ini',
-    'applicaiton/x-bytecode.python': 'pyc',
     'application/acad': 'dwg',
     'application/arj': 'arj',
     'application/book': 'book',
@@ -71,6 +70,7 @@ FileTypeMap = {
     'application/x-abiword': 'abw',
     'application/x-binary': 'bin',
     'application/x-bsh': 'sh',
+    'application/x-bytecode.python': 'pyc',
     'application/x-bzip': 'bz',
     'application/x-bzip2': 'bz2',
     'application/x-cdlink': 'vcd',
@@ -202,7 +202,7 @@ FileTypeMap = {
     'text/x-script.lisp': 'lsp',
     'text/x-script.perl-module': 'pm',
     'text/x-script.perl': 'pl',
-    'text/x-script.phyton': 'py',
+    'text/x-script.python': 'py',
     'text/x-script.sh': 'sh',
     'text/x-script.tcl': 'tcl',
     'text/x-scriptzsh': 'zsh',
