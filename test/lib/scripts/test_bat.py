@@ -1667,6 +1667,11 @@ class TestBatchEmulator(TestBase):
         bat = BatchEmulator('echo [%~1] [%1] [%~0] [%~2]\n', state)
         self.assertEqual(list(bat.emulate_commands()), ['echo [arg] ["arg"] [t.bat] [two]'])
 
+    def test_for_variable_modifiers_are_applied(self):
+        bat = BatchEmulator('for %%i in ("c:\\dir\\file.txt") do echo %%~nxi %%~i\n')
+        bat.execute()
+        self.assertEqual(bat.std.o.getvalue(), 'file.txt c:\\dir\\file.txt\r\n')
+
 
 class TestBatchUtil(TestBase):
 
