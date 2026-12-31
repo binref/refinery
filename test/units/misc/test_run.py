@@ -1,3 +1,5 @@
+import time
+
 from .. import TestUnitBase
 
 
@@ -19,6 +21,15 @@ class TestRun(TestUnitBase):
         pl = self.load_pipeline(F'emit Binary Refinery [| run -t=1 {command} ]')
         with self.assertRaises(Exception):
             _ = 0 | pl | 0
+
+    def test_timeout_terminates_silent_process(self):
+        command = 'python -c "import time; time.sleep(10)"'
+        pl = self.load_pipeline(F'emit x | run -t=1 {command}')
+        start = time.monotonic()
+        with self.assertRaises(Exception) as context:
+            _ = 0 | pl | 0
+        self.assertLess(time.monotonic() - start, 6)
+        self.assertIn('timeout reached, process had no output', str(context.exception))
 
     def test_shell_metacharacters_in_arguments(self):
         command = 'python -c "import sys; sys.stdout.buffer.write(sys.argv[1].encode())"'

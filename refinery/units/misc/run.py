@@ -166,6 +166,20 @@ class run(Unit):
                 if recvout.is_alive():
                     self.log_warn('stdout receiver thread zombied')
                 break
+            elif timeout and monotonic() - start > timeout:
+                self.log_info('terminating process after timeout expired')
+                done.set()
+                process.terminate()
+                for wait in range(4):
+                    if process.poll() is not None:
+                        break
+                    sleep(_wt)
+                else:
+                    self.log_warn('process termination may have failed')
+                if recverr is not None:
+                    recverr.join(_jt)
+                recvout.join(_jt)
+                timed_out = True
             elif not err and not out:
                 if process.poll() is None:
                     sleep(_wt)
@@ -174,22 +188,6 @@ class run(Unit):
                         recverr.join(_jt)
                     recvout.join(_jt)
                     done.set()
-            elif timeout:
-                assert result is not None
-                if monotonic() - start > timeout:
-                    self.log_info('terminating process after timeout expired')
-                    done.set()
-                    process.terminate()
-                    for wait in range(4):
-                        if process.poll() is not None:
-                            break
-                        sleep(_wt)
-                    else:
-                        self.log_warn('process termination may have failed')
-                    if recverr is not None:
-                        recverr.join(_jt)
-                    recvout.join(_jt)
-                    timed_out = True
 
         if timed_out:
             assert result is not None
