@@ -103,7 +103,7 @@ class xkey(Unit):
             'OleDocument'   : (B'\xD0\xCF\x11\xE0', (B'', B'\xA1\xB1\x1A\xE1'), (B'', B'\0\0\0\0\0\0\0\0')),
             'PdfDocument'   : (B'%PDF-', _S(B'12'), (B'.'), _S(B'0123456789'), _S(B'\r\n')),
             'SQLite'        : (B'SQLite format 3\0'),
-            'GIF'           : (B'GIF87a', B'GIF89a'),
+            'GIF'           : (B'GIF8', _S(B'79'), B'a'),
             'PNG'           : (B'\x89PNG\r\n\x1A\n\0\0\0\x0DIHDR'),
             'DEX'           : (B'dex\n035\0'),
             'JPG'           : (B'\xFF\xD8\xFF', _S(B'\xE0\xE1\xEE'), (B'\x00\x10\x4A\x46\x49\x46\x00\x01', B'')),
