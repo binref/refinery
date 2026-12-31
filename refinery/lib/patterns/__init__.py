@@ -295,6 +295,9 @@ _pattern_defanged_domain = _format_defanged_domain.format(repeat='{0,20}', tlds=
 
 _pattern_subdomain = _format_serrated_domain.format(repeat='{1,20}', tlds=_TLDS)
 
+_isolated_hex_prefix = R'(?<![0-9A-Fa-f])'
+_isolated_hex_suffix = R'(?![0-9A-Fa-f])'
+
 _pattern_octet = R'(?:1\d\d|2[0-4]\d|25[0-5]|[1-9]?\d)'
 _pattern_serrated_ipv4 = R'(?<![0-9])(?:{o}\.){{3}}{o}(?![0-9])'.format(o=_pattern_octet)
 _pattern_defanged_ipv4 = R'(?:{o}{d}){{3}}{o}'.format(o=_pattern_octet, d=R'(?:\[\.\]|\.)')
@@ -715,11 +718,11 @@ class indicators(_PatternEnum):
         description="domain or IPv4 followed by colon and port number")
     url = pattern(_pattern_serrated_url,
         description="uniform resource locator addresses")
-    md5 = alphabet('[0-9A-Fa-f]', lower=32, upper=32,
+    md5 = alphabet('[0-9A-Fa-f]', prefix=_isolated_hex_prefix, suffix=_isolated_hex_suffix, lower=32, upper=32,
         description="hex strings of length 32")
-    sha1 = alphabet('[0-9A-Fa-f]', lower=40, upper=40,
+    sha1 = alphabet('[0-9A-Fa-f]', prefix=_isolated_hex_prefix, suffix=_isolated_hex_suffix, lower=40, upper=40,
         description="hex strings of length 40")
-    sha256 = alphabet('[0-9A-Fa-f]', lower=64, upper=64,
+    sha256 = alphabet('[0-9A-Fa-f]', prefix=_isolated_hex_prefix, suffix=_isolated_hex_suffix, lower=64, upper=64,
         description="hex strings of length 64")
     subdomain = pattern(_pattern_subdomain,
         description="domain containing at least three parts including TLD")
