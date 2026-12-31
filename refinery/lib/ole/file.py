@@ -568,7 +568,7 @@ class OleFile:
             entry = DirectoryEntry(sid, chunk, self._sector_size, self._mini_stream_cutoff)
             entries[sid] = entry
 
-        if entries[0] is None:
+        if not entries or entries[0] is None:
             raise OleFileError('Root directory entry not found.')
 
         self._root = entries[0]

@@ -568,6 +568,12 @@ class TestOleCorruptedData(unittest.TestCase):
         with self.assertRaises(OleFileError):
             OleFile(data)
 
+    def test_empty_directory_chain_raises_ole_file_error(self):
+        data = bytearray(TestOleSamples.BASIC)
+        struct.pack_into('<I', data, 48, 0xFFFFFFFE)
+        with self.assertRaises(OleFileError):
+            OleFile(data)
+
     def test_corrupted_property_section_offset(self):
         """Set the property set section offset past EOF → getproperties returns {}."""
         data = bytearray(TestOleSamples.PROPERTIES)
