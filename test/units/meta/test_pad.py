@@ -35,3 +35,12 @@ class TestPad(TestMetaBase):
             unit(B'mushroom, ').pop(),
             B'mushroom, badgerbadgerbadgerbadgerbadger'
         )
+
+    def test_padding_sequence_not_dividing_missing_length_is_cut_to_fill_width(self):
+        self.assertEqual(self.load(8, 'xy')(B'abc').pop(), B'abcxyxyx')
+        self.assertEqual(self.load(8, 'xyz')(B'abc').pop(), B'abcxyzxy')
+
+    def test_left_padding_sequence_not_dividing_missing_length_fills_width(self):
+        result = self.load('-l', 8, 'xyz')(B'abc').pop()
+        self.assertEqual(len(result), 8)
+        self.assertTrue(result.endswith(B'abc'))

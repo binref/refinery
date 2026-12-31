@@ -30,11 +30,9 @@ class pad(Unit):
         missing = (size - len(data))
         if missing <= 0:
             return data
-        pad = self.args.padding
-        if missing > len(pad):
-            pad *= missing // len(pad)
+        sequence = self.args.padding
+        padding = (sequence * (missing // len(sequence) + 1))[:missing]
         if self.args.left:
-            return pad[:missing] + data
-        else:
-            data += pad[:missing]
-            return data
+            return padding + data
+        data += padding
+        return data
