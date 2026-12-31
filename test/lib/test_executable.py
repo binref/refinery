@@ -390,3 +390,24 @@ class TestExecutableLifetime(TestBase):
         del exe
         gc.collect()
         self.assertIsNone(alive())
+
+
+class TestExecutableRelocations(TestBase):
+
+    def test_rebased_pe_yields_every_relocation_with_its_shifted_pointer(self):
+        from refinery.lib.shared.pefile import pefile
+        data = self.download_sample('82831deadbb41d00df1f45c1b1e7cb89901531ab784a55171f11c891f92fffaf')
+        pe = pefile.PE(data=data, fast_load=True)
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_BASERELOC']])
+        expected = {}
+        for block in pe.DIRECTORY_ENTRY_BASERELOC:
+            for entry in block.entries:
+                if entry.type != pefile.RELOCATION_TYPE['IMAGE_REL_BASED_HIGHLOW']:
+                    continue
+                pointer = pe.get_dword_at_rva(entry.rva)
+                expected[0x10000 + entry.rva] = pointer - 0x400000 + 0x10000
+        exe = Executable.Load(data, 0x10000)
+        relocations = list(exe.relocations())
+        self.assertGreater(len(expected), 0)
+        self.assertEqual({r.address: r.value for r in relocations}, expected)
+        self.assertTrue(all(r.size == 4 for r in relocations))

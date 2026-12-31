@@ -865,7 +865,7 @@ class LIEF(Executable):
             def relocation(addr: int, size: int):
                 addr = self.rebase_img_to_usr(addr)
                 mask = (1 << size) - 1
-                rval = self.read_integer(addr, size) + delta & mask
+                rval = self.read_integer(addr, size // 8) + delta & mask
                 return Relocation(addr, rval, size // 8)
 
             def relocation_pe(entry: lief.PE.RelocationEntry):
