@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import itertools
 import pathlib
 import re
 
@@ -22,9 +21,13 @@ class uuenc(Unit):
             raise ValueError('invalid uu header')
         output = bytearray()
         view = memoryview(data)
-        breaks = [m.end() for m in iter(re.finditer(B'^', data, flags=re.M))]
+        lines = re.compile(B'^', flags=re.M).finditer(data, header.end() + 1)
         eol = False
-        for k, br in enumerate(itertools.islice(breaks, 1, None)):
+        k = 0
+        for k, line in enumerate(lines):
+            br = line.end()
+            if br >= len(view):
+                break
             if eol and view[br:br + 3] == b'end':
                 path = header[2]
                 if path != B'-':
