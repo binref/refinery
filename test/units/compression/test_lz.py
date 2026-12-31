@@ -25,6 +25,9 @@ class TestLZMA(TestUnitBase):
             unit(data)
         self.assertIn(B'This program cannot be run in DOS mode.', cm.exception.partial)
 
+    def test_unit_has_no_filter_argument(self):
+        self.assertFalse(hasattr(self.load().args, 'filter'))
+
     def test_corrupt_stream_is_reported_as_a_decompression_failure(self):
         data = bytes.fromhex(
             '5D000080001CC21B000000000000098033422D25737C688B7F096ACEE292A85F4B2ED837C1A224E0'
