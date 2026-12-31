@@ -57,18 +57,21 @@ class urlguards(Unit):
         cmap = match[2] + '=' * (-len(match[2]) % 4)
         cmap = urlsafe_b64decode(cmap).decode('UTF-8')
         cursor = 0
+        replaced = 0
         result = ''
-        for k in range(len(cmap)):
+        while replaced < len(cmap):
             ast = data.find('*', cursor)
             if ast < 0:
                 break
             result += data[cursor:ast]
             if data[ast + 1] == '*':
-                end = self._PP3RLENC[data[ast + 2]]
-                result += cmap[k:end]
+                count = self._PP3RLENC[data[ast + 2]]
+                result += cmap[replaced:replaced + count]
+                replaced += count
                 ast += 2
             else:
-                result += cmap[k]
+                result += cmap[replaced]
+                replaced += 1
             cursor = ast + 1
         self.log_debug(result)
         self.log_debug(data[cursor:])
