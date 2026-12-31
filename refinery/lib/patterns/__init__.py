@@ -601,7 +601,7 @@ class formats(_PatternEnum):
         description="Base64 encoded strings")
     base85 = alphabet(R'[-!+*()#-&^-~0-9;-Z]',
         description="Base85 encoded strings")
-    ascii85 = alphabet(R'[!-u]',
+    ascii85 = alphabet(R'[!-uz]',
         description="Ascii85 encoded strings")
     z85 = alphabet(R'[-0-9a-zA-Z.:+=^!/*?&<>()\[\]{}@%$#]',
         description="Z85 encoded strings")
@@ -619,7 +619,7 @@ class formats(_PatternEnum):
         description="Base64 encoded strings, separated by whitespace")
     base85s = alphabet(R'[-!+*()#-&^-~0-9;-Z\s]',
         description="Base85 encoded string, separated by whitespace")
-    a85s = alphabet(R'[!-u\s]',
+    a85s = alphabet(R'[!-uz\s]',
         description="Ascii85 encoded string, separated by whitespace")
     z85s = alphabet(R'[-\s0-9a-zA-Z.:+=^!/*?&<>()\[\]{}@%$#]',
         description="Z85 encoded string, separated by whitespace")
