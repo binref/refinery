@@ -15,3 +15,7 @@ class TestSHL(TestUnitBase):
         unit = self.ldu('shl', 0)
         data = B'\xAB\xCD\xEF'
         self.assertEqual(unit(data), data)
+
+    def test_shift_by_more_than_the_block_width_clears_an_incomplete_last_block(self):
+        unit = self.load('-B8', 'e:-4')
+        self.assertEqual(unit(B'ABCDEFGHIJK'), bytes(11))
