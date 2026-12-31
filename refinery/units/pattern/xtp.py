@@ -342,7 +342,7 @@ class xtp(PatternExtractor):
                     if len(hostparts[-1]) > 3:
                         prefix = '.'.join(hostparts[:-1])
                         seen_before = len(set(re.findall(
-                            fR'{prefix}(?:\.\w+)+'.encode('ascii'), data)))
+                            FR'{re.escape(prefix)}(?:\.\w+)+'.encode('ascii'), data)))
                         if seen_before > 2:
                             self.log_debug(F'excluding indicator that was already seen: {text}')
                             return None
