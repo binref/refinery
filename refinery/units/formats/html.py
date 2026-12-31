@@ -168,14 +168,14 @@ class xthtml(XMLToPathExtractorUnit):
         html = HTMLTreeParser()
         html.feed(text)
         root = html.tos
-        root.reindex()
-
-        meta = metavars(data)
-        path = self._make_path_builder(meta, root)
 
         while root.parent:
             self.log_info(F'tag was not closed: {root.tag}')
             root = root.parent
+
+        root.reindex()
+        meta = metavars(data)
+        path = self._make_path_builder(meta, root)
 
         while len(root.children) == 1:
             child, = root.children

@@ -82,3 +82,15 @@ class TestHTMLExtractor(TestUnitBase):
         self.assertEqual(str(path),
             'html/20.alertset/alertdisplay/daid/html/body/a/1.form/select/option/option/option/option/option/option')
         self.assertEqual(len(test), 1127)
+
+    def test_paths_of_siblings_do_not_depend_on_the_last_tag_of_the_document(self):
+        for document in (
+            B'<p>a</p><p>b</p><hr>',
+            B'<p>a</p><p>b</p><hr>\n',
+        ):
+            self.assertEqual(document | self.load(list=True) | [str], ['html', 'html/1.p', 'html/2.p', 'html/hr'])
+        document = B'<html><body><p>a</p><p>b</p><div>unclosed'
+        self.assertEqual(
+            document | self.load(list=True) | [str],
+            ['html', 'html/body', 'html/body/1.p', 'html/body/2.p', 'html/body/div'],
+        )
