@@ -34,7 +34,7 @@ class urlfix(Unit):
         parsed = urlparse(data.decode(self.codec))
         if not parsed.scheme or not parsed.netloc:
             return None
-        query_dict = {key: unquote(value) for key, value in parse_qsl(parsed.query)}
+        query_dict = dict(parse_qsl(parsed.query))
         query_string = '&'.join(F'{key}={quote(value)}' for key, value in query_dict.items())
         replacements = dict(
             netloc=parsed.netloc.lower(),
