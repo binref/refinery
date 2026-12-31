@@ -7,9 +7,8 @@ class shl(BinaryOperation):
     """
     Shift the bits of each block left, filling with zero bits.
     """
-    @staticmethod
-    def operate(a, b):
-        return a << b
+    def operate(self, a, b):
+        return a << b if b < self.fbits else 0
 
     @staticmethod
     def inplace(a, b):
