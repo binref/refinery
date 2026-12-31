@@ -278,3 +278,23 @@ class TestPhpParserStmt(TestBase):
         method = node.members[0]
         self.assertIsInstance(method, PhpClassMethod)
         self.assertEqual(method.params[0].readonly, True)
+
+    def test_class_member_that_reads_no_token_is_an_error(self):
+        script = PhpParser('<?php class A { 1 }').parse()
+        node, = script.body
+        self.assertIsInstance(node, PhpClass)
+        self.assertEqual(node.members, [])
+        self.assertIn('1', [e.text for e in script.errors])
+
+    def test_trait_adaptation_that_reads_no_token_is_an_error(self):
+        script = PhpParser('<?php class A { use T { 1 } }').parse()
+        node, = script.body
+        self.assertIsInstance(node, PhpClass)
+        use, = node.members
+        self.assertIsInstance(use, PhpTraitUse)
+        self.assertEqual(use.adaptations, [])
+        self.assertIn('1', [e.text for e in script.errors])
+
+    def test_anonymous_class_without_body_terminates_with_errors(self):
+        script = PhpParser('<?php new class() ?: 1;').parse()
+        self.assertTrue(script.errors)

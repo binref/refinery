@@ -1144,13 +1144,13 @@ class PhpParser:
             mark = self._index
             comments = self._trivia.pop(self._index, None)
             member = self._parse_class_member()
-            if member is not None:
+            if self._index == mark:
+                tok = self._advance()
+                self._error(tok, 'unexpected token')
+            elif member is not None:
                 if comments:
                     member.leading_comments[:0] = comments
                 members.append(member)
-            elif self._index == mark:
-                tok = self._advance()
-                self._error(tok, 'unexpected token')
         trailing = self._trivia.pop(self._index, None)
         if trailing and members:
             members[-1].leading_comments.extend(trailing)
@@ -1186,7 +1186,13 @@ class PhpParser:
         if self._at(K.LBRACE):
             self._advance()
             while not self._at(K.RBRACE, K.EOF):
-                adaptations.append(self._parse_trait_adaptation())
+                mark = self._index
+                adaptation = self._parse_trait_adaptation()
+                if self._index == mark:
+                    tok = self._advance()
+                    self._error(tok, 'unexpected token')
+                else:
+                    adaptations.append(adaptation)
             self._expect(K.RBRACE)
         else:
             self._eat(K.SEMICOLON)
