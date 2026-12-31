@@ -534,6 +534,11 @@ class TestOleFile(unittest.TestCase):
         self.assertIn('Unicode', props[10])
         self.assertIn('\xe9', props[10])
 
+    def test_extra_lpwstr_property_keeps_final_latin1_character(self):
+        ole = OleFile(TestOleSamples.EXTRA_TYPES)
+        props = ole.getproperties('\x05ExtraTypes')
+        self.assertEqual(props[10], 'Unicode \xe9\xe8\xea test')
+
 
 class TestOleUtilities(unittest.TestCase):
 

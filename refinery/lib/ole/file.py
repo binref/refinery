@@ -1225,8 +1225,7 @@ def _parse_basic_property(
         length = _i32(data, offset) * 2
         if (end := so + length) > len(data):
             length = len(data) - so
-        raw = _remove_trailing_nullbytes(data[so:end])
-        return codecs.decode(raw, 'utf-16-le', errors='replace').rstrip('\x00')
+        return codecs.decode(data[so:end], 'utf-16-le', errors='replace').rstrip('\x00')
 
     if vt == VT_FILETIME:
         if offset + 8 > len(data):
