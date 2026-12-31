@@ -66,12 +66,9 @@ class rex(SingleRegexTransformUnit, PatternExtractor, docs=(
             else:
                 def transformation(match: RefinedMatch, _spec=spec):
                     used = set()
-                    symb = match.groupdict()
-                    args = match.grouplist()
+                    symb = match.groupdict(B'')
+                    args = match.grouplist(B'')
                     symb[_FORWARD_VAR] = wrap
-                    for key, value in list(symb.items()):
-                        if value is None:
-                            symb[key] = B''
                     item = meta.format(_spec, self.codec, args, symb, used=used)
                     assert not isinstance(item, str)
                     used.update(key for key, value in symb.items() if not value)

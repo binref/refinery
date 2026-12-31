@@ -146,3 +146,9 @@ class TestRegexSubstitution(TestUnitBase):
         self.assertListEqual((pl | str).split(), list('CGHDFA'))
         pl = self.load_pipeline('emit CGH DFA [| resub -n . {0}\\\\n ]')
         self.assertListEqual((pl | str).split(), list('CGHDFA'))
+
+    def test_group_without_match_substitutes_empty_string(self):
+        self.assertEqual(B'ac and abc' | self.load(R'a(b)?c', '[{1}]') | str, '[] and [b]')
+
+    def test_named_group_without_match_substitutes_empty_string(self):
+        self.assertEqual(B'ac and abc' | self.load(R'a(?P<x>b)?c', '[{x}]') | str, '[] and [b]')

@@ -48,12 +48,12 @@ class RefinedMatch:
                 _map[index] = index + delta
             delta += 1
 
-    def grouplist(self):
+    def grouplist(self, default=None):
         g = self._match.group
-        return [g(k) for k in self._mapped_index.values()]
+        return [default if (value := g(k)) is None else value for k in self._mapped_index.values()]
 
-    def groupdict(self):
-        groupdict = self._match.groupdict()
+    def groupdict(self, default=None):
+        groupdict = self._match.groupdict(default)
         for key in self._ignored_keys:
             del groupdict[key]
         return groupdict

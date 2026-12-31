@@ -42,8 +42,8 @@ class resub(SingleRegexTransformUnit, docs=(
             r = meta.format_bin(
                 spec,
                 self.codec,
-                refined.grouplist(),
-                refined.groupdict(),
+                refined.grouplist(B''),
+                refined.groupdict(B''),
                 escaped=escaped,
             )
             self.log_debug('substitution:', repr(r), clip=True)
