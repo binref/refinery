@@ -71,10 +71,8 @@ class vigenere(Unit):
             operator = _opeator_inverse[operator]
         for letter in data:
             uppercase = not case_sensitive and letter.isupper()
-            if uppercase:
-                letter = letter.lower()
             try:
-                position = alphabet.index(letter)
+                position = alphabet.index(letter.lower() if uppercase else letter)
             except ValueError:
                 yield letter
                 if not ignore_unknown:

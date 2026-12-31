@@ -23,3 +23,7 @@ class TestVigenereCipher(TestUnitBase):
         unit = self.load('REFINERY', operator='sub', ignore_unknown=True)
         test = KADATH1.encode('utf8') | unit | str
         self.assertEqual(VKADATH, test)
+
+    def test_uppercase_letter_outside_alphabet_keeps_its_case(self):
+        unit = self.load('key')
+        self.assertEqual('ÄBC'.encode('utf8') | unit | str, 'ÄXE')
