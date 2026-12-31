@@ -147,3 +147,6 @@ class TestCarveJSON(TestUnitBase):
         self.assertListEqual(
             [result['start'] for result in results],
             [10, 10 + len(JSON_DOCUMENT) + 5])
+
+    def test_carve_lists_from_empty_input(self):
+        self.assertListEqual(B'' | self.load(all=True) | [], [])

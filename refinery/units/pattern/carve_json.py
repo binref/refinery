@@ -33,7 +33,7 @@ class JSONCarver:
             start = data.find(B'{', self.cursor)
             if not self.dictonly:
                 start_list = data.find(B'[', self.cursor)
-                start_dict = start % len(data)
+                start_dict = len(data) if start < 0 else start
                 if start_dict > start_list >= 0:
                     start = start_list
             if start < self.cursor:
