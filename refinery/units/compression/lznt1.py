@@ -148,9 +148,9 @@ class lznt1(Unit):
                 raise RefineryPartialResult(str(err), partial=out.getvalue())
             offset += 2
             size = (header & 0xFFF) + 1
-            if size + 1 >= len(data):
+            if offset + size > len(data):
                 raise RefineryPartialResult(
-                    F'chunk header indicates size {size}, but only {len(data)} bytes remain.',
+                    F'chunk header indicates size {size}, but only {len(data) - offset} bytes remain.',
                     partial=out.getvalue()
                 )
             chunk = data[offset:offset + size]
