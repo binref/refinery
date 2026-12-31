@@ -24,3 +24,12 @@ class TestSalsa(TestUnitBase):
         for d, g in zip(data, goal):
             test = d | self.ldu('xsalsa', key=key, nonce=nonce) | bytes
             self.assertEqual(test, g)
+
+    def test_16_byte_key_agrees_with_pycryptodome(self):
+        from Cryptodome.Cipher import Salsa20
+        key = bytes.fromhex('2b7e151628aed2a6abf7158809cf4f3c')
+        nonce = B'REFINERY'
+        data = bytes(64)
+        goal = Salsa20.new(key=key, nonce=nonce).encrypt(data)
+        test = data | self.ldu('salsa', key=key, nonce=nonce) | bytes
+        self.assertEqual(test, goal)
