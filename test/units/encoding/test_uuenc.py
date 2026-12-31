@@ -1,3 +1,5 @@
+from refinery.lib.exceptions import RefineryPartialResult
+
 from .. import TestUnitBase
 from ..compression import KADATH1, KADATH2
 
@@ -93,3 +95,20 @@ class TestUUEncDecoder(TestUnitBase):
         dec = -self.load()
         reencoded = decoded | dec | bytes
         self.assertEqual(reencoded.splitlines()[0], b'begin 666 greeting.txt')
+
+    def test_text_before_the_header_is_ignored(self):
+        data = b'\n'.join([b'junk', b'begin 644 a', b'#86)C', b'`', b'end', b''])
+        self.assertEqual(data | self.load() | bytes, b'abc')
+
+    def test_input_without_end_marker_is_a_partial_result(self):
+        complete = _uuencoded(b'a') | self.load() | bytes
+        truncated = _uuencoded(b'a').removesuffix(b'end\n')
+        with self.assertRaises(RefineryPartialResult):
+            truncated | self.load() | bytes
+        self.assertEqual(truncated | self.load(lenient=True) | bytes, complete)
+
+    def test_header_without_data_is_a_partial_result(self):
+        for data in (b'begin 644 a', b'begin 644 a\n`\n'):
+            with self.assertRaises(RefineryPartialResult):
+                data | self.load() | bytes
+            self.assertEqual(data | self.load(lenient=True) | bytes, b'')
