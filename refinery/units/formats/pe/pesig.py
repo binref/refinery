@@ -21,6 +21,8 @@ class pesig(Unit):
         view = memoryview(data)
         pe = lief.load_pe_fast(view)
         security = pe.data_directory(lief.PE.DataDirectory.TYPES.CERTIFICATE_TABLE)
+        if security is None:
+            raise ValueError('IMAGE_DIRECTORY_ENTRY_SECURITY is missing.')
         self.log_info(F'signature offset: 0x{security.rva:08X}')
         self.log_info(F'signature length: 0x{security.size:08X}')
         if security.rva == 0 or security.size == 0:
