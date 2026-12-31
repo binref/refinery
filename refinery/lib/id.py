@@ -704,6 +704,14 @@ def is_likely_pe_dotnet(data: buf):
     return True
 
 
+_REG_TEXT_HEADER = 'Windows Registry Editor Version'
+_REG_TEXT_HEADERS = (
+    _REG_TEXT_HEADER.encode('ascii'),
+    _REG_TEXT_HEADER.encode('utf-16le'),
+    codecs.BOM_UTF16_LE + _REG_TEXT_HEADER.encode('utf-16le'),
+)
+
+
 @_structural_check
 def get_reg_export_type(data: buf):
     """
@@ -711,7 +719,7 @@ def get_reg_export_type(data: buf):
     """
     if data[:4] == b'regf':
         return Fmt.REG_HIVE
-    if data[:31] == b'Windows Registry Editor Version':
+    if any(data[:len(header)] == header for header in _REG_TEXT_HEADERS):
         return Fmt.REG_TEXT
 
 
