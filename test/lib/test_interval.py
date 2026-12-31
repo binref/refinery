@@ -5,6 +5,12 @@ from .. import TestBase
 
 class TestIntervalUnion(TestBase):
 
+    def test_int_interval_that_contains_an_existing_one_keeps_its_full_length(self):
+        iu = IntIntervalUnion()
+        iu.addi(10, 10)
+        iu.addi(0, 100)
+        self.assertEqual(list(iu), [(0, 100)])
+
     def test_merging_int(self):
         # [00][01][02][03][04][05][06][07][08][09][10][11][12]
         #         [--I3--][----I1----][----I2----]

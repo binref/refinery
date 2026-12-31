@@ -246,7 +246,7 @@ class IntIntervalUnion(IntervalUnion[int, int]):
         return value
 
     def extend(self, start: int, value: int, new_delta: int, new_value: int) -> int:
-        self._values[start] = value = value + new_value - new_delta
+        self._values[start] = value = max(value, value + new_value - new_delta)
         return value
 
 
