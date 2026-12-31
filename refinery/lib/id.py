@@ -1135,8 +1135,8 @@ def get_microsoft_format(data: buf):
         return None
     if buffer_contains(data, b'\xE4\x52\x5C\x7B\x8C\xD8\xA7\x4D\xAE\xB1\x53\x78\xD0\x29\x96\xD3'):
         return Fmt.ONE
-    if buffer_contains(data, b'_\0_\0s\0u\0b\0s\0t\0g\01\0.\00\0_\0'):
-        # __substg1._
+    if buffer_contains(data, b'_\0_\0s\0u\0b\0s\0t\0g\x001\0.\x000\0_\0'):
+        # __substg1.0_
         return Fmt.MSG
     if buffer_contains(data, b'_\0_\0n\0a\0m\0e\0i\0d\0_\0v\0e\0r\0s\0i\0o\0n\0'):
         # __nameid_version

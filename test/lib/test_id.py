@@ -133,6 +133,11 @@ class TestIDLib(TestBase):
         result = idlib.get_structured_data_type(data)
         self.assertEqual(result, idlib.Fmt.PE32GUI)
 
+    def test_compound_file_with_only_outlook_property_streams_is_a_message(self):
+        ole = B'\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1' + bytes(600)
+        data = ole + '__substg1.0_3701000D'.encode('utf-16le') + bytes(100)
+        self.assertEqual(idlib.get_microsoft_format(data), idlib.Fmt.MSG)
+
     def test_macho_detection(self):
         data = self.download_sample('6c121f2b2efa6592c2c22b29218157ec9e63f385e7a1d7425857d603ddef8c59')
         result = idlib.get_structured_data_type(data)
