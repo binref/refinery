@@ -1660,6 +1660,13 @@ class TestBatchEmulator(TestBase):
         tokens = list(lexer.tokens(0))
         self.assertIn(Ctrl.Label, tokens)
 
+    def test_tilde_modifier_alone_strips_quotes_of_argument(self):
+        state = BatchState()
+        state.name = 't.bat'
+        state.command_line = '"arg" two'
+        bat = BatchEmulator('echo [%~1] [%1] [%~0] [%~2]\n', state)
+        self.assertEqual(list(bat.emulate_commands()), ['echo [arg] ["arg"] [t.bat] [two]'])
+
 
 class TestBatchUtil(TestBase):
 
