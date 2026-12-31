@@ -1,3 +1,5 @@
+import base64
+
 from ... import TestUnitBase
 
 
@@ -22,3 +24,14 @@ class TestTarFileExtractor(TestUnitBase):
             {B'Refinery!', B'Binary Refinery!'},
             {bytes(c) for c in self.load('*sub/*').process(data)}
         )
+
+    def test_member_with_a_time_before_1970_does_not_stop_the_extraction(self):
+        data = base64.b64decode(
+            'H4sIAAiDNmsAA+3WQQrCMBAF0K49xVxAnTFNunLv0isUm2IXVUgj5DDeVVOFFopQUJMgzttkV34Z/iR1Yzq7ss5m4SCiUgr6'
+            '05uePQkkBUmJJPICkLwiAwyYaXDpbGl8lE+/M/25H1H3808dgiWzL91Ol5U2604fzqcqxCqY7T8pGHcB+v77XSAycN8O8sqf'
+            '959yaG3T6u2SEBep07DYwrV+NH//K7gNrr7/MkfB938Mz/mnTsFSscfGBK7/W+9/3HD/Y3jMP3UIxhhj0d0BHUATggAUAAA='
+        )
+        chunks = data | self.load() | []
+        self.assertEqual([str(chunk['path']) for chunk in chunks], ['first.txt', 'second.txt', 'third.txt'])
+        self.assertEqual([bytes(chunk) for chunk in chunks], [B'first', B'second', B'third'])
+        self.assertEqual(str(chunks[0]['date']), '2026-12-31 16:29:27')
