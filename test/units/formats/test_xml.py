@@ -66,3 +66,9 @@ class TestXMLUnpacker(TestUnitBase):
 
         pipe = self.load_pipeline('xtxml docVars/10* [| eat val ]| hex | wshenc | carve -dn5 string [| dedup | pop k | swap k | hex | xor var:k ]| xtp url')
         self.assertEqual(data | pipe | str, 'http'':/''/trust-certificate''.net')
+
+    def test_element_followed_by_text_is_extracted_without_that_text(self):
+        self.assertEqual(
+            B'<a><b><c>1</c></b>tail</a>' | self.load('a/b') | bytes,
+            B'<a><b><c>1</c></b></a>' | self.load('a/b') | bytes,
+        )
