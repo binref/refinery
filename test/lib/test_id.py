@@ -133,6 +133,12 @@ class TestIDLib(TestBase):
         result = idlib.get_structured_data_type(data)
         self.assertEqual(result, idlib.Fmt.PE32GUI)
 
+    def test_iso_base_media_brands_are_mp4(self):
+        for brand in (B'isom', B'MSNV', B'mp42'):
+            data = B'\0\0\0\x20ftyp' + brand + B'\0\0\x02\0isomiso2avc1mp41' + bytes(64)
+            with self.subTest(brand=brand):
+                self.assertEqual(idlib.get_media_format(data), idlib.Fmt.MP4)
+
     def test_macho_detection(self):
         data = self.download_sample('6c121f2b2efa6592c2c22b29218157ec9e63f385e7a1d7425857d603ddef8c59')
         result = idlib.get_structured_data_type(data)
