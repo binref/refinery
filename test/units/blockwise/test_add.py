@@ -21,3 +21,8 @@ class TestAdd(TestUnitBase):
             add(b'\x01\x02\x03\x04\x05'),
             b'\xFF\x00\x01\x02\x03'
         )
+    def test_negative_argument_without_block_size_is_added_without_warnings(self):
+        with self.load_logged('e:-1') as (add, log):
+            result = B'ABCDEFGHIJ' | add | bytes
+        self.assertEqual(result, B'@ABCDEFGHI')
+        self.assertEqual(log, [])

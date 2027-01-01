@@ -497,8 +497,7 @@ class BinaryOperationWithAutoBlockAdjustment(BinaryOperation, abstract=True):
                     length += int(bool(r))
                     self.log_info(F'setting block size to {length} based on the argument bit size')
                     self._blocksize = length
-            else:
-                it &= self.fmask
+            it &= self.fmask
         return it, masked
 
     @property
