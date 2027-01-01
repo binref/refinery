@@ -231,7 +231,8 @@ class xtp(PatternExtractor):
         return True
 
     def _check_match(self, data: memoryview | bytes | bytearray, pos: int, name: str, value: bytes):
-        term = self._BRACKETING.get(data[pos - 1], None)
+        preceding = data[pos - 1] if pos > 0 else None
+        term = self._BRACKETING.get(preceding, None)
         text = value.decode(self.codec)
         if term:
             pos = value.find(term)
@@ -308,7 +309,7 @@ class xtp(PatternExtractor):
                 indicators.domain.name,
                 indicators.subdomain.name
             }:
-                if data[pos - 1] in b'/\\' and self.args.filter >= 2:
+                if preceding is not None and preceding in b'/\\' and self.args.filter >= 2:
                     return None
                 hostparts = host.split('.')
                 if self.args.filter >= 2:

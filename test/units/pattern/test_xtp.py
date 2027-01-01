@@ -251,3 +251,11 @@ class TestPatternExtractor(TestUnitBase):
         unit = self.load('ipv4', filter=2)
         hits = data | unit | []
         self.assertEqual(len(hits), 0)
+
+    def test_url_at_start_is_not_cut_by_last_byte_of_data(self):
+        data = B'http://evil-site.com/a)b ('
+        self.assertListEqual(data | self.load('url') | [str], ['http://evil-site.com/a)b'])
+
+    def test_domain_at_start_is_not_filtered_by_last_byte_of_data(self):
+        data = B'evil-site.com is at the start and a slash at the end /'
+        self.assertListEqual(data | self.load('domain', filter=2) | [str], ['evil-site.com'])
