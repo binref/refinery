@@ -3,21 +3,21 @@ from __future__ import annotations
 import re
 
 from inspect import getdoc as multiline
-from refinery.lib.patterns import indicators, formats
+from refinery.lib.patterns import defanged, indicators, formats
 
 from .. import TestBase
 
 
 class RegexTextBase(TestBase):
 
-    def assertMatches(self, pattern: indicators | formats, _string: str):
+    def assertMatches(self, pattern: indicators | formats | defanged, _string: str):
         for conv, string in ((str, _string), (bytes, _string.encode('latin1'))):
             self.assertTrue(re.fullmatch(conv(pattern), string),
                 msg=F'The string "{string}" did not match the pattern {pattern.name} as {conv.__name__}')
             self.assertListEqual([string], [match[0] for match in re.finditer(conv(pattern), string)],
                 msg=F'The string "{string}" not recovered by pattern {pattern.name} as {conv.__name__}')
 
-    def assertNoMatch(self, pattern: indicators | formats, _string: str):
+    def assertNoMatch(self, pattern: indicators | formats | defanged, _string: str):
         for conv, string in ((str, _string), (bytes, _string.encode('latin1'))):
             self.assertIsNone(re.fullmatch(conv(pattern), string),
                 msg=F'The string "{string}" should not match the pattern {pattern.name} as {conv.__name__}')
@@ -119,3 +119,13 @@ class TestFormats(RegexTextBase):
         self.assertNoMatch(formats.vbaint, '&O')
         self.assertMatches(formats.vbaint, '&O0')
         self.assertMatches(formats.vbaint, '&O777')
+
+
+class TestDefanged(RegexTextBase):
+
+    def test_host_with_defanged_dots(self):
+        self.assertMatches(defanged.host, 'www(.)example(.)com')
+
+    def test_host_with_other_characters_in_parentheses(self):
+        self.assertNoMatch(defanged.host, 'www(x)example(y)com')
+        self.assertNoMatch(defanged.host, 'func(a)name(b)info')
