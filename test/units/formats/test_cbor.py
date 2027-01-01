@@ -282,3 +282,9 @@ class TestCBORDecoder(TestUnitBase):
         self.assertEqual(
             self._decode('bf6346756ef563416d7421ff'),
             {'Fun': True, 'Amt': -2})
+
+    def test_digest_option_shows_the_hash_of_a_byte_string(self):
+        self.assertEqual(
+            self._decode('41ff', digest='sha256'),
+            'a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89',
+        )
