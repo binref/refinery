@@ -613,7 +613,7 @@ class formats(_PatternEnum):
         description="hexadecimal strings")
     base16 = alphabet(R'[0-9A-F]{2}', token_size=2,
         description="uppercase hexadecimal strings")
-    base16s = tokenize(R'[0-9a-fA-F]+', R'\s*', bound='',
+    base16s = pattern(R'[0-9a-fA-F](?:\s*[0-9a-fA-F])+',
         description="hexadecimal strings")
     base64s = alphabet(R'[-\s\w\+/]', suffix=R'(?:={0,3})?', suffix_max=3,
         description="Base64 encoded strings, separated by whitespace")

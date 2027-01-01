@@ -119,3 +119,8 @@ class TestFormats(RegexTextBase):
         self.assertNoMatch(formats.vbaint, '&O')
         self.assertMatches(formats.vbaint, '&O0')
         self.assertMatches(formats.vbaint, '&O777')
+
+    def test_base16s_rejects_a_long_hex_string_followed_by_another_character(self):
+        self.assertNoMatch(formats.base16s, 'a' * 5000 + '!')
+        self.assertMatches(formats.base16s, 'a' * 5000)
+        self.assertMatches(formats.base16s, 'ab cd\nef')
