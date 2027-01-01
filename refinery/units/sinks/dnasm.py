@@ -43,7 +43,7 @@ class dnasm(DotnetDisassemblerUnit):
     def process(self, data):
         meta = metavars(data)
         r = re.compile(r't[0-9a-f]+', re.IGNORECASE)
-        self._output_factory.extend_token_labels({int(k[1:], 16): v for k, v in meta.items() if r.match(k)})
+        self._output_factory.extend_token_labels({int(k[1:], 16): v for k, v in meta.items() if r.fullmatch(k)})
         until = str(self.args.until or '').lower()
 
         max_line_length = 0
