@@ -1660,6 +1660,20 @@ class TestBatchEmulator(TestBase):
         tokens = list(lexer.tokens(0))
         self.assertIn(Ctrl.Label, tokens)
 
+    def test_for_f_body_may_create_files(self):
+        @emulate
+        class bat:
+            '''
+            echo one> a.txt
+            for /f %%a in (a.txt) do echo two> b.txt
+            '''
+        bat.execute()
+        self.assertEqual(bat.state.ingest_file('b.txt'), 'two\r\n')
+
+    def test_for_variable_named_backslash(self):
+        bat = BatchEmulator('for %%\\ in (a) do for %%i in (b) do echo %%\\%%i\n')
+        self.assertEqual(list(bat.emulate_commands()), ['echo ab'])
+
 
 class TestBatchUtil(TestBase):
 
