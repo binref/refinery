@@ -593,6 +593,14 @@ class TestDotNetSignatures(TestBase):
         self.assertIsInstance(sig.field_type, ArrayTypeSig)
         self.assertEqual(sig.field_type.lower_bounds, [-1])
 
+    def test_array_name_has_one_comma_less_than_its_rank(self):
+        two = parse_signature(bytes.fromhex('061408020000'))
+        three = parse_signature(bytes.fromhex('061408030000'))
+        self.assertIsInstance(two, FieldSig)
+        self.assertIsInstance(three, FieldSig)
+        self.assertEqual(two.field_type.name, 'Int32[,]')
+        self.assertEqual(three.field_type.name, 'Int32[,,]')
+
     def test_vararg_sentinel_param_count(self):
         sig = parse_signature(bytes.fromhex('05020108410E'))
         self.assertIsInstance(sig, MethodSig)
