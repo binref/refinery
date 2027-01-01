@@ -437,6 +437,8 @@ def get_pe_type(data: buf):
     nt = int.from_bytes(nt, 'little')
     if data[nt:nt + 4] != B'PE\0\0':
         return None
+    if len(data) < nt + 0x18:
+        return None
     arch = data[nt + 4:nt + 6]
     if arch == B'\x4C\x01':
         dll = Fmt.PE32DLL
@@ -1304,6 +1306,8 @@ def get_image_format(data: buf):
     match.
     """
     if data[:4] == B'\0\0\x01\0':
+        if len(data) < 14:
+            return None
         count = int.from_bytes(data[4:6], 'little')
         if not 1 <= count <= 100:
             return None
@@ -1317,6 +1321,8 @@ def get_image_format(data: buf):
         return Fmt.ICO
 
     if data[:3] == B'\xFF\xD8\xFF':
+        if len(data) < 4:
+            return None
         if data[3] in (0xDB, 0xEE, 0xE0):
             return Fmt.JPG
         if data[3] == 0xE1 and data[6:12] == B'Exif\0\0':
@@ -1430,7 +1436,7 @@ def get_serialization_format(data: buf):
         return Fmt.PLIST
     if data[:4] == B'\xAC\xED\x00\x05':
         return Fmt.S_JAV
-    if data[:17] == B'\0\01\0\0\0\xFF\xFF\xFF\xFF\x01\0\0\0\0\0\0\0':
+    if data[:17] == B'\0\01\0\0\0\xFF\xFF\xFF\xFF\x01\0\0\0\0\0\0\0' and len(data) > 17:
         if data[17] in range(18) or data[17] in range(0x14, 0x17):
             return Fmt.S_DOT
 

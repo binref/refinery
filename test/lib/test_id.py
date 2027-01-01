@@ -133,6 +133,22 @@ class TestIDLib(TestBase):
         result = idlib.get_structured_data_type(data)
         self.assertEqual(result, idlib.Fmt.PE32GUI)
 
+    def test_pe_truncated_inside_the_file_header_is_not_identified(self):
+        data = self.download_sample('ff4ef0ee0915af58ea1388f72730c63c746856a64760e17e4fcdfc559a8b4555')
+        nt = int.from_bytes(data[0x3C:0x3E], 'little')
+        truncated = data[:nt + 0x10]
+        self.assertIsNone(idlib.get_pe_type(truncated))
+        self.assertFalse(idlib.is_likely_pe(truncated))
+        self.assertIsNone(idlib.get_structured_data_type(truncated))
+
+    def test_truncated_image_headers_are_not_identified(self):
+        self.assertIsNone(idlib.get_image_format(B'\0\0\x01\0\x01\0\x10\x10'))
+        self.assertIsNone(idlib.get_image_format(B'\xFF\xD8\xFF'))
+
+    def test_truncated_dotnet_serialization_header_is_not_identified(self):
+        data = B'\0\x01\0\0\0\xFF\xFF\xFF\xFF\x01\0\0\0\0\0\0\0'
+        self.assertIsNone(idlib.get_serialization_format(data))
+
     def test_macho_detection(self):
         data = self.download_sample('6c121f2b2efa6592c2c22b29218157ec9e63f385e7a1d7425857d603ddef8c59')
         result = idlib.get_structured_data_type(data)
