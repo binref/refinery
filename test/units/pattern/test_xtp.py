@@ -251,3 +251,7 @@ class TestPatternExtractor(TestUnitBase):
         unit = self.load('ipv4', filter=2)
         hits = data | unit | []
         self.assertEqual(len(hits), 0)
+
+    def test_unc_share_root_is_not_excluded_as_date_format(self):
+        data = BR'\\server\share'
+        self.assertListEqual(data | self.load('path', filter=1) | [str], [R'\\server\share'])

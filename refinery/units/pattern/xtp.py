@@ -396,7 +396,7 @@ class xtp(PatternExtractor):
                 date_likeness = sum(1
                     for t in ['yyyy', 'yy', 'mm', 'dd', 'hh', 'ss']
                     if t in path.parts or t.upper() in path.parts)
-                if len(value) < 20 and date_likeness >= all_parts - 1:
+                if len(value) < 20 and 0 < date_likeness >= all_parts - 1:
                     self.log_info(F'excluding path that looks like a date format: {text}', clip=True)
                     return None
             if self.args.filter >= 2:
