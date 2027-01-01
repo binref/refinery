@@ -49,6 +49,6 @@ class jamv(Unit):
             if name in meta:
                 self.log_warn('overwriting duplicate variable:', name, clip=True)
             meta[name] = chunk
-        if head:
+        if head is not None:
             head.temp = meta
             yield head
