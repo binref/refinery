@@ -50,6 +50,10 @@ class TestIDLib(TestBase):
         self.assertListEqual(mismatches, [],
             msg=F'the following pyc magics were not matches:\n{errors}')
 
+    def test_pyc_magic_requires_a_version_number_before_the_line_break(self):
+        self.assertIsNone(idlib.PycMagicPattern.fullmatch(B'\r\n'))
+        self.assertIsNone(idlib.PycMagicPattern.search(B'hello\r\nworld'))
+
     def test_buffer_containment(self):
         base = bytearray(range(20, 100))
         view = memoryview(base)
