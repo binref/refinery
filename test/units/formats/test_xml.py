@@ -98,6 +98,15 @@ class TestXMLUnpacker(TestUnitBase):
         data = B'<r><a k="x"/><b k="y"/></r>'
         self.assertEqual(data | self.load(list=True, format='{tag}-{k}') | [str], ['r', 'r/a-x', 'r/b-y'])
 
+    def test_an_element_without_the_attribute_in_the_path_format_is_named_by_its_tag(self):
+        for name in ('id', 'type', 'key'):
+            with self.subTest(name=name):
+                data = F'<r><a {name}="x"/><b/></r>'.encode()
+                self.assertEqual(
+                    data | self.load(list=True, format=F'{{tag}}-{{{name}}}') | [str],
+                    ['r', 'r/a-x', 'r/b'],
+                )
+
     def test_elements_with_the_same_formatted_name_are_numbered_on_every_level(self):
         data = B'<r><a k="v"><c/><c/></a><b k="v"><c/></b></r>'
         self.assertEqual(data | self.load(list=True, format='{k}') | [str], [

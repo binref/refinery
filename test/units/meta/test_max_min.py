@@ -103,3 +103,10 @@ class TestMinMax(TestMetaBase):
     def test_min_evaluates_key_expression(self):
         pl = L('emit c aaa bb [| min size+0 ]')
         self.assertEqual(pl(), b'c')
+
+    def test_chunk_without_the_variable_is_never_picked_over_one_that_has_it(self):
+        for name in ('type', 'kind'):
+            for unit, goal in {'max': b'cc', 'min': b'b'}.items():
+                with self.subTest(unit=unit, name=name):
+                    pl = L(F'emit aaaa b cc [| scope 1: | put {name} size | scope : | {unit} {name} ]')
+                    self.assertEqual(pl(), goal)

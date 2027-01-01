@@ -338,10 +338,10 @@ class TestSimpleInvertible(TestUnitBase):
             emit.run()
         self.assertEqual(out.buffer.getvalue(), b'ABC')
 
-    def test_regression_empty_chunk_unpack(self):
-        pl = PL('emit X [| struct {x:B} {bin} ]')
-        # annoying, but by design
-        self.assertEqual(pl(), B'<built-in function bin>')
+    def test_format_that_is_only_the_name_of_a_python_builtin_requires_a_variable(self):
+        self.assertEqual(B'X' | self.ldu('struct', '{bin:B}', '{bin}') | bytes, B'88')
+        with self.assertRaises(KeyError):
+            B'X' | self.ldu('struct', '{x:B}', '{bin}') | None
 
 
 class TestScoping(TestUnitBase):
