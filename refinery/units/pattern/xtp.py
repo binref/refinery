@@ -6,7 +6,7 @@ from enum import Enum
 from fnmatch import fnmatch
 from ipaddress import ip_address
 from pathlib import Path
-from string import ascii_letters
+from string import ascii_letters, digits
 from urllib.parse import urlparse
 
 from refinery.lib.patterns import indicators
@@ -108,7 +108,7 @@ class xtp(PatternExtractor):
         self.args.pattern = re.compile(joined.encode(self.codec), flags=re.DOTALL)
         self.args.filter = filter
 
-    _ALPHABETIC = ascii_letters.encode('ASCII')
+    _ALPHANUMERIC = F'{ascii_letters}{digits}'.encode('ASCII')
 
     _LEGITIMATE_HOSTS = {
         'acm.org'                 : 1,
@@ -353,7 +353,7 @@ class xtp(PatternExtractor):
                 return None
             at = value.find(B'@')
             ix = 0
-            while value[ix] not in self._ALPHABETIC:
+            while value[ix] not in self._ALPHANUMERIC:
                 ix += 1
             return None if at - ix < 3 else value[ix:]
         elif name in (
