@@ -10,6 +10,7 @@ from refinery.lib.scripts.vba.model import (
     VbaCallExpression,
     VbaDateLiteral,
     VbaEmptyLiteral,
+    VbaErrorNode,
     VbaFloatLiteral,
     VbaIdentifier,
     VbaIntegerLiteral,
@@ -368,3 +369,9 @@ class TestVbaParserExpressions(TestBase):
         self.assertEqual(expr.left.value, 1)
         assert isinstance(expr.right, VbaIntegerLiteral)
         self.assertEqual(expr.right.value, 2)
+
+    def test_integer_literal_too_long_to_convert_is_kept_verbatim(self):
+        literal = '1' * 4301
+        expr = self._parse_expr(literal)
+        assert isinstance(expr, VbaErrorNode)
+        self.assertEqual(expr.text, literal)

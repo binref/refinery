@@ -102,25 +102,27 @@ class VbaLexer:
                     self.pos += 1
                 return VbaToken(VbaTokenKind.INTEGER, src[start:self.pos], start)
 
-        while self.pos < length and src[self.pos].isdigit():
+        while self.pos < length and src[self.pos].isdecimal():
             self.pos += 1
 
         is_float = False
         if self.pos < length and src[self.pos] == '.':
             next_pos = self.pos + 1
-            if next_pos < length and src[next_pos].isdigit():
+            if next_pos < length and src[next_pos].isdecimal():
                 is_float = True
                 self.pos += 1
-                while self.pos < length and src[self.pos].isdigit():
+                while self.pos < length and src[self.pos].isdecimal():
                     self.pos += 1
 
         if self.pos < length and src[self.pos] in 'eEdD':
-            is_float = True
-            self.pos += 1
-            if self.pos < length and src[self.pos] in '+-':
-                self.pos += 1
-            while self.pos < length and src[self.pos].isdigit():
-                self.pos += 1
+            exponent = self.pos + 1
+            if exponent < length and src[exponent] in '+-':
+                exponent += 1
+            if exponent < length and src[exponent].isdecimal():
+                is_float = True
+                self.pos = exponent
+                while self.pos < length and src[self.pos].isdecimal():
+                    self.pos += 1
 
         if self.pos < length and src[self.pos] in _TYPE_SUFFIXES_NO_DOLLAR:
             self.pos += 1
@@ -242,7 +244,7 @@ class VbaLexer:
                 yield tok
                 continue
 
-            if c.isdigit() or (c == '.' and self.pos + 1 < length and src[self.pos + 1].isdigit()):
+            if c.isdecimal() or (c == '.' and self.pos + 1 < length and src[self.pos + 1].isdecimal()):
                 tok = self._read_number()
                 last_was_newline = False
                 yield tok

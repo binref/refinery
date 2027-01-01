@@ -1456,13 +1456,20 @@ class VbaParser:
         if self._at(VbaTokenKind.INTEGER):
             self._advance()
             raw = tok.value
-            return VbaIntegerLiteral(value=_parse_integer_literal(raw), raw=raw, offset=offset)
+            try:
+                value = _parse_integer_literal(raw)
+            except ValueError:
+                return VbaErrorNode(text=raw, message='invalid number literal', offset=offset)
+            return VbaIntegerLiteral(value=value, raw=raw, offset=offset)
 
         if self._at(VbaTokenKind.FLOAT):
             self._advance()
             raw = tok.value
             text = raw.rstrip('%&!#@').replace('d', 'e').replace('D', 'E')
-            value = float(text)
+            try:
+                value = float(text)
+            except ValueError:
+                return VbaErrorNode(text=raw, message='invalid number literal', offset=offset)
             return VbaFloatLiteral(value=value, raw=raw, offset=offset)
 
         if self._at(VbaTokenKind.STRING):

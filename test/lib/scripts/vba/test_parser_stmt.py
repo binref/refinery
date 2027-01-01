@@ -1798,3 +1798,11 @@ class TestVbaParserStatements(TestBase):
         assert isinstance(clause, VbaElseIfClause)
         self.assertEqual(clause.offset, code.index('Else If'),
             'Two-word Else If clause offset must point at Else, not If')
+
+    def test_single_line_if_with_else_directly_after_number(self):
+        ast = self._parse('If a Then x = 2Else y = 3')
+        if_stmt, = ast.body
+        assert isinstance(if_stmt, VbaIfStatement)
+        self.assertTrue(if_stmt.single_line)
+        self.assertEqual(len(if_stmt.body), 1)
+        self.assertEqual(len(if_stmt.else_body), 1)

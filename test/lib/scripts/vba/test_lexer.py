@@ -248,3 +248,14 @@ class TestVbaLexer(TestBase):
             (VbaTokenKind.BANG, '!'),
             (VbaTokenKind.IDENTIFIER, '[First Name]'),
         ])
+
+    def test_superscript_digit_is_not_a_number(self):
+        kinds = self._token_kinds('x = ²')
+        self.assertNotIn(VbaTokenKind.INTEGER, kinds)
+        self.assertNotIn(VbaTokenKind.FLOAT, kinds)
+
+    def test_exponent_marker_without_digit_is_not_part_of_number(self):
+        self.assertEqual(self._tokens('1E')[0], (VbaTokenKind.INTEGER, '1'))
+
+    def test_else_directly_after_number_is_not_an_exponent(self):
+        self.assertEqual(self._tokens('2Else')[0], (VbaTokenKind.INTEGER, '2'))
