@@ -505,3 +505,14 @@ class TestCryptoLib(TestBase):
     def test_cipher_modes_have_identifiers(self):
         for name, mode in CIPHER_MODES.items():
             self.assertIsInstance(mode._identifier, int)
+
+    def test_unpad_empty_data_raises_value_error(self):
+        for method in (unpad_pkcs7, unpad_x923, unpad_iso7816):
+            with self.assertRaises(ValueError):
+                method(bytearray(), 16)
+
+    def test_unpad_iso7816_block_of_zeros_without_marker(self):
+        data = bytearray(B'A' * 16 + bytes(16))
+        with self.assertRaises(ValueError):
+            unpad_iso7816(data, 16)
+        self.assertEqual(data, B'A' * 16 + bytes(16))

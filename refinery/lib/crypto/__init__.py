@@ -176,6 +176,8 @@ def unpad_pkcs7(data: bytearray, block_size: int) -> None:
     """
     Remove a PKCS7 padding in-place. When an exception occurs, the data is left unchanged.
     """
+    if not data:
+        raise ValueError
     if not 1 <= (p := data[-1]) <= block_size:
         raise ValueError
     if not all(data[-k] == p for k in range(1, p + 1)):
@@ -187,6 +189,8 @@ def unpad_x923(data: bytearray, block_size: int) -> None:
     """
     Remove an ANSI x923 padding in-place. When an exception occurs, the data is left unchanged.
     """
+    if not data:
+        raise ValueError
     if not 1 <= (p := data[-1]) <= block_size:
         raise ValueError
     for k in range(2, p + 1):
@@ -199,13 +203,14 @@ def unpad_iso7816(data: bytearray, block_size: int) -> None:
     """
     Remove an ISO-7816 padding in-place. When an exception occurs, the data is left unchanged.
     """
-    for k in range(1, block_size + 1):
+    for k in range(1, min(block_size, len(data)) + 1):
         b = data[-k]
         if b == 0x80:
             del data[-k:]
             return
         if b != 0x00:
             raise ValueError
+    raise ValueError
 
 
 class Padding(str, Enum):
