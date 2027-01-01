@@ -1,5 +1,6 @@
 import inspect
 import sys
+import time
 
 from .. import TestUnitBase
 from . import errbuf, TESTBUFFER_BIN, TESTBUFFER_TXT
@@ -265,6 +266,14 @@ class TestPeek(TestUnitBase):
         lines = output.splitlines()
         self.assertTrue(lines[0].endswith('[utf8]---'))
         self.assertListEqual(lines[1:-1], ['one', '', '', 'two'])
+
+    def test_decoding_a_large_text_with_short_lines_is_fast(self):
+        data = B'one\n\n\ntwo\n' * 400_000
+        peek = self.load(stdout=True, bare=True, decode=1, gray=True, lines=5)
+        start = time.perf_counter()
+        lines = (data | peek | str).splitlines()
+        self.assertLess(time.perf_counter() - start, 5)
+        self.assertListEqual(lines[1:-1], ['one', '', '', 'two', 'one'])
 
     def test_stdout_variant(self):
         test = 0 | self.load_pipeline('emit AA BB [| peek -2 ]') | [str]

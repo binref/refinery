@@ -173,8 +173,11 @@ class peek(HexViewer):
             unprintable = {'Cc', 'Cf', 'Co', 'Cs'}
             self.log_info(F'trying to decode as {codec}.')
             decoded = codecs.decode(data, codec, errors='strict')
-            count = sum(c.isspace() or unicodedata.category(c) not in unprintable for c in decoded)
-            ratio = count / len(decoded)
+            printable = sum(
+                count for c, count in collections.Counter(decoded).items()
+                if c.isspace() or unicodedata.category(c) not in unprintable
+            )
+            ratio = printable / len(decoded)
         except UnicodeDecodeError as DE:
             self.log_info('decoding failed:', DE.reason)
             return None
@@ -186,6 +189,7 @@ class peek(HexViewer):
             return None
         decoded = decoded.splitlines(False)
         if not wrap:
+            decoded = decoded[:abs(linecount)]
             for k, line in enumerate(decoded):
                 line = line.replace('\t', '\x20\x20\x20\x20')
                 if colored_text_length(line) <= width:
@@ -199,7 +203,7 @@ class peek(HexViewer):
                     color = colorama.Fore.LIGHTRED_EX
                     reset = colorama.Style.RESET_ALL
                 decoded[k] = F'{clipped}{color}...{reset}'
-            return decoded[:abs(linecount)]
+            return decoded
         for paragraph in decoded:
             if not remaining:
                 break
