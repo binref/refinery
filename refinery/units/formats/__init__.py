@@ -24,6 +24,7 @@ from refinery.lib.meta import (
 )
 from refinery.lib.tools import HandOver, exception_to_string, get_terminal_size
 from refinery.lib.types import Callable, Iterable, NamedTuple, Param, buf, isbuffer
+from refinery.lib.wildcards import NumberedPathMatcher
 from refinery.lib.xml import XMLNodeBase
 from refinery.units import Arg, Chunk, RefineryPartialResult, RefineryPotentialUserError, Unit
 
@@ -84,25 +85,33 @@ class UnpackResult:
         """
         self.data = None
 
-    def names(self, separator: str) -> Iterator[str]:
+    def parts(self, separator: str) -> list[str | int]:
         """
-        Yields every name by which a pattern selects this item: the path, and every path that is
-        left when the numbers are removed from it one after the other, starting with the last one.
+        The parts of the path; those that are numbers which the base path does not contain are
+        integers.
         """
-        yield self.path
-        if self.path == self.base:
-            return
-        parts = self.path.split(separator)
-        names = collections.deque(self.base.split(separator))
-        numbers: list[int] = []
-        for index, part in enumerate(parts):
-            if names and names[0] == part:
-                names.popleft()
-            else:
-                numbers.append(index)
-        while numbers:
-            del parts[numbers.pop()]
-            yield separator.join(parts)
+        names = iter(self.base.split(separator))
+        name = next(names)
+        parts: list[str | int] = []
+        for part in self.path.split(separator):
+            if part == name:
+                name = next(names, None)
+            elif part.isdecimal():
+                part = int(part)
+            parts.append(part)
+        return parts
+
+    def shortened(self, separator: str) -> Iterator[str]:
+        """
+        Yields every path that is left when the numbers are removed from the path one after the
+        other, starting with the last one. A pattern that matches one of them selects this item.
+        """
+        parts = self.parts(separator)
+        texts = [str(part) for part in parts]
+        for index in reversed(range(len(parts))):
+            if isinstance(parts[index], int):
+                del texts[index]
+                yield separator.join(texts)
 
     def __init__(
         self,
@@ -146,6 +155,7 @@ class PathPattern:
         p3 = re.compile(query, re.IGNORECASE)
         self.matchers = [p1.fullmatch, p2.fullmatch, p1.search]
         self.matchers_ignoring_case = [p3.fullmatch, p2.fullmatch, p3.search]
+        self._numbered: dict[tuple[str, int, bool], NumberedPathMatcher] = {}
 
     def reach(self, path: str):
         """
@@ -171,6 +181,25 @@ class PathPattern:
         fuzzy = min(fuzzy, 2)
         matchers = self.matchers_ignoring_case if ignorecase else self.matchers
         return bool(matchers[fuzzy](path))
+
+    def selects(self, result: UnpackResult, separator: str, fuzzy: int, ignorecase: bool) -> bool:
+        """
+        Whether the pattern matches the path of the given result or one of its shortened paths.
+        """
+        if self.check(result.path, fuzzy, ignorecase):
+            return True
+        if result.path == result.base:
+            return False
+        if self.regex:
+            return any(self.check(path, fuzzy, ignorecase) for path in result.shortened(separator))
+        key = separator, fuzzy, ignorecase
+        try:
+            matcher = self._numbered[key]
+        except KeyError:
+            query = (self.query, F'*{self.query}', F'*{self.query}*')[fuzzy]
+            matcher = NumberedPathMatcher(query, separator, ignorecase and fuzzy != 1)
+            self._numbered[key] = matcher
+        return matcher.matches(result.parts(separator))
 
     def __repr__(self):
         return F'<PathPattern:{"".join(self.stops) or "RE"}>'
@@ -309,16 +338,16 @@ class PathExtractorUnit(Unit, abstract=True):
 
     def _select(self, pattern: PathPattern, candidates: list[_Selectable]) -> list[UnpackResult]:
         """
-        Returns the results that the given pattern matches by one of their names. If the pattern
-        matches nothing and neither exact nor fuzzy matching is configured, its fuzziness is
-        increased until at least one result matches.
+        Returns the results that the given pattern selects. If the pattern selects nothing and
+        neither exact nor fuzzy matching is configured, its fuzziness is increased until it selects
+        at least one result.
         """
         matches = []
         separator = self._get_path_separator()
         for fuzzy in range(min(self.args.fuzzy, 2), 3):
             matches = [
                 result for result, ignorecase in candidates
-                if any(pattern.check(name, fuzzy, ignorecase) for name in result.names(separator))
+                if pattern.selects(result, separator, fuzzy, ignorecase)
             ]
             if matches or self.args.exact or self.args.fuzzy:
                 break

@@ -1,7 +1,7 @@
 import inspect
 
 from .. import TestUnitBase
-from ... import fastest_processor_time, todo
+from ... import backlog, fastest_processor_time
 
 from refinery.lib.frame import Chunk
 
@@ -182,11 +182,24 @@ class TestHTMLExtractor(TestUnitBase):
         unit = self.load('pages/1/html/p', join_path=True, exact=True, list=True)
         self.assertEqual(document | unit | [str], ['pages/1/html/p/1', 'pages/1/html/p/2'])
 
-    @todo
-    def test_a_pattern_without_a_match_is_answered_within_a_second_for_deeply_nested_repeated_elements(self):
+    def test_patterns_are_answered_within_a_second_for_deeply_nested_repeated_elements(self):
+        document = B'<html>' + B'<p></p><p>x' * 400 + B'<i></i></html>'
+        for pattern, count in {
+            'nothing'       : 0,
+            'p/2/p/2/p/3'   : 0,
+            'p/*/i'         : 1,
+            'p/2/p/2/p/2/p' : 794,
+        }.items():
+            with self.subTest(pattern=pattern):
+                unit = self.load(pattern, list=True)
+                self.assertEqual(len(document | unit | []), count)
+                self.assertLess(fastest_processor_time([lambda: document | unit | []]), 1)
+
+    @backlog
+    def test_regular_expressions_are_answered_within_a_second_for_deeply_nested_repeated_elements(self):
         document = B'<html>' + B'<p></p><p>x' * 400 + B'</html>'
-        unit = self.load('nothing', list=True)
-        self.assertLess(fastest_processor_time([lambda: document | unit | [str]]), 1)
+        unit = self.load('nothing', list=True, regex=True)
+        self.assertLess(fastest_processor_time([lambda: document | unit | []]), 1)
 
     def test_an_attribute_named_tag_does_not_name_the_element(self):
         document = B'<html><p tag="x">a</p></html>'
