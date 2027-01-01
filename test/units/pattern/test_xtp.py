@@ -251,3 +251,7 @@ class TestPatternExtractor(TestUnitBase):
         unit = self.load('ipv4', filter=2)
         hits = data | unit | []
         self.assertEqual(len(hits), 0)
+
+    def test_dots_of_host_are_not_wildcards_when_counting_earlier_sightings(self):
+        data = B'my.site.email and myxsite.one myxsite.two'
+        self.assertIn('my.site.email', data | self.load('domain', filter=1) | [str])
