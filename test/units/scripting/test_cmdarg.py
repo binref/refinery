@@ -132,6 +132,11 @@ class TestCmdArg(TestUnitBase):
         result = data | self.load() | str
         self.assertEqual(result, 'echo hello')
 
+    def test_cmd_with_bytes_that_are_not_utf8(self):
+        data = b'cmd /c echo \xff'
+        result = data | self.load() | bytes
+        self.assertEqual(result, b'echo \xff')
+
     def test_unrecognized_command(self):
         data = b'notepad.exe foo.txt'
         result = data | self.load() | str

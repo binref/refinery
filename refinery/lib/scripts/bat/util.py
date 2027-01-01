@@ -67,9 +67,9 @@ def u16(t: memoryview | bytes | bytearray | array) -> str:
 
 def u16(t):
     if isinstance(t, str):
-        return memoryview(codecs.encode(t, 'utf-16le')).cast('H')
+        return memoryview(codecs.encode(t, 'utf-16le', 'surrogatepass')).cast('H')
     else:
-        return codecs.decode(memoryview(t), 'utf-16le')
+        return codecs.decode(memoryview(t), 'utf-16le', 'surrogatepass')
 
 
 def unquote(token: str) -> str:
