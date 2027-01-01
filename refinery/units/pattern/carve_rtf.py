@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import re
 
+from typing import NamedTuple
+
 from refinery.units import Unit
+
+
+class _OpenDocument(NamedTuple):
+    start: int
+    depth: int
 
 
 class carve_rtf(Unit):
@@ -11,27 +18,31 @@ class carve_rtf(Unit):
     """
 
     def process(self, data: bytearray):
-        pos = 0
-        mem = memoryview(data)
-        sig = re.escape(b'{\\rtf')
+        view = memoryview(data)
+        depth = 0
+        opened: list[_OpenDocument] = []
+        closed: list[tuple[int, int]] = []
 
-        while True:
-            match = re.search(sig, mem[pos:], flags=re.IGNORECASE)
-            if match is None:
-                break
-            pos = pos + match.start()
-            end = pos + 1
-            depth = 1
-            while depth and end < len(mem):
-                if mem[end] == 0x5C:  # \
-                    end += 1
-                elif mem[end] == 0x7B:  # {
-                    depth += 1
-                elif mem[end] == 0x7D:  # }
-                    depth -= 1
-                end += 1
-            if depth > 0:
-                pos += 1
+        for token in re.finditer(BR'\\?(\{\\rtf|[{}])|\\.', view, re.DOTALL | re.IGNORECASE):
+            brace = token[1]
+            if brace is None:
                 continue
-            yield self.carved(mem[pos:end], pos, end)
-            pos = end
+            start, end = token.span(1)
+            escaped = start > token.start()
+            if brace == B'}':
+                if escaped:
+                    continue
+                while opened and opened[-1].depth == depth:
+                    start = opened.pop().start
+                    while closed and closed[-1][0] > start:
+                        closed.pop()
+                    closed.append((start, end))
+                depth -= 1
+            else:
+                if not escaped:
+                    depth += 1
+                if brace != B'{':
+                    opened.append(_OpenDocument(start, depth))
+
+        for start, end in closed:
+            yield self.carved(view[start:end], start, end)

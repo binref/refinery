@@ -1,3 +1,5 @@
+import time
+
 from .. import TestUnitBase
 from . import RTF_DOCUMENT
 
@@ -62,3 +64,13 @@ class TestCarveRTF(TestUnitBase):
     def test_escaped_backslash_before_brace_does_not_escape_the_brace(self):
         data = BR'{\rtf1 a backslash \\} tail'
         self.assertListEqual(data | self.load() | [bytes], [BR'{\rtf1 a backslash \\}'])
+
+    def test_document_directly_behind_a_backslash_is_carved(self):
+        data = BR'C:\temp\{\rtf1 complete} tail'
+        self.assertListEqual(data | self.load() | [bytes], [BR'{\rtf1 complete}'])
+
+    def test_many_documents_that_are_not_closed_do_not_stall_the_search(self):
+        data = BR'{\rtf1 cut off ' * 4_000 +BR'{\rtf1 complete}'
+        start = time.perf_counter()
+        self.assertListEqual(data | self.load() | [bytes], [BR'{\rtf1 complete}'])
+        self.assertLess(time.perf_counter() - start, 5)
