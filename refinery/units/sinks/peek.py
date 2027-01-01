@@ -156,7 +156,14 @@ class peek(HexViewer):
             yield from separators
             yield metavar
 
-    def _trydecode(self, data, codec: str | None, width: int, linecount: int) -> list[str] | None:
+    def _trydecode(
+        self,
+        data,
+        codec: str | None,
+        width: int,
+        linecount: int,
+        colorize: bool,
+    ) -> list[str] | None:
         remaining = linecount
         result = []
         wrap = self.args.decode > 1
@@ -191,7 +198,7 @@ class peek(HexViewer):
                 if colored_text_length(line) <= width:
                     continue
                 clipped = colored_text_truncate(line, width - 3)
-                if self.args.gray:
+                if not colorize:
                     color = ''
                     reset = ''
                 else:
@@ -253,10 +260,10 @@ class peek(HexViewer):
 
         if self.args.lines and data:
             if self.args.escape:
-                lines = self._trydecode(data, None, txtsize, metrics.line_count)
+                lines = self._trydecode(data, None, txtsize, metrics.line_count, colorize)
             if self.args.decode > 0:
                 for codec in ('utf8', 'cp1251', 'cp1252', 'utf-16le', 'utf-16', 'utf-16be'):
-                    lines = self._trydecode(data, codec, txtsize, metrics.line_count)
+                    lines = self._trydecode(data, codec, txtsize, metrics.line_count, colorize)
                     if lines:
                         codec = codec
                         break

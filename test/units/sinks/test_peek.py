@@ -254,6 +254,12 @@ class TestPeek(TestUnitBase):
             'metadata output should contain entropy, size, or magic information'
         )
 
+    def test_stdout_variant_does_not_color_the_marker_of_a_cut_off_line(self):
+        data = B'long line with a tab that is longer than thirty characters\n'
+        output = data | self.load(stdout=True, bare=True, decode=1, width=30) | str
+        self.assertIn('long line with a tab that i...', output)
+        self.assertNotIn('\x1b', output)
+
     def test_stdout_variant(self):
         test = 0 | self.load_pipeline('emit AA BB [| peek -2 ]') | [str]
         self.assertEqual(len(test), 2)
