@@ -6,6 +6,7 @@ from enum import Enum
 
 from refinery.lib import xml
 from refinery.lib.dt import isodate
+from refinery.lib.types import buf
 from refinery.units.formats import JSONTableUnit, Unit, read_part, read_parts
 from refinery.units.formats.office.xtdoc import xtdoc
 
@@ -126,10 +127,19 @@ class docmeta(JSONTableUnit):
             result[key] = value
         return result or None
 
+    def _parse_part(self, data: buf, path: str) -> xml.XMLNode | None:
+        try:
+            dom = xml.parse(data)
+        except ValueError:
+            dom = None
+        if dom is None:
+            self.log_info(F'failed to parse as XML: {path}')
+        return dom
+
     def _json_opendocument(self, data: bytearray):
         from refinery.units.formats.archive.xtzip import xtzip
         meta = read_part(self, data, xtzip, 'meta.xml')
-        if not meta or (dom := xml.parse(meta)) is None:
+        if not meta or (dom := self._parse_part(meta, 'meta.xml')) is None:
             return None
         while dom.tag.rpartition(':')[2].lower() != 'document-meta':
             if not dom.children:
@@ -156,8 +166,7 @@ class docmeta(JSONTableUnit):
         for prop, path, page in zip(_Prop, paths, read_parts(self, data, xtdoc, *paths)):
             if page is None:
                 continue
-            if (dom := xml.parse(page)) is None:
-                self.log_info(F'failed to parse as XML: {path}')
+            if (dom := self._parse_part(page, path)) is None:
                 continue
 
             result[prop.name] = contents = {}

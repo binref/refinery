@@ -12,7 +12,7 @@ from refinery.lib.access import (
 from refinery.lib.ole.rtf import RtfInfoParser
 
 from ... import TestUnitBase
-from . import list_part_twice
+from . import alter_part, list_part_twice
 
 
 _VBAPATH = 'VBAProfilePaths'
@@ -78,6 +78,15 @@ class TestDocMetaOOXML(TestUnitBase):
         self.assertEqual(test['core']['creator'], 'Adobe')
         self.assertEqual(log, [])
 
+    def test_a_property_part_that_is_not_well_formed_is_skipped_and_the_others_are_shown(self):
+        data = self.download_sample('36c856d2bf531eb27745f04afe89b9a86035fb6808966001cec9fb751e3e90e3')
+        data = alter_part(data, 'docProps/core.xml', lambda core: core.replace(B'</cp:coreProperties>', B''))
+        with self.load_logged('-v') as (unit, log):
+            test = json.loads(data | unit | str)
+        self.assertNotIn('core', test)
+        self.assertEqual(test['app']['Application'], 'Microsoft Office Word')
+        self.assertTrue(any('docProps/core.xml' in message for message in log), log)
+
 
 class TestDocMetaOle(TestUnitBase):
 
@@ -114,6 +123,13 @@ class TestDocMetaOpenDocument(TestUnitBase):
         self.assertEqual(test['meta']['word-count'], 560)
         self.assertEqual(len(log), 1)
         self.assertIn('meta.xml', log[0])
+
+    def test_a_meta_part_that_is_not_well_formed_gives_no_metadata_and_logs_the_part(self):
+        data = self.download_sample('2b3ed3eea86116bf1e644da8c945f1df4972052fb4e3c4a3a30b1e68da27f0ce')
+        data = alter_part(data, 'meta.xml', lambda meta: meta.replace(B'</office:document-meta>', B''))
+        with self.load_logged('-v') as (unit, log):
+            self.assertEqual(data | unit | bytes, B'')
+        self.assertTrue(any('meta.xml' in message for message in log), log)
 
 
 class TestDocMetaPdf(TestUnitBase):
