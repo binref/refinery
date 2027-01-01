@@ -211,6 +211,11 @@ class BatchLexer:
         else:
             return ''
 
+        if var.path is not None:
+            name = self.apply_modifiers(argval, ArgVarFlags.StripQuotes)
+            if (argval := state.search(name, var.path)) is None:
+                return ''
+
         return self.apply_modifiers(argval, var.flags)
 
     def apply_modifiers(self, argval: str, flags: ArgVarFlags):
@@ -245,7 +250,7 @@ class BatchLexer:
                 out.write(F' {state.sizeof_file(argval)}')
             if has_path:
                 out.write(' ')
-                full_path = state.resolve_path(argval)
+                full_path = state.absolute_path(argval)
                 drv, rest = ntpath.splitdrive(full_path)
                 *pp, name = ntpath.split(rest)
                 name, ext = ntpath.splitext(name)

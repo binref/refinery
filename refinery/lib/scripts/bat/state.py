@@ -237,10 +237,19 @@ class BatchState:
         else:
             raise MissingVariable
 
-    def resolve_path(self, path: str) -> str:
+    def absolute_path(self, path: str) -> str:
+        """
+        The absolute form of `path`, which keeps the case of its letters.
+        """
         if not ntpath.isabs(path):
             path = ntpath.join(self.cwd, path)
-        return ntpath.normcase(ntpath.normpath(path))
+        return ntpath.normpath(path)
+
+    def resolve_path(self, path: str) -> str:
+        """
+        The key that identifies the file at `path` in the file system of the emulation.
+        """
+        return ntpath.normcase(self.absolute_path(path))
 
     def count_statement(self):
         self.context.count_statement()
@@ -289,12 +298,23 @@ class BatchState:
         directory on PATH, or only in its own directory when `name` has one. The wildcards `*` and
         `?` match within a directory.
         """
+        return self._search(name, [self.cwd, *self.envar('PATH', '').split(';')], ['', *self.pathext])
+
+    def search(self, name: str, variable: str) -> str | None:
+        """
+        The path of the first file called `name` in the directories that the given environment
+        variable lists, or in its own directory when `name` has one.
+        """
+        if '*' in name or '?' in name:
+            return None
+        found = self._search(name, self.envar(variable, '').split(';'), [''])
+        return found[0] if found else None
+
+    def _search(self, name: str, folders: list[str], extensions: list[str]) -> list[str]:
         folder, name = ntpath.split(name)
         if folder:
             folders = [folder]
-        else:
-            folders = [self.cwd, *self.envar('PATH', '').split(';')]
-        candidates = [ntpath.normcase(F'{name}{ext}') for ext in ('', *self.pathext)]
+        candidates = [ntpath.normcase(F'{name}{ext}') for ext in extensions]
         searched: set[str] = set()
         found: dict[str, str] = {}
         for folder in folders:

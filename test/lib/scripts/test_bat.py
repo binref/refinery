@@ -1672,6 +1672,28 @@ class TestBatchEmulator(TestBase):
         bat.execute()
         self.assertEqual(bat.std.o.getvalue(), 'file.txt c:\\dir\\file.txt\r\n')
 
+    def test_modifiers_preserve_the_case_of_file_names(self):
+        bat = BatchEmulator('for %%i in ("C:\\Dir\\PayLoad.Exe") do echo %%~nxi %%~dpi %%~fi\n')
+        bat.execute()
+        self.assertEqual(bat.std.o.getvalue(), 'PayLoad.Exe C:\\Dir\\ C:\\Dir\\PayLoad.Exe\r\n')
+        bat = BatchEmulator('echo %~n1 %~x1\n', BatchState(filename='t.bat'))
+        bat.state.command_line = 'PayLoad.Exe'
+        bat.execute()
+        self.assertEqual(bat.std.o.getvalue(), 'PayLoad .Exe\r\n')
+
+    def test_path_search_modifier_expands_to_the_file_that_was_found_or_to_nothing(self):
+        for argument, result in {
+            'missing.exe'  : '[] []',
+            '"missing.exe"': '[] []',
+            'notepad.exe'  : '[C:\\Windows\\System32\\notepad.exe] [C:\\Windows\\System32\\]',
+        }.items():
+            with self.subTest(argument=argument):
+                state = BatchState(filename='t.bat')
+                state.command_line = argument
+                bat = BatchEmulator('set P=C:\\Windows\\System32\necho [%~$P:1] [%~dp$P:1]\n', state)
+                bat.execute()
+                self.assertEqual(bat.std.o.getvalue(), F'{result}\r\n')
+
     def test_type_command_is_reported(self):
         @emulate
         class bat:
