@@ -267,6 +267,22 @@ class TestEmailUnpacker(TestUnitBase):
         trace = json.loads(out['headers.json'])['ReceivedTrace']
         self.assertEqual(trace, [{'Source': 'mail.example.com', 'Target': 'mx.example.org'}])
 
+    def test_an_empty_received_header_is_not_part_of_the_trace(self):
+        data = inspect.cleandoc("""
+            Received:
+            Received: from mail.example.com by mx.example.org with ESMTP
+            Received: from home.example.net by mail.example.com with SMTP
+            Subject: Invoice
+
+            Hello
+        """).encode('utf8')
+        out = data | self.load() | {'path': ...}
+        trace = json.loads(out['headers.json'])['ReceivedTrace']
+        self.assertEqual(trace, [
+            {'Source': 'home.example.net', 'Target': 'mail.example.com'},
+            {'Source': 'mail.example.com', 'Target': 'mx.example.org'},
+        ])
+
     def test_message_saved_as_utf16_without_byte_order_mark(self):
         for codec in ('utf-16-le', 'utf-16-be'):
             data = self._message_with_raw_attachment(B'Invoice', B'World')

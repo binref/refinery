@@ -80,6 +80,8 @@ class xtmail(PathExtractorUnit):
         received = []
 
         for recv in _headers.get('Received', []):
+            if not recv:
+                continue
             if not recv.startswith('from '):
                 received = None
                 break
