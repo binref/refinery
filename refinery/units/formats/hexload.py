@@ -107,7 +107,7 @@ class hexload(HexViewer):
                     continue
                 encoded = onlyhex.group(0)
             self.log_debug(F'decoding: {encoded.strip()}')
-            decoded = bytes.fromhex(encoded)
+            decoded = bytes.fromhex(''.join(encoded.split()))
             result.extend(decoded)
             matched = True
             if preview := check[end:]:

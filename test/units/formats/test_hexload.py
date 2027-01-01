@@ -260,3 +260,6 @@ class TestHexLoad(TestUnitBase):
         goal = bytes.fromhex(''.join(
             line.partition(':')[2].partition('|')[0] for line in data.splitlines()))
         self.assertEqual(data | self.load() | bytes, goal)
+
+    def test_no_break_space_between_hex_bytes_is_skipped(self):
+        self.assertEqual('41\u00a042'.encode('utf8') | self.load() | bytes, B'AB')
