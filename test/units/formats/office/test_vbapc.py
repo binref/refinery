@@ -5,7 +5,7 @@ import lzma
 import functools
 import struct
 
-from refinery.lib.ole.decompiler import vba_string_literal
+from refinery.lib.ole.decompiler import VBADecompiler, VBAStack, vba_string_literal
 from refinery.lib.ole.file import OleFile
 from refinery.lib.ole.vba import copytoken_help
 
@@ -423,3 +423,26 @@ class TestCopyTokenHelp(TestUnitBase):
 
     def test_one_difference_clamps_to_minimum(self):
         self.assertEqual(copytoken_help(1, 0), (0x0FFF, 0xF000, 4, 0x1002))
+
+
+class TestDecompilerOpcodes(TestUnitBase):
+    def _decompile(self, *instructions: tuple[str, ...]) -> str:
+        stack = VBAStack()
+        decompiler = VBADecompiler(stack)
+        for opcode, *arguments in instructions:
+            decompiler.execute(opcode, *arguments)
+        return stack.pop()
+
+    def test_an_indexed_member_set_inside_a_with_block_uses_a_dot(self):
+        self.assertEqual(self._decompile(
+            ('LitNothing',),
+            ('LitDI2', '0x0001'),
+            ('ArgsMemSetWith', 'Item', '0x0001'),
+        ), 'Set .Item(1) = Nothing')
+
+    def test_an_indexed_dictionary_set_inside_a_with_block_uses_an_exclamation_mark(self):
+        self.assertEqual(self._decompile(
+            ('LitNothing',),
+            ('LitDI2', '0x0001'),
+            ('ArgsDictSetWith', 'Item', '0x0001'),
+        ), 'Set !Item(1) = Nothing')
