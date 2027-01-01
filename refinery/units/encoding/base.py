@@ -112,6 +112,10 @@ class base(Unit):
             lcased = (c + 0x20 if 0x41 <= c <= 0x5a else c for c in data)
             if all(x == y for x, y in zip(data, lcased)):
                 data = data.upper()
+        if self.args.strict_digits:
+            digits = data.rstrip(b'=') if base in (32, 64) else data
+            if unknown := digits.translate(None, bytes(alphabet)):
+                raise ValueError(F'the input contains letters outside the alphabet: {bytes(unknown[:20])!r}')
         if base == 32:
             _b32_alphabet = b'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
             if alphabet != _b32_alphabet:

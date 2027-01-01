@@ -49,3 +49,19 @@ class TestBaseUnit(TestUnitBase):
         self.assertEqual(B'QUJD' | self.load(64, strict_digits=True) | bytes, B'ABC')
         self.assertEqual(B'QUI' | self.load(64, strict_digits=True) | bytes, B'AB')
         self.assertEqual(B'QQ' | self.load(64, strict_digits=True) | bytes, B'A')
+
+    def test_strict_digits_rejects_letters_outside_a_custom_alphabet(self):
+        for alphabet, valid, invalid in (
+            ('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_', B'--__', B'++//'),
+            ('0123456789ABCDEFGHIJKLMNOPQRSTUV', B'91IMOR3F', B'91IMOR3Z'),
+            ('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-:+=^!/*?&<>()[]{}@%$#', B'....:', B'~~~~~'),
+        ):
+            with self.subTest(base=len(alphabet)):
+                unit = self.load(alphabet, strict_digits=True)
+                self.assertEqual(valid | unit | bytes, valid | self.load(alphabet) | bytes)
+                with self.assertRaises(ValueError):
+                    invalid | unit | None
+
+    def test_strict_digits_accepts_padding(self):
+        self.assertEqual(B'QUI=' | self.load(64, strict_digits=True) | bytes, B'AB')
+        self.assertEqual(B'CPNG====' | self.load(32, strict_digits=True) | bytes, B'fo')
