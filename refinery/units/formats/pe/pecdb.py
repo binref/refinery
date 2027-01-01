@@ -23,6 +23,6 @@ class pecdb(Unit):
         pe = pefile.PE(data=data, fast_load=True)
         dc = pe.OPTIONAL_HEADER.DllCharacteristics
         dc = dc & ~0x40 # IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE
-        dc = dc & +0x80 # IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY
+        dc = dc | 0x80 # IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY
         pe.OPTIONAL_HEADER.DllCharacteristics = dc
         return pe.write()

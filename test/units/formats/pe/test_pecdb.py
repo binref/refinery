@@ -21,4 +21,5 @@ class TestPECdB(TestUnitBase):
         test = data | self.load() | bytes
         self.assertEqual(test[:0x126], data[:0x126])
         self.assertEqual(test[0x128:], data[0x128:])
-        self.assertEqual(test[0x126:0x128], B'\0\0')
+        self.assertEqual(data[0x126:0x128], B'\x40\x85')
+        self.assertEqual(test[0x126:0x128], B'\x80\x85')
