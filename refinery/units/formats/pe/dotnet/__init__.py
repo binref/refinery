@@ -40,10 +40,11 @@ class CodePath:
         ranges = self.ranges
         tables = self.tables
         header = self.header
-        rva = header.pe.offset_to_virtual_address(offset)
-        if not isinstance(rva, int):
+        base = header.pe.imagebase
+        va = header.pe.offset_to_virtual_address(offset, base)
+        if not isinstance(va, int):
             raise RuntimeError(F'Unable to determine RVA of method at offset {offset:#x}.')
-        rva -= header.pe.imagebase
+        rva = va - base
         method = min(tables.MethodDef, key=lambda m: (m.RVA > rva, rva - m.RVA))
         index = tables.MethodDef.index(method)
         method_name = method.Name
