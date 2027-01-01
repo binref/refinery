@@ -374,3 +374,14 @@ class TestVbaFunctionEvaluator(TestVba):
 
     def test_database_numeric_comparison_still_folds(self):
         self.assertIn('G "same"', self._compare_branch('Option Compare Database', '2 > 1'))
+
+    def test_fractional_power_of_negative_base_not_evaluated(self):
+        code = cleandoc("""
+            Function F(a)
+              F = a ^ 0.5
+            End Function
+            Sub T()
+              G F(-8)
+            End Sub
+        """)
+        self.assertIn('G F(-8)', self._apply(code, VbaSimplifications, VbaFunctionEvaluator))

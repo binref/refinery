@@ -318,7 +318,7 @@ class _VbaInterpreter:
             result = op(a, b)
         except (ZeroDivisionError, ValueError, OverflowError, ArithmeticError):
             raise _VbaInterpreterError
-        if is_nan_or_inf(result):
+        if not isinstance(result, (int, float)) or is_nan_or_inf(result):
             raise _VbaInterpreterError
         return result
 

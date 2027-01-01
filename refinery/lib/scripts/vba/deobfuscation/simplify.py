@@ -243,6 +243,8 @@ class VbaSimplifications(Transformer):
                     result = lhs ** rhs
                 except (ZeroDivisionError, ValueError, OverflowError):
                     return None
+                if not isinstance(result, (int, float)):
+                    return None
                 return make_numeric_literal(result)
         return None
 

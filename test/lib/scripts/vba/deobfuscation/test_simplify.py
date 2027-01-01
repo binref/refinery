@@ -377,3 +377,9 @@ class TestVbaSimplifications(TestVba):
     def test_clng_of_true_folds_to_negative_one(self):
         # VBA coerces Boolean True to the Long -1.
         self.assertEqual(self._fold('x = CLng(True)'), 'x = -1')
+
+    def test_fractional_power_of_negative_base_not_folded(self):
+        self.assertEqual(self._fold('x = (-8) ^ 0.5'), 'x = (-8) ^ 0.5')
+
+    def test_operation_on_fractional_power_of_negative_base_not_folded(self):
+        self.assertEqual(self._fold('x = ((-8) ^ 0.5) \\ 2'), 'x = ((-8) ^ 0.5) \\ 2')
