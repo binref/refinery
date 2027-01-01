@@ -228,7 +228,7 @@ class xkey(Unit):
             view = view[:-4]
 
         start = bounds.start or 1
-        stop = min(bounds.stop or length, length)
+        stop = min(bounds.stop or len(view), len(view))
 
         if (step := bounds.step) is None:
             step = 1
