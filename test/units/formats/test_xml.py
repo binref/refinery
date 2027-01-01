@@ -66,3 +66,7 @@ class TestXMLUnpacker(TestUnitBase):
 
         pipe = self.load_pipeline('xtxml docVars/10* [| eat val ]| hex | wshenc | carve -dn5 string [| dedup | pop k | swap k | hex | xor var:k ]| xtp url')
         self.assertEqual(data | pipe | str, 'http'':/''/trust-certificate''.net')
+
+    def test_backslash_in_an_attribute_value_is_a_separator_like_a_slash(self):
+        data = BR'<r><a k="p/q"/><a k="p\r"/></r>'
+        self.assertEqual([bytes(t) for t in data | self.load(list=True)], [B'r', B'r/p.q', B'r/p.r'])
