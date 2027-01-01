@@ -57,6 +57,12 @@ class TestWalletValidation(TestBase):
         self.assertTrue(validate('XRP', addr))
         self.assertFalse(validate('XRP', addr[:-1] + b'p'))
 
+    def test_validate_xrp_x_address(self):
+        self.assertTrue(validate('XRP', b'X7AcgcsBL6XDcUb289X4mJ8djcdyKaB5hJDWMArnXr61cqZ'))
+        self.assertTrue(validate('XRP', b'XVLhHMPHU98es4dbozjVtdWzVrDjtV18pX8yuPT7y4xaEHi'))
+        self.assertFalse(validate('XRP', b'X1111111111111111111111111111111111111111111111'))
+        self.assertFalse(validate('XRP', b'XzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzZ'))
+
     def test_validate_bch_cashaddr(self):
         addr = b'bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a'
         self.assertTrue(validate('BCH', addr))
