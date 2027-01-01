@@ -257,8 +257,8 @@ class d2p(dump):
     This will dump all chunk in the current frame to the path given by the `path` meta variable,
     which is cmmonly set by units like `refinery.xt`.
     """
-    def __init__(self, tee=False, stream=False, plain=False, force=False):
-        super().__init__('{path}', tee=tee, stream=stream, plain=plain, force=force)
+    def __init__(self, tee=False, stream=False, force=False):
+        super().__init__('{path}', tee=tee, stream=stream, force=force)
 
 
 class dumprel(dump):
