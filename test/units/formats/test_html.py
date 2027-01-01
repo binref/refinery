@@ -1,6 +1,7 @@
 import inspect
 
 from .. import TestUnitBase
+from ... import fastest_processor_time, todo
 
 from refinery.lib.frame import Chunk
 
@@ -180,6 +181,12 @@ class TestHTMLExtractor(TestUnitBase):
         document = Chunk(B'<html><p>a</p><p>b</p><i>c</i></html>', meta={'path': 'pages/1'})
         unit = self.load('pages/1/html/p', join_path=True, exact=True, list=True)
         self.assertEqual(document | unit | [str], ['pages/1/html/p/1', 'pages/1/html/p/2'])
+
+    @todo
+    def test_a_pattern_without_a_match_is_answered_within_a_second_for_deeply_nested_repeated_elements(self):
+        document = B'<html>' + B'<p></p><p>x' * 400 + B'</html>'
+        unit = self.load('nothing', list=True)
+        self.assertLess(fastest_processor_time([lambda: document | unit | [str]]), 1)
 
     def test_an_attribute_named_tag_does_not_name_the_element(self):
         document = B'<html><p tag="x">a</p></html>'
