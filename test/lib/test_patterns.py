@@ -119,3 +119,7 @@ class TestFormats(RegexTextBase):
         self.assertNoMatch(formats.vbaint, '&O')
         self.assertMatches(formats.vbaint, '&O0')
         self.assertMatches(formats.vbaint, '&O777')
+
+    def test_base92_rejects_the_double_quote(self):
+        self.assertNoMatch(formats.base92, 'ab"cd')
+        self.assertMatches(formats.base92, 'ab#cd')
