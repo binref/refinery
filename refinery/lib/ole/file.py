@@ -1141,9 +1141,8 @@ def _parse_basic_property(
 ) -> Any:
     def _remove_trailing_nullbytes(m: memoryview):
         end = len(m)
-        for end in range(end, 0, -1):
-            if m[end - 1]:
-                break
+        while end and not m[end - 1]:
+            end -= 1
         return m[:end]
 
     if vt in (VT_EMPTY, VT_NULL):
