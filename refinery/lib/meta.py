@@ -928,6 +928,8 @@ class LazyMetaOracle(MutableMapping[str, Any], metaclass=_LazyMetaMeta):
                         field_resolved = field
                     try:
                         expression = PythonExpression(field_resolved, *self, *symb)
+                        if used is not None:
+                            used.update(expression.names)
                         value = expression(self, **symb)
                     except ParserError:
                         if modifier:

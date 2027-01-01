@@ -104,6 +104,16 @@ class TestRex(TestUnitBase):
         self.assertEqual(bytes(result), b'AB')
         self.assertEqual((result['start'], result['end']), (8, 12))
 
+    def test_groups_inside_an_output_expression_are_not_included(self):
+        for output, remaining in {
+            '{x}'     : {'y'},
+            '{x+y}'   : set(),
+            '{len(x)}': {'y'},
+        }.items():
+            with self.subTest(output=output):
+                chunk, = B'7-8' | self.load('(?P<x>.)-(?P<y>.)', output) | []
+                self.assertSetEqual({'x', 'y'}.intersection(chunk.meta.keys()), remaining)
+
     def test_group_without_match_formats_as_empty_string(self):
         self.assertListEqual(B'ac and abc' | self.load(R'a(b)?c', 'x{1}') | [str], ['x', 'xb'])
         self.assertListEqual(B'ab' | self.load(R'(a)|(b)', '[{1}{2}]') | [str], ['[a]', '[b]'])

@@ -198,7 +198,8 @@ class PythonExpression:
     to occur in the expression. The resulting object is a callable which can be given the string
     representation of such an expression. In turn, the result of this operation is either the value
     of the expression if no variables were present, or a callable which expects keyword arguments
-    corresponding to the permitted variable names.
+    corresponding to the permitted variable names. The attribute `variables` contains the names that
+    have to be given a value, while `names` also contains those that default to a Python builtin.
     """
     def __init__(self, definition: str | buf, *variables, constants=None, all_variables_allowed=False, modulus=None, mask=-1):
         if not isinstance(definition, str):
@@ -225,6 +226,7 @@ class PythonExpression:
 
         names = {node for node in nodes if isinstance(node, ast.Name)}
         names = {node.id for node in names} - {node.id for node in names if isinstance(node.ctx, ast.Store)}
+        self.names = frozenset(names)
         names.difference_update(dir(builtins))
         if not all_variables_allowed and not names <= variables:
             raise ParserVariableMissing(

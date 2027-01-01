@@ -1,6 +1,7 @@
 import struct
 
 from .. import TestUnitBase
+from ... import backlog
 
 
 class TestStructParser(TestUnitBase):
@@ -42,3 +43,21 @@ class TestStructParser(TestUnitBase):
         for chunk in chunks:
             self.assertNotIn('a', chunk.meta)
             self.assertNotIn('#', chunk.meta)
+
+    def test_variables_inside_an_output_expression_are_not_included(self):
+        for output, remaining in {
+            '{a}'          : {'b', 'type'},
+            '{b+1}'        : {'a', 'type'},
+            '{a+b}'        : {'type'},
+            '{b+1:03d}'    : {'a', 'type'},
+            '{type+1}'     : {'a', 'b'},
+            '{max(a,type)}': {'b'},
+        }.items():
+            with self.subTest(output=output):
+                chunk, = B'\x01\x02\x03' | self.load('{a:B}{b:B}{type:B}', output) | []
+                self.assertSetEqual({'a', 'b', 'type'}.intersection(chunk.meta.keys()), remaining)
+
+    @backlog
+    def test_variable_given_to_a_handler_in_the_output_is_not_included(self):
+        chunk, = B'\x01abc' | self.load('{k:B}{d:3}', '{d:xor[k]}') | []
+        self.assertNotIn('k', chunk.meta.keys())
