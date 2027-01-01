@@ -124,3 +124,7 @@ class TestEscVB(TestUnitBase):
         unit = self.load()
         original = B'She said "hello"'
         self.assertEqual(unit.reverse(original) | unit | bytes, original)
+
+    def test_reverse_exclamation_mark_stays_in_literal(self):
+        unit = self.load()
+        self.assertEqual(unit.reverse(B'Hi!'), B'"Hi!"')
