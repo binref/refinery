@@ -1036,9 +1036,10 @@ def ascii_view(
     ascii_ratio: float = 0.98,
 ):
     """
-    If the input data looks like text, get a memoryview of the least significant bytes of each
-    encoded letter. Otherwise, return None. Whether or not the data looks like text is determined
-    using `refinery.lib.id.guess_text_encoding`; all parameters are forwarded to this function.
+    If the input data looks like text, get a contiguous memoryview of the least significant bytes
+    of each encoded letter; the bytes are copied when a letter is encoded with more than one byte.
+    Otherwise, return None. Whether or not the data looks like text is determined using
+    `refinery.lib.id.guess_text_encoding`; all parameters are forwarded to this function.
     """
     if encoding := guess_text_encoding(
         data,
@@ -1046,7 +1047,10 @@ def ascii_view(
         sample_count=sample_count,
         ascii_ratio=ascii_ratio,
     ):
-        return memoryview(data)[encoding.lsb:len(data):encoding.step]
+        view = memoryview(data)[encoding.lsb:len(data):encoding.step]
+        if not view.contiguous:
+            view = memoryview(bytearray(view))
+        return view
 
 
 def is_likely_eml(
