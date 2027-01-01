@@ -424,6 +424,16 @@ class TestLookupCommands(TestBase):
                 call = _parsed_call(F'HLOOKUP("{needle}",AZ112:AZ116,3,FALSE)')
                 self.assertEqual(engine.call(call, _CURSOR).value.value, 123)
 
+    def test_hlookup_finds_a_whole_number_that_a_function_computed(self):
+        sample = self.download_sample(XLM_MACRO_TEXT_XLSM)
+        for formula in ('SUM(2,3)', 'ROUND(5.2,0)'):
+            with self.subTest(formula=formula):
+                data = replace_cell_formula(sample, 'AZ112', formula)
+                data = replace_cell_formula(data, 'AZ114', '123')
+                engine = XlmEngine(XlmView(data))
+                outcome = engine.call(_parsed_call('HLOOKUP(5,AZ112:AZ116,3,FALSE)'), _CURSOR)
+                self.assertEqual(outcome.value.value, 123)
+
     def test_hlookup_answers_nothing_for_an_index_below_one(self):
         data = replace_cell_formula(self.download_sample(XLM_MACRO_TEXT_XLSM), 'AZ112', '"leaked"')
         data = replace_cell_formula(data, 'AZ113', '"needle"')

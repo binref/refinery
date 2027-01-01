@@ -137,8 +137,8 @@ def _hlookup(engine: XlmEngine, call: XlFunctionCall, cursor: XlmCursor) -> XlmO
     for reference in engine.range_cells(corners):
         if reference.row != first.row:
             break
-        value = engine.read_reference(reference, cursor).value
-        if value is not None and value != '' and pattern.fullmatch(str(value)):
+        cell = engine.read_reference(reference, cursor)
+        if cell.value is not None and cell.value != '' and pattern.fullmatch(cell.unwrap()):
             answer = XlmReference(first.sheet, answer_row, reference.col)
             return XlmOutcome(value=engine.read_reference(answer, cursor))
     return _partial(spelled)
