@@ -136,7 +136,7 @@ class TestIDLib(TestBase):
     def test_macho_detection(self):
         data = self.download_sample('6c121f2b2efa6592c2c22b29218157ec9e63f385e7a1d7425857d603ddef8c59')
         result = idlib.get_structured_data_type(data)
-        self.assertEqual(result, idlib.Fmt.MACHO64BE)
+        self.assertEqual(result, idlib.Fmt.MACHO64LE)
 
     def test_structured_data_json(self):
         data = b'{"key": "value"}'

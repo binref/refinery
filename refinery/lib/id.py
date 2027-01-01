@@ -507,7 +507,7 @@ def get_macho_type(data: buf):
     elif magic == 0xFEEDFACE:
         mtype = Fmt.MACHO32LE
     elif magic == 0xFEEDFACF:
-        mtype = Fmt.MACHO64BE
+        mtype = Fmt.MACHO64LE
     elif magic == 0xCAFEBABE:
         mtype = Fmt.MACHOuvLE
         isfat = True
