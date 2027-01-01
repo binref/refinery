@@ -65,7 +65,7 @@ class trim(Unit):
         if not junk:
             import string
             space = string.whitespace.encode('ascii')
-            junk = [space[k - 1:k] for k in range(1, len(space))]
+            junk = [bytes((b,)) for b in space]
         lpos = 0
         rpos = 0
         if self.args.nocase:
