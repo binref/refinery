@@ -133,6 +133,13 @@ class TestIDLib(TestBase):
         result = idlib.get_structured_data_type(data)
         self.assertEqual(result, idlib.Fmt.PE32GUI)
 
+    def test_failed_entropy_check_does_not_shift_later_signature_checks(self):
+        data = bytearray(B'A' * 0x3000)
+        data[0x1000:0x1004] = B'PK\x03\x04'
+        self.assertIsNone(idlib.get_compression_type(bytes(data)))
+        data[0:3] = B'BZh'
+        self.assertIsNone(idlib.get_compression_type(bytes(data)))
+
     def test_macho_detection(self):
         data = self.download_sample('6c121f2b2efa6592c2c22b29218157ec9e63f385e7a1d7425857d603ddef8c59')
         result = idlib.get_structured_data_type(data)
