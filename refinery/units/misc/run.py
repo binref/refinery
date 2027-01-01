@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 
 from io import BytesIO
-from subprocess import PIPE, STDOUT, Popen
+from subprocess import DEVNULL, PIPE, STDOUT, Popen, TimeoutExpired, call
+from typing import IO
 
 from refinery.lib.meta import metavars
 from refinery.lib.structures import MemoryFile
@@ -52,6 +54,21 @@ class run(Unit):
         super().__init__(
             commandline=commandline, errors=errors, noinput=noinput, stream=stream, timeout=timeout)
 
+    def _terminate(self, process: Popen[bytes]):
+        """
+        Stop the given shell process. On Windows, this does not stop the programs that were started
+        by the shell, which is why the entire process tree is stopped first. The absolute path makes
+        sure that no file from the current directory is executed.
+        """
+        if os.name == 'nt':
+            taskkill = os.path.join(os.environ['SystemRoot'], 'System32', 'taskkill.exe')
+            call([taskkill, '/F', '/T', '/PID', str(process.pid)], stdout=DEVNULL, stderr=DEVNULL)
+        process.terminate()
+        try:
+            process.wait(self._JOIN_TIME)
+        except TimeoutExpired:
+            self.log_warn('process termination may have failed')
+
     def process(self, data):
         meta = metavars(data)
         used = set()
@@ -89,10 +106,8 @@ class run(Unit):
         from threading import Event, Thread
         from time import monotonic, sleep
 
-        start = 0
-        result = None
-        _jt = self._JOIN_TIME
-        _wt = self._WAIT_TIME
+        start = monotonic()
+        result = bytearray()
 
         qerr: Queue[bytes] = Queue()
         qout: Queue[bytes] = Queue()
@@ -107,6 +122,14 @@ class run(Unit):
                     break
             stream.close()
 
+        def send(stream: IO[bytes]):
+            try:
+                with stream:
+                    if data:
+                        stream.write(data)
+            except OSError:
+                self.log_info('the process did not read all of its input')
+
         recvout = Thread(target=adapter, args=(process.stdout, qout, done), daemon=True)
         recvout.start()
 
@@ -116,20 +139,19 @@ class run(Unit):
         else:
             recverr = None
 
-        if stdin := process.stdin:
-            if data:
-                stdin.write(data)
-            stdin.close()
-        start = monotonic()
-
-        if not stream or timeout:
-            result = MemoryFile()
+        Thread(target=send, args=(process.stdin,), daemon=True).start()
 
         def queue_read(q: Queue[bytes]):
             try:
                 return q.get_nowait()
             except Empty:
                 return None
+
+        def finish():
+            if recverr is not None:
+                recverr.join(self._JOIN_TIME)
+            recvout.join(self._JOIN_TIME)
+            done.set()
 
         errbuf = MemoryFile()
         timed_out = False
@@ -154,47 +176,36 @@ class run(Unit):
                         if line := line.rstrip(B'\n'):
                             self.log_info(line)
             if out:
-                if not stream or timeout:
-                    if result is not None:
-                        result.write(out)
                 if stream:
                     yield out
+                else:
+                    result.extend(out)
 
             if done.is_set():
+                if out or err:
+                    continue
                 if recverr is not None and recverr.is_alive():
                     self.log_warn('stderr receiver thread zombied')
                 if recvout.is_alive():
                     self.log_warn('stdout receiver thread zombied')
                 break
-            elif timeout and monotonic() - start > timeout:
+            elif timeout and monotonic() - start > timeout and process.poll() is None:
                 self.log_info('terminating process after timeout expired')
-                done.set()
-                process.terminate()
-                for wait in range(4):
-                    if process.poll() is not None:
-                        break
-                    sleep(_wt)
-                else:
-                    self.log_warn('process termination may have failed')
-                if recverr is not None:
-                    recverr.join(_jt)
-                recvout.join(_jt)
+                self._terminate(process)
                 timed_out = True
+                finish()
             elif not err and not out:
                 if process.poll() is None:
-                    sleep(_wt)
+                    sleep(self._WAIT_TIME)
                 else:
-                    if recverr is not None:
-                        recverr.join(_jt)
-                    recvout.join(_jt)
-                    done.set()
+                    finish()
 
         if timed_out:
-            assert result is not None
-            if not len(result):
+            if stream:
+                raise RuntimeError('timeout reached, all collected output has been emitted')
+            if not result:
                 raise RuntimeError('timeout reached, process had no output')
             raise RefineryPartialResult(
-                'timeout reached, returning all collected output',
-                partial=result.getvalue())
-        if result is not None:
-            yield result.getvalue()
+                'timeout reached, returning all collected output', partial=result)
+        if not stream:
+            yield result

@@ -1,3 +1,5 @@
+import os
+import tempfile
 import time
 
 from .. import TestUnitBase
@@ -30,6 +32,27 @@ class TestRun(TestUnitBase):
             _ = 0 | pl | 0
         self.assertLess(time.monotonic() - start, 6)
         self.assertIn('timeout reached, process had no output', str(context.exception))
+
+    def test_timeout_stops_the_program_itself(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, 'log').replace('\\', '/')
+            code = F"import time; [(open('{path}', 'a').write('.'), time.sleep(0.05)) for _ in range(200)]"
+            with self.assertRaises(RuntimeError):
+                B'' | self.load('python', '-c', code, timeout=2) | None
+            size = os.path.getsize(path)
+            time.sleep(0.5)
+            self.assertEqual(os.path.getsize(path), size)
+
+    def test_timeout_applies_to_a_program_that_does_not_read_its_input(self):
+        unit = self.load('python', '-c', 'import time; time.sleep(10)', timeout=1)
+        start = time.monotonic()
+        with self.assertRaises(RuntimeError):
+            bytes(0x100000) | unit | None
+        self.assertLess(time.monotonic() - start, 4)
+
+    def test_streamed_output_is_emitted_once_with_a_timeout(self):
+        unit = self.load('python', '-c', "print('refined', end='')", stream=True, timeout=8)
+        self.assertEqual(B'' | unit | str, 'refined')
 
     def test_shell_metacharacters_in_arguments(self):
         command = 'python -c "import sys; sys.stdout.buffer.write(sys.argv[1].encode())"'
