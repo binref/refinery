@@ -95,9 +95,14 @@ class LookAhead:
                 fused.write(tok)
             return fused.getvalue()
 
+    def take(self) -> Token:
+        if not self.preview:
+            raise UnexpectedToken(self.offset(), Ctrl.EndOfFile)
+        return next(self)
+
     def word(self, upper=False) -> Word | Ctrl:
         self.skip_space()
-        if isinstance((token := next(self)), RedirectIO):
+        if isinstance((token := self.take()), RedirectIO):
             raise UnexpectedToken(self.offset(), str(token))
         if upper:
             token = token.upper()
@@ -110,7 +115,7 @@ class LookAhead:
             return Ctrl.EndOfFile
 
     def drop_and_peek(self):
-        self.__next__()
+        self.take()
         return self.peek()
 
     def _collect(self):
@@ -309,7 +314,7 @@ class BatchParser:
             tokens.skip_space()
             variant = None
             lhs = token
-            cmp = next(tokens)
+            cmp = tokens.take()
 
             if cmp == Ctrl.Equals:
                 if tokens.pop(Ctrl.Equals):
@@ -460,7 +465,7 @@ class BatchParser:
 
         with io.StringIO() as _spec:
             while not tokens.pop(Ctrl.EndGroup):
-                if isinstance((t := next(tokens)), RedirectIO):
+                if isinstance((t := tokens.take()), RedirectIO):
                     raise UnexpectedToken(offset, t)
                 _spec.write(t)
             spec_string = _spec.getvalue().strip()

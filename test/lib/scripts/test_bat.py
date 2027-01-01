@@ -8,7 +8,7 @@ from inspect import getdoc
 from refinery.lib.scripts.bat import BatchEmulator, BatchLexer, BatchParser, BatchState, ExecutionContext
 from refinery.lib.scripts.bat.emulator import CommandFailure, Error
 from refinery.lib.scripts.bat.synth import SynCommand
-from refinery.lib.scripts.bat.model import AstGroup, AstPipeline, AstSequence, InvalidLabel, EmulatorException, Redirect, RedirectIO
+from refinery.lib.scripts.bat.model import AstError, AstGroup, AstPipeline, AstSequence, InvalidLabel, EmulatorException, Redirect, RedirectIO
 from refinery.lib.scripts.bat.util import batchrange, batchint, u16, unquote, uncaret, enquote
 
 from ... import TestBase
@@ -191,6 +191,15 @@ class TestBatchParser(TestBase):
         self.assertEqual(t[0], 'set')
         self.assertEqual(t[1], ' ')
         self.assertEqual(t[2], '^"^BA^R=S"E"C^O^^^"N"D')
+
+    def test_statement_cut_off_by_end_of_script_is_a_syntax_error(self):
+        for code in ('if a', 'if\n', 'for %%i in (a\n', 'echo a |'):
+            with self.subTest(code=code):
+                parsed = list(BatchParser(code, BatchState()).parse(0))
+                self.assertEqual([type(p) for p in parsed], [AstError])
+
+    def test_emulation_of_cut_off_statement_emits_nothing(self):
+        self.assertEqual(list(BatchEmulator('if a').emulate_commands()), [])
 
 
 class TestBatchState(TestBase):
