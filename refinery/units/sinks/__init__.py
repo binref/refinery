@@ -176,7 +176,7 @@ def hexdump(data: buf, metrics: HexDumpMetrics, colorize=False) -> Iterable[str]
                 line = F'{_hex.getvalue()}{metrics.txt_separator}{_asc.getvalue():<{columns}}'
 
         if addr_width:
-            line = F'{color_prefix}{lno * columns:0{addr_width}X}: {line}'
+            line = F'{color_prefix}{offset:0{addr_width}X}: {line}'
 
         yield line
 
