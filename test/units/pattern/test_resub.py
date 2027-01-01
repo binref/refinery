@@ -150,5 +150,8 @@ class TestRegexSubstitution(TestUnitBase):
     def test_group_without_match_substitutes_empty_string(self):
         self.assertEqual(B'ac and abc' | self.load(R'a(b)?c', '[{1}]') | str, '[] and [b]')
 
+    def test_groups_inside_an_expression_are_converted_to_text_without_quotes(self):
+        self.assertEqual(B'a=7;' | self.load('(?P<x>[0-9])', '{str(x)}') | str, 'a=7;')
+
     def test_named_group_without_match_substitutes_empty_string(self):
         self.assertEqual(B'ac and abc' | self.load(R'a(?P<x>b)?c', '[{x}]') | str, '[] and [b]')

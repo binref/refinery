@@ -930,7 +930,10 @@ class LazyMetaOracle(MutableMapping[str, Any], metaclass=_LazyMetaMeta):
                         expression = PythonExpression(field_resolved, *self, *symb)
                         if used is not None:
                             used.update(expression.names)
-                        value = expression(self, **symb)
+                        value = expression(self, **{
+                            name: self.autowrap(name, normalized(symb[name]))
+                            for name in expression.names.intersection(symb)
+                        })
                     except ParserError:
                         if modifier:
                             value = field_resolved

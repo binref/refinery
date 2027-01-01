@@ -114,6 +114,15 @@ class TestRex(TestUnitBase):
                 chunk, = B'7-8' | self.load('(?P<x>.)-(?P<y>.)', output) | []
                 self.assertSetEqual({'x', 'y'}.intersection(chunk.meta.keys()), remaining)
 
+    def test_groups_inside_an_output_expression_are_converted_to_text_without_quotes(self):
+        for output, goal in {
+            '{str(x)}'       : '7',
+            '{str(x)+str(y)}': '78',
+            '{x.string}'     : '7',
+        }.items():
+            with self.subTest(output=output):
+                self.assertEqual(B'7-8' | self.load('(?P<x>.)-(?P<y>.)', output) | str, goal)
+
     def test_group_without_match_formats_as_empty_string(self):
         self.assertListEqual(B'ac and abc' | self.load(R'a(b)?c', 'x{1}') | [str], ['x', 'xb'])
         self.assertListEqual(B'ab' | self.load(R'(a)|(b)', '[{1}{2}]') | [str], ['[a]', '[b]'])
