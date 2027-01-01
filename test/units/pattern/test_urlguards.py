@@ -45,3 +45,7 @@ class TestUrlGuards(TestUnitBase):
         self.assertEqual(result, B'https://earlyyears.register-me.uk/')
         result = unit(B'https://ctp.trendmicro.com/wis/clicktime/v2/clickthrough?url=http%3A%2F%2Fb2bnetwork-online.com%2Fr%2FwISqFfT4067ms210.html&uuid=7c9f1b02-85a7-11e8-9466-0a5a4136c366&auth=2dc9e1234ac4d7d7fe90b44830cb6a6ab54f5623-38190d35acc1780880f39ebca32c99369e78122e')
         self.assertEqual(result, B'http://b2bnetwork-online.com/r/wISqFfT4067ms210.html')
+
+    def test_proofpoint_v3_run_length_advances_replaced_characters(self):
+        mangled = B'https://urldefense.com/v3/__https://example.com/a*b**Ac*d__;Iz8hKw!!sig$'
+        self.assertEqual(mangled | self.load() | str, 'https://example.com/a#b?!c+d')
