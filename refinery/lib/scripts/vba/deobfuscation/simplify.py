@@ -237,7 +237,7 @@ class VbaSimplifications(Transformer):
                     result = fn(lhs, rhs)
                 except (ZeroDivisionError, ValueError, OverflowError):
                     return None
-                return make_integer_literal(int(result))
+                return make_numeric_literal(int(result))
             if node.operator == '^':
                 try:
                     result = lhs ** rhs
@@ -291,5 +291,5 @@ class VbaSimplifications(Transformer):
                 return VbaBooleanLiteral(value=not node.operand.value)
             val = numeric_value(node.operand)
             if isinstance(val, int):
-                return make_integer_literal(~val)
+                return make_numeric_literal(~val)
         return None

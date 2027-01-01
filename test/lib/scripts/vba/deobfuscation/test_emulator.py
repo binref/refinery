@@ -374,3 +374,16 @@ class TestVbaFunctionEvaluator(TestVba):
 
     def test_database_numeric_comparison_still_folds(self):
         self.assertIn('G "same"', self._compare_branch('Option Compare Database', '2 > 1'))
+
+    def test_function_with_overlong_integer_result_is_kept(self):
+        code = cleandoc("""
+            Function F()
+              F = 10 ^ 5000
+            End Function
+            Sub T()
+              G F()
+            End Sub
+        """)
+        result = self._apply(code, VbaFunctionEvaluator)
+        self.assertIn('Function F()', result)
+        self.assertIn('G F()', result)

@@ -3,6 +3,8 @@ Shared AST utilities for VBA deobfuscation transforms.
 """
 from __future__ import annotations
 
+import math
+
 from operator import itemgetter
 from typing import Generator
 
@@ -101,12 +103,21 @@ def make_float_literal(value: float) -> VbaFloatLiteral:
     return VbaFloatLiteral(value=value, raw=str(value))
 
 
-def make_numeric_literal(value: int | float) -> VbaIntegerLiteral | VbaFloatLiteral:
+def make_numeric_literal(value: int | float) -> VbaIntegerLiteral | VbaFloatLiteral | None:
+    """
+    Build the literal for a numeric value. Returns `None` for a value that has no literal: an
+    infinity, NaN, or an integer with too many digits to be converted to a decimal string.
+    """
     if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
         if value == int(value) and abs(value) < 2 ** 53:
             return make_integer_literal(int(value))
         return make_float_literal(value)
-    return make_integer_literal(value)
+    try:
+        return make_integer_literal(value)
+    except ValueError:
+        return None
 
 
 def is_literal(node: Expression) -> bool:
@@ -236,15 +247,13 @@ def string_to_expr(value: str) -> Expression:
     return result
 
 
-def value_to_node(value: Value) -> Expression:
+def value_to_node(value: Value) -> Expression | None:
     if value is None:
         return VbaEmptyLiteral()
     if isinstance(value, bool):
         return VbaBooleanLiteral(value=value)
     if isinstance(value, str):
         return string_to_expr(value)
-    if isinstance(value, int):
-        return make_integer_literal(value)
     return make_numeric_literal(value)
 
 

@@ -449,8 +449,11 @@ class VbaFunctionEvaluator(Transformer):
             result = interpreter.execute(funcdef.body, bindings)
         except (_VbaInterpreterError, _UnevaluableError):
             return None
+        node = value_to_node(result)
+        if node is None:
+            return None
         self._replaced_counts[key] = self._replaced_counts.get(key, 0) + 1
-        return value_to_node(result)
+        return node
 
     @staticmethod
     def _bind_parameters(

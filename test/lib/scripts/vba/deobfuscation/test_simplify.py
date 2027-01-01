@@ -377,3 +377,22 @@ class TestVbaSimplifications(TestVba):
     def test_clng_of_true_folds_to_negative_one(self):
         # VBA coerces Boolean True to the Long -1.
         self.assertEqual(self._fold('x = CLng(True)'), 'x = -1')
+
+    def test_negated_infinite_float_literal_not_folded(self):
+        self.assertEqual(self._fold('x = -1E+999'), 'x = -1E+999')
+
+    def test_power_with_infinite_result_not_folded(self):
+        self.assertEqual(self._fold('x = 1E+999 ^ 2'), 'x = 1E+999 ^ 2')
+
+    def test_cdbl_of_infinity_not_folded(self):
+        self.assertEqual(self._fold('x = CDbl("inf")'), 'x = CDbl("inf")')
+
+    def test_cdbl_of_nan_not_folded(self):
+        self.assertEqual(self._fold('x = CDbl("nan")'), 'x = CDbl("nan")')
+
+    def test_power_with_overlong_integer_result_not_folded(self):
+        self.assertEqual(self._fold('x = 10 ^ 5000'), 'x = 10 ^ 5000')
+
+    def test_negated_overlong_hex_literal_not_folded(self):
+        code = F'x = -&H{"F" * 4000}'
+        self.assertEqual(self._fold(code), code)
