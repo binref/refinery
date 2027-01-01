@@ -66,3 +66,45 @@ class TestXMLUnpacker(TestUnitBase):
 
         pipe = self.load_pipeline('xtxml docVars/10* [| eat val ]| hex | wshenc | carve -dn5 string [| dedup | pop k | swap k | hex | xor var:k ]| xtp url')
         self.assertEqual(data | pipe | str, 'http'':/''/trust-certificate''.net')
+
+    def test_repeated_elements_are_numbered_on_every_level(self):
+        data = B'<t><r><d>A</d><d>B</d></r><r><d>C</d><e>D</e></r></t>'
+        self.assertEqual(data | self.load(list=True) | [str], [
+            't',
+            't/r/1',
+            't/r/1/d/1',
+            't/r/1/d/2',
+            't/r/2',
+            't/r/2/d',
+            't/r/2/e',
+        ])
+
+    def test_a_pattern_selects_every_element_whose_numbers_it_leaves_out(self):
+        data = B'<t><r><d>A</d><d>B</d></r><r><d>C</d><e>D</e></r></t>'
+        for pattern, goal in {
+            'r/d'   : ['A', 'B', 'C'],
+            'r/1/d' : ['A', 'B'],
+            'r/2/d' : ['C'],
+        }.items():
+            with self.subTest(pattern=pattern):
+                self.assertEqual(data | self.load(pattern) | [str], goal)
+
+    def test_elements_that_differ_only_by_case_are_told_apart(self):
+        data = B'<t><Item>A</Item><item>B</item><Item>C</Item><item>D</item></t>'
+        self.assertEqual(data | self.load('t/Item') | [str], ['A', 'C'])
+        self.assertEqual(data | self.load('t/item') | [str], ['B', 'D'])
+
+    def test_the_path_format_can_use_the_tag(self):
+        data = B'<r><a k="x"/><b k="y"/></r>'
+        self.assertEqual(data | self.load(list=True, format='{tag}-{k}') | [str], ['r', 'r/a-x', 'r/b-y'])
+
+    def test_elements_with_the_same_formatted_name_are_numbered_on_every_level(self):
+        data = B'<r><a k="v"><c/><c/></a><b k="v"><c/></b></r>'
+        self.assertEqual(data | self.load(list=True, format='{k}') | [str], [
+            'r',
+            'r/v/1',
+            'r/v/1/c/1',
+            'r/v/1/c/2',
+            'r/v/2',
+            'r/v/2/c',
+        ])

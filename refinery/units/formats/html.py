@@ -5,7 +5,7 @@ from io import StringIO
 
 from refinery.lib.id import is_likely_htm
 from refinery.lib.meta import metavars
-from refinery.lib.types import Callable, Param
+from refinery.lib.types import Param
 from refinery.lib.xml import XMLNodeBase
 from refinery.units.formats import Arg, UnpackResult, XMLToPathExtractorUnit
 
@@ -153,6 +153,11 @@ class xthtml(XMLToPathExtractorUnit):
 
     The unit processes an HTML document and extracts the contents of all elements in the DOM of the
     given tag. The main purpose is to extract scripts from HTML documents.
+
+    Elements of the same kind that have the same parent are numbered: The cells in the second row of
+    a table have the paths `table/tr/2/td/1`, `table/tr/2/td/2`, and so on. A pattern can leave out
+    numbers, starting with the last one: The pattern `tr/2/td` selects every cell in the second row,
+    and `tr/td` selects every cell in every row.
     """
     def __init__(
         self, *paths,
@@ -172,10 +177,6 @@ class xthtml(XMLToPathExtractorUnit):
         html = HTMLTreeParser()
         html.feed(text)
         root = html.tos
-        root.reindex()
-
-        meta = metavars(data)
-        path = self._make_path_builder(meta, root)
 
         while root.parent:
             self.log_info(F'tag was not closed: {root.tag}')
@@ -189,33 +190,11 @@ class xthtml(XMLToPathExtractorUnit):
                 break
             root = child
 
-        yield from self._tree(path, root, path(root))
-
-    def _tree(self, path: Callable[[HTMLNode], str], root: HTMLNode, *parts: str):
-
-        def outer(root: HTMLNode = root):
-            return root.recover(inner=False).encode(self.codec)
-
-        def inner(root: HTMLNode = root):
-            return root.recover().encode(self.codec)
-
-        tagpath = '/'.join(parts)
-        meta = {}
-
-        if self.args.attributes:
-            meta.update(root.attributes)
-
-        if root.root:
-            yield UnpackResult(tagpath, inner, **meta)
-        elif self.args.outer:
-            yield UnpackResult(tagpath, outer, **meta)
-        else:
-            yield UnpackResult(tagpath, inner, **meta)
-
-        for child in root.children:
-            if child.textual:
-                continue
-            yield from self._tree(path, child, *parts, path(child))
+        for node, path, base in self._elements(metavars(data), root):
+            def extract(node: HTMLNode = node):
+                return node.recover(inner=node.root or not self.args.outer).encode(self.codec)
+            meta = node.attributes if self.args.attributes else {}
+            yield UnpackResult(path, extract, base, **meta)
 
     @classmethod
     def handles(cls, data):

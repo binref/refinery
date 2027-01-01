@@ -2,6 +2,8 @@ import inspect
 
 from .. import TestUnitBase
 
+from refinery.lib.frame import Chunk
+
 
 class TestHTMLExtractor(TestUnitBase):
 
@@ -24,6 +26,22 @@ class TestHTMLExtractor(TestUnitBase):
         """
     ).encode('utf8')
 
+    _TEST_TABLES = inspect.cleandoc(
+        """
+        <html>
+            <body>
+                <table>
+                    <tr><td>A</td><td>B</td></tr>
+                    <tr><td><b>C</b></td><td>D</td></tr>
+                </table>
+                <table>
+                    <tr><td>E</td><td>F</td></tr>
+                </table>
+            </body>
+        </html>
+        """
+    ).encode('utf8')
+
     def test_id(self):
         from refinery.lib.id import get_text_format, is_likely_htm, Fmt
         self.assertEqual(get_text_format(self._TEST_DOCUMENT), Fmt.HTM)
@@ -40,9 +58,9 @@ class TestHTMLExtractor(TestUnitBase):
                 'html/head/script',
                 'html/head/woober',
                 'html/body',
-                'html/body/1.p',
-                'html/body/2.p',
-                'html/body/3.p',
+                'html/body/p/1',
+                'html/body/p/2',
+                'html/body/p/3',
                 'html/body/div',
                 'html/body/div/div',
             ))
@@ -50,7 +68,7 @@ class TestHTMLExtractor(TestUnitBase):
 
     def test_extraction(self):
         self.assertEqual(
-            str(self._TEST_DOCUMENT | self.load('1.p')),
+            str(self._TEST_DOCUMENT | self.load('p/1')),
             'Paragraph 1 &#62; &#x3E;'
         )
 
@@ -80,7 +98,7 @@ class TestHTMLExtractor(TestUnitBase):
         test = data | self.load() | {'path': ...}
         path = max(test, key=len)
         self.assertEqual(str(path),
-            'html/20.alertset/alertdisplay/daid/html/body/a/1.form/select/option/option/option/option/option/option')
+            'html/alertset/20/alertdisplay/daid/html/body/a/form/1/select/option/option/option/option/option/option')
         self.assertEqual(len(test), 1127)
 
     def test_paths_do_not_depend_on_whitespace_in_front_of_the_html_element(self):
@@ -100,3 +118,69 @@ class TestHTMLExtractor(TestUnitBase):
 
     def test_wbr_is_a_void_element(self):
         self.assertEqual(B'a<wbr>b<i>c</i>' | self.load(list=True) | [str], ['html', 'html/wbr', 'html/i'])
+
+    def test_repeated_elements_are_numbered_on_every_level(self):
+        self.assertEqual(self._TEST_TABLES | self.load(list=True) | [str], [
+            'html',
+            'html/body',
+            'html/body/table/1',
+            'html/body/table/1/tr/1',
+            'html/body/table/1/tr/1/td/1',
+            'html/body/table/1/tr/1/td/2',
+            'html/body/table/1/tr/2',
+            'html/body/table/1/tr/2/td/1',
+            'html/body/table/1/tr/2/td/1/b',
+            'html/body/table/1/tr/2/td/2',
+            'html/body/table/2',
+            'html/body/table/2/tr',
+            'html/body/table/2/tr/td/1',
+            'html/body/table/2/tr/td/2',
+        ])
+
+    def test_elements_of_a_damaged_document_are_numbered_like_those_of_an_intact_one(self):
+        for ending in ('<div>x</div></body></html>', '<div>x', '<div>x</body>'):
+            with self.subTest(ending=ending):
+                document = F'<html><body><p>a<i>1</i><i>2</i></p><p>b</p>{ending}'.encode('utf8')
+                self.assertEqual(document | self.load(list=True) | [str], [
+                    'html',
+                    'html/body',
+                    'html/body/p/1',
+                    'html/body/p/1/i/1',
+                    'html/body/p/1/i/2',
+                    'html/body/p/2',
+                    'html/body/div',
+                ])
+
+    def test_a_pattern_selects_every_element_whose_numbers_it_leaves_out(self):
+        for pattern, goal in {
+            'td'             : ['A', 'B', '<b>C</b>', 'D', 'E', 'F'],
+            'tr/td'          : ['A', 'B', '<b>C</b>', 'D', 'E', 'F'],
+            'table/1/tr/td'  : ['A', 'B', '<b>C</b>', 'D'],
+            'tr/2/td'        : ['<b>C</b>', 'D'],
+            'tr/2/td/1'      : ['<b>C</b>'],
+            'table/2/tr/td'  : ['E', 'F'],
+            '*/td/2'         : ['B', 'D', 'F'],
+        }.items():
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self._TEST_TABLES | self.load(pattern) | [str], goal)
+
+    def test_numbers_can_be_left_out_of_an_exact_pattern(self):
+        for pattern, goal in {
+            'html/body/table/tr/td'     : ['A', 'B', '<b>C</b>', 'D', 'E', 'F'],
+            'html/body/table/1/tr/2/td' : ['<b>C</b>', 'D'],
+        }.items():
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self._TEST_TABLES | self.load(pattern, exact=True) | [str], goal)
+
+    def test_an_exclusion_without_numbers_excludes_every_numbered_element(self):
+        document = B'<html><p>a</p><p>b</p><i>c</i></html>'
+        self.assertEqual(document | self.load(exclude=['p'], list=True) | [str], ['html', 'html/i'])
+
+    def test_numbers_can_be_left_out_when_paths_are_joined(self):
+        document = Chunk(B'<html><p>a</p><p>b</p><i>c</i></html>', meta={'path': 'pages/1'})
+        unit = self.load('pages/1/html/p', join_path=True, exact=True, list=True)
+        self.assertEqual(document | unit | [str], ['pages/1/html/p/1', 'pages/1/html/p/2'])
+
+    def test_an_attribute_named_tag_does_not_name_the_element(self):
+        document = B'<html><p tag="x">a</p></html>'
+        self.assertEqual(document | self.load(list=True) | [str], ['html', 'html/p'])

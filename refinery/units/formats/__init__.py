@@ -10,6 +10,7 @@ import fnmatch
 import re
 
 from collections import Counter
+from typing import Iterator, Sequence, TypeVar
 
 from refinery.lib import json as libjson
 from refinery.lib.argformats import pathvar
@@ -25,6 +26,8 @@ from refinery.lib.tools import HandOver, exception_to_string, get_terminal_size
 from refinery.lib.types import Callable, Iterable, NamedTuple, Param, buf, isbuffer
 from refinery.lib.xml import XMLNodeBase
 from refinery.units import Arg, Chunk, RefineryPartialResult, RefineryPotentialUserError, Unit
+
+_Node = TypeVar('_Node', bound=XMLNodeBase)
 
 
 def pathspec(expression):
@@ -62,6 +65,11 @@ def number_repeated_names(names: list[str], separator: str = '/') -> list[str]:
 
 
 class UnpackResult:
+    """
+    An item that a `PathExtractorUnit` extracts from a container: its path, its data or a function
+    that reads the data, and its metadata. The path may contain numbers that only tell items with
+    the same name apart; the base path is the same path without these numbers.
+    """
 
     def get_data(self) -> buf:
         if (data := self.data) is None:
@@ -76,9 +84,37 @@ class UnpackResult:
         """
         self.data = None
 
-    def __init__(self, _br__path: str, _br__data: buf | Callable[[], buf], **_br__meta):
+    def names(self, separator: str) -> Iterator[str]:
+        """
+        Yields every name by which a pattern selects this item: the path, and every path that is
+        left when the numbers are removed from it one after the other, starting with the last one.
+        """
+        yield self.path
+        if self.path == self.base:
+            return
+        parts = self.path.split(separator)
+        names = collections.deque(self.base.split(separator))
+        numbers: list[int] = []
+        for index, part in enumerate(parts):
+            if names and names[0] == part:
+                names.popleft()
+            else:
+                numbers.append(index)
+        while numbers:
+            del parts[numbers.pop()]
+            yield separator.join(parts)
+
+    def __init__(
+        self,
+        _br__path: str,
+        _br__data: buf | Callable[[], buf],
+        _br__base: str | None = None,
+        /,
+        **_br__meta,
+    ):
         check_variable_names_of_unit(_br__meta)
         self.path = _br__path
+        self.base = _br__path if _br__base is None else _br__base
         self.data: buf | Callable[[], buf] | None = _br__data
         self.meta = _br__meta
         for key in [key for key, value in _br__meta.items() if value is None]:
@@ -142,7 +178,6 @@ class PathPattern:
 
 class _Selectable(NamedTuple):
     result: UnpackResult
-    names: tuple[str, ...]
     ignorecase: bool
 
 
@@ -279,10 +314,11 @@ class PathExtractorUnit(Unit, abstract=True):
         increased until at least one result matches.
         """
         matches = []
+        separator = self._get_path_separator()
         for fuzzy in range(min(self.args.fuzzy, 2), 3):
             matches = [
-                candidate.result for candidate in candidates
-                if any(pattern.check(name, fuzzy, candidate.ignorecase) for name in candidate.names)
+                result for result, ignorecase in candidates
+                if any(pattern.check(name, fuzzy, ignorecase) for name in result.names(separator))
             ]
             if matches or self.args.exact or self.args.fuzzy:
                 break
@@ -312,47 +348,30 @@ class PathExtractorUnit(Unit, abstract=True):
         except Exception:
             return None
 
-    def _number_repeated_paths(self, results: list[UnpackResult]) -> dict[UnpackResult, str]:
+    def _number_repeated_paths(self, results: list[UnpackResult]):
         """
         Appends a number to the path of every result whose path repeats, as `number_repeated_names`
-        does. Returns the path that each numbered result had before.
+        does. The base path of the result remains without this number.
         """
         paths = number_repeated_names([result.path for result in results], self._get_path_separator())
-        bases: dict[UnpackResult, str] = {}
         for result, path in zip(results, paths):
             if path == result.path:
                 continue
-            bases[result] = result.path
             result.path = path
             self.log_info(F'read chunk with duplicate path; deduplicating to {path}')
-        return bases
 
     @staticmethod
-    def _selectable(
-        results: list[UnpackResult],
-        bases: dict[UnpackResult, str],
-    ) -> list[_Selectable]:
+    def _selectable(results: list[UnpackResult]) -> list[_Selectable]:
         """
-        Pairs every result with the names by which a pattern selects it: its path and, for a
-        numbered result, its path before the number as given in `bases`. A pattern ignores case for
-        a result unless one of these names differs only by case from a name of a result that has
-        another path before the number.
+        Decides for every result whether a pattern ignores case for it: It does unless the path or
+        the base path of the result differs only by case from that of a result with another base.
         """
         owners: dict[str, set[str]] = collections.defaultdict(set)
         for result in results:
-            base = bases.get(result, result.path)
-            owners[_caseless(result.path)].add(base)
-            owners[_caseless(base)].add(base)
+            owners[_caseless(result.path)].add(result.base)
+            owners[_caseless(result.base)].add(result.base)
         ambiguous = {base for shared in owners.values() if len(shared) > 1 for base in shared}
-        selectable = []
-        for result in results:
-            if (base := bases.get(result)) is None:
-                names = (result.path,)
-                base = result.path
-            else:
-                names = (result.path, base)
-            selectable.append(_Selectable(result, names, base not in ambiguous))
-        return selectable
+        return [_Selectable(result, result.base not in ambiguous) for result in results]
 
     def _selection(self, data: Chunk, metavar: str) -> collections.deque[UnpackResult]:
         """
@@ -401,6 +420,7 @@ class PathExtractorUnit(Unit, abstract=True):
 
         for result in results:
             path = normalize(result.path)
+            base = path if result.base == result.path else normalize(result.base)
             if not path:
                 from refinery.lib.mime import FileMagicInfo
                 path = _uuid()
@@ -410,10 +430,12 @@ class PathExtractorUnit(Unit, abstract=True):
                 if ext != 'bin':
                     path = F'{path}.{ext}'
                 self.log_warn(F'read chunk with empty path; using generated name {path}')
+                base = path
             result.path = path
+            result.base = base
 
-        bases = self._number_repeated_paths(results)
-        candidates = self._selectable(results, bases)
+        self._number_repeated_paths(results)
+        candidates = self._selectable(results)
 
         includes = [p for p in patterns if not p.exclude]
         excludes = [p for p in patterns if p.exclude]
@@ -559,72 +581,59 @@ class XMLToPathExtractorUnit(PathExtractorUnit, abstract=True):
         return (1 / length, scount)
 
     @classmethod
-    def _map_path_attributes(cls, node: XMLNodeBase, nmap: dict):
+    def _naming_attribute(cls, siblings: Sequence[XMLNodeBase]) -> str | None:
         """
-        Maps the path of every node below the given one to the attribute that names it among its
-        siblings, or to `None` if there is no such attribute.
+        Returns the attribute that names each of the given siblings, or `None` if their tags already
+        tell them apart or if there is no such attribute.
         """
+        if len({node.tag for node in siblings}) == len(siblings):
+            return None
         nval = cls._normalize_val
-        children = node.children
-        tags = set()
-        for child in children:
-            if (tag := child.tag) not in tags:
-                tags.add(tag)
-                continue
-            candidates = [
-                candidate for candidate, count in Counter(
-                    key for child in children for key, val in child.attributes.items()
-                    if len(val) in range(2, 65) and re.fullmatch(R'[-\s\w+,.;@()]+', nval(val))
-                ).items()
-                if count == len(children) == len(
-                    {child.attributes[candidate] for child in children})
-            ]
-            break
-        else:
-            candidates = None
-        if not candidates:
-            attr = None
-        else:
-            candidates.sort(key=cls._rank_attribute)
-            attr = candidates[0]
-        for child in children:
-            nmap[child.path] = attr
-            cls._map_path_attributes(child, nmap)
+        counts = Counter(
+            key for node in siblings for key, val in node.attributes.items()
+            if len(val) in range(2, 65) and re.fullmatch(R'[-\s\w+,.;@()]+', nval(val))
+        )
+        candidates = [
+            key for key, count in counts.items()
+            if count == len(siblings) == len({node.attributes[key] for node in siblings})
+        ]
+        return min(candidates, key=cls._rank_attribute, default=None)
 
-    def _make_path_builder(
-        self,
-        meta: LazyMetaOracle,
-        root: XMLNodeBase
-    ) -> Callable[[XMLNodeBase], str]:
-
+    def _elements(self, meta: LazyMetaOracle, root: _Node) -> Iterator[tuple[_Node, str, str]]:
+        """
+        Yields the given element and all elements below it in document order, each with its path and
+        its base path. Siblings with the same name are numbered: The second of several `tr` elements
+        has the path `tr/2` and the base path `tr`.
+        """
         nfmt = self.args.format
         nkey = self._normalize_key
         nval = self._normalize_val
-        nmap = {}
+        separator = self._get_path_separator()
 
-        if nfmt is None:
-            self._map_path_attributes(root, nmap)
-
-        def path_builder(node: XMLNodeBase) -> str:
-            if node.tag is None:
-                raise ValueError(F'Attempt to format node without a tag: {node!r}')
-            attrs = node.attributes
-            if nfmt and meta is not None:
+        def name(node: _Node, attribute: str | None = None) -> str:
+            if nfmt:
+                symbols = {nkey(key): nval(val) for key, val in node.attributes.items()}
+                symbols.update(tag=nval(node.tag))
                 try:
-                    symbols = {nkey(key): nval(val) for key, val in attrs.items()}
                     return meta.format_str(nfmt, self.codec, [node.tag], symbols)
                 except KeyError:
                     pass
-            try:
-                return nval(attrs[nmap[node.path]])
-            except KeyError:
-                index = node.index
-                name = nval(node.tag)
-                if index is not None:
-                    name = F'{index}.{name}'
-                return name
+            return nval(node.tag if attribute is None else node.attributes[attribute])
 
-        return path_builder
+        path = name(root)
+        stack = [(root, path, path)]
+
+        while stack:
+            node, path, base = stack.pop()
+            yield node, path, base
+            children = [child for child in node.children if child.tag is not None]
+            attribute = self._naming_attribute(children) if nfmt is None else None
+            names = [name(child, attribute) for child in children]
+            numbered = number_repeated_names(names, separator)
+            stack.extend(reversed([
+                (child, F'{path}{separator}{unique}', F'{base}{separator}{shared}')
+                for child, unique, shared in zip(children, numbered, names)
+            ]))
 
 
 class JSONTableUnit(Unit, abstract=True):
