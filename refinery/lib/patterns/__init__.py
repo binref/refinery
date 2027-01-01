@@ -593,9 +593,9 @@ class formats(_PatternEnum):
         description="alphanumeric characters")
     base32 = pattern('[A-Z2-7]+|[a-z2-7]+',
         description="Base32 encoded strings")
-    base58 = alphabet(R'(?:[1-9A-HJ-NP-Za-km-z]',
+    base58 = alphabet(R'[1-9A-HJ-NP-Za-km-z]',
         description="Base58 encoded strings")
-    base62 = alphabet(R'(?:[0-9A-Za-z]',
+    base62 = alphabet(R'[0-9A-Za-z]',
         description="Base62 encoded strings")
     base64 = alphabet(R'(?:[0-9a-zA-Z\+/]{4})', suffix=R'(?:(?:[0-9a-zA-Z\+/]{2,3})={0,2})?', suffix_max=6, token_size=4,
         description="Base64 encoded strings")
