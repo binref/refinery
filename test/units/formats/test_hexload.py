@@ -260,3 +260,12 @@ class TestHexLoad(TestUnitBase):
         goal = bytes.fromhex(''.join(
             line.partition(':')[2].partition('|')[0] for line in data.splitlines()))
         self.assertEqual(data | self.load() | bytes, goal)
+
+    def test_preview_mismatch_warning_shows_the_mismatching_line_without_the_output(self):
+        dump = B'41 42 43  ABC\n44 45 zz  DE.\n47 48 49  XXX'
+        with self.load_logged() as (unit, log):
+            self.assertEqual(dump | unit | bytes, B'ABCGHI')
+        self.assertEqual(log, [
+            'ignoring line with mismatching hex data length: 44 45 zz  DE.',
+            'preview mismatch in line 3: 47 48 49  XXX',
+        ])
