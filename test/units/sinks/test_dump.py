@@ -342,6 +342,23 @@ class TestDump(TestUnitBase):
                 with open(os.path.join(root, 'A1'), 'r') as stream:
                     self.assertEqual(stream.read(), 'data1')
 
+    def test_dumprel_does_not_write_outside_the_current_directory(self):
+        for path in ('../outside', 'folder/../../outside', '{root}/outside'):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as root:
+                inside = os.path.join(root, 'inside')
+                os.mkdir(inside)
+                with temporary_chwd(inside):
+                    self.ldu('emit', 'data')[self.ldu('dumprel', path.format(root=root))]()
+                self.assertListEqual(os.listdir(root), ['inside'])
+                self.assertListEqual(os.listdir(inside), [])
+
+    def test_dumprel_accepts_parent_references_that_stay_in_the_current_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            with temporary_chwd(root):
+                self.ldu('emit', 'data')[self.ldu('dumprel', 'a/../b/c')]()
+                with open(os.path.join(root, 'b', 'c'), 'rb') as result:
+                    self.assertEqual(result.read(), b'data')
+
     def test_dump_listunroll(self):
         samples = [
             self.generate_random_buffer(124),

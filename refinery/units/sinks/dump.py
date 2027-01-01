@@ -268,6 +268,7 @@ class dumprel(dump):
     """
     def _fix_path(self, path: Path) -> Path:
         cwd = Path.cwd()
+        path = Path(os.path.abspath(path))
         try:
             path.relative_to(cwd)
         except ValueError:
