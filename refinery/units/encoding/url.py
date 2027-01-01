@@ -52,4 +52,4 @@ class url(Unit):
         else:
             def replace(m):
                 return B'%%%02X' % m[0][0]
-        return re.sub(B'[^a-zA-Z0-9_.-~\\/]', replace, data)
+        return re.sub(RB'[^a-zA-Z0-9_.~\\/-]', replace, data)
