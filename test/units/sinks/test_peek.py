@@ -254,6 +254,13 @@ class TestPeek(TestUnitBase):
             'metadata output should contain entropy, size, or magic information'
         )
 
+    def test_decoded_lines_that_fit_have_their_tabs_expanded(self):
+        data = B'a\tb\nlong line with a\ttab that is longer than thirty characters\n'
+        output = data | self.load(stdout=True, bare=True, decode=1, width=30, gray=True) | str
+        lines = output.splitlines()
+        self.assertEqual(lines[1], 'a    b')
+        self.assertEqual(lines[2], 'long line with a    tab tha...')
+
     def test_stdout_variant(self):
         test = 0 | self.load_pipeline('emit AA BB [| peek -2 ]') | [str]
         self.assertEqual(len(test), 2)
