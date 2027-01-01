@@ -788,6 +788,8 @@ def _get_id(
                 id_code -= 4
                 if is_64bit:
                     id_code -= 3
+            if id_code < 0:
+                raise IndexError(id_code)
             return identifiers[id_code]
         else:
             if vba_ver >= 7:
