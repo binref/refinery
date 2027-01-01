@@ -251,3 +251,7 @@ class TestPatternExtractor(TestUnitBase):
         unit = self.load('ipv4', filter=2)
         hits = data | unit | []
         self.assertEqual(len(hits), 0)
+
+    def test_bracketed_ipv4_is_checked_for_version_context(self):
+        data = B'x' * 100 + B' version (4.22.33.44) ' + B'y' * 100
+        self.assertListEqual(data | self.load('ipv4', filter=1) | [], [])

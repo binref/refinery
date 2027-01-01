@@ -234,9 +234,9 @@ class xtp(PatternExtractor):
         term = self._BRACKETING.get(data[pos - 1], None)
         text = value.decode(self.codec)
         if term:
-            pos = value.find(term)
-            if pos > 0:
-                value = value[:pos]
+            cut = value.find(term)
+            if cut > 0:
+                value = value[:cut]
         if not self.args.filter:
             return value
         if name in (indicators.host.name, indicators.hostname.name):
@@ -299,8 +299,7 @@ class xtp(PatternExtractor):
                 scheme = parts.scheme.lower()
                 for p in ('http', 'https', 'ftp', 'file', 'mailto'):
                     if scheme.endswith(p):
-                        pos = scheme.find(p)
-                        value = value[pos:]
+                        value = value[scheme.find(p):]
                         break
             if name in {
                 indicators.hostname.name,
