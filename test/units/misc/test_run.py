@@ -50,9 +50,44 @@ class TestRun(TestUnitBase):
             bytes(0x100000) | unit | None
         self.assertLess(time.monotonic() - start, 4)
 
+    def test_output_ends_when_the_program_ends_even_if_another_process_keeps_writing(self):
+        child = (
+            'import time; end = time.monotonic() + 15;'
+            ' [print(time.monotonic()) for _ in iter(lambda: time.monotonic() < end, False)]'
+        )
+        code = (
+            'import subprocess, sys, time;'
+            F" subprocess.Popen([sys.executable, '-c', '{child}']); time.sleep(1)"
+        )
+        output = bytearray()
+        start = time.monotonic()
+        for chunk in B'' | self.load('python', '-c', code, stream=True, timeout=5):
+            output.extend(chunk)
+            if time.monotonic() < start + 7:
+                time.sleep(0.05)
+        self.assertLess(float(output.split()[-2]), start + 6)
+
     def test_streamed_output_is_emitted_once_with_a_timeout(self):
         unit = self.load('python', '-c', "print('refined', end='')", stream=True, timeout=8)
         self.assertEqual(B'' | unit | str, 'refined')
+
+    def test_every_argument_reaches_the_program_unchanged(self):
+        code = 'import sys; sys.stdout.buffer.write(sys.argv[1].encode())'
+        for argument in (
+            '',
+            'a b',
+            'a"b',
+            'a\\',
+            'a\\"b\\\\',
+            '"quoted"',
+            '%OS%',
+            '100%',
+            'a"&echo injected&".txt',
+            'a\\"&echo injected&\\".txt',
+            'a%CMDCMDLINE:~-1%&echo injected&',
+        ):
+            with self.subTest(argument=argument):
+                self.assertEqual(B'' | self.load('python', '-c', code, argument) | str, argument)
 
     def test_shell_metacharacters_in_arguments(self):
         command = 'python -c "import sys; sys.stdout.buffer.write(sys.argv[1].encode())"'

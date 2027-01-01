@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import sys
 
@@ -10,8 +11,24 @@ from typing import IO
 
 from refinery.lib.meta import metavars
 from refinery.lib.structures import MemoryFile
-from refinery.lib.types import Param
+from refinery.lib.types import Iterable, Param
 from refinery.units import Arg, RefineryPartialResult, Unit
+
+
+def _windows_commandline(arguments: Iterable[str]) -> str:
+    """
+    Joins the given arguments to a command line for the Windows command interpreter that passes each
+    of them to the program unchanged. A double quote is written as two of them, which does not end
+    the quoted string for the interpreter: The characters after it cannot start another command. The
+    interpreter expands variables even in quoted strings, and one of them expands to a double quote.
+    Each percent sign is therefore followed by an expression that expands to nothing, because no
+    variable name can then be read across it.
+    """
+    def quoted(argument: str) -> str:
+        argument = re.sub(R'(\\*)("|\Z)', R'\1\1\2\2', argument)
+        argument = argument.replace('%', '%%cd:~,%')
+        return F'"{argument}"'
+    return ' '.join(map(quoted, arguments))
 
 
 class run(Unit):
@@ -88,7 +105,7 @@ class run(Unit):
         if posix := 'posix' in sys.builtin_module_names:
             args = shlex.join(commandline)
         else:
-            args = ' '.join(F'"{a}"' for a in commandline)
+            args = _windows_commandline(commandline)
 
         self.log_info(args)
 
@@ -189,16 +206,15 @@ class run(Unit):
                 if recvout.is_alive():
                     self.log_warn('stdout receiver thread zombied')
                 break
-            elif timeout and monotonic() - start > timeout and process.poll() is None:
+            elif process.poll() is not None:
+                finish()
+            elif timeout and monotonic() - start > timeout:
                 self.log_info('terminating process after timeout expired')
                 self._terminate(process)
                 timed_out = True
                 finish()
             elif not err and not out:
-                if process.poll() is None:
-                    sleep(self._WAIT_TIME)
-                else:
-                    finish()
+                sleep(self._WAIT_TIME)
 
         if timed_out:
             if stream:
