@@ -328,8 +328,8 @@ class ByteStringWrapper(bytearray, CustomStringRepresentation):
         if value is None:
             _codec = self.codec
             _error = None
-            codecs = self._CODECS if _codec is None else [_codec, 'latin1']
-            for codec in codecs:
+            candidates = self._CODECS if _codec is None else [_codec, codecs.lookup('latin1').name]
+            for codec in candidates:
                 try:
                     self._string = value = self.decode(codec)
                 except UnicodeError as e:
