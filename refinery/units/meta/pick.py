@@ -38,7 +38,7 @@ class _PickState:
             return False
         if (a.step or 1) <= 0:
             return False
-        return all(t.start >= a.stop for t in self.slices)
+        return all((t.start or 0) >= a.stop for t in self.slices)
 
 
 class pick(Unit):
