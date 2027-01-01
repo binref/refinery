@@ -37,6 +37,17 @@ class TestTarFileExtractor(TestUnitBase):
             ('copy.bin', B'the content'),
         })
 
+    def test_hard_link_to_a_symbolic_link_loop_does_not_stop_the_extraction(self):
+        data = base64.b64decode(
+            'H4sIAAAAAAAC/+3VQQrCMBCF4TlKTiCxmSbnCUhRECppBI9v6krqom4SlPzfZoZsJvAYZrqkJR/yI0s9tvCqr1psazG+9et7'
+            '8M6KsdLAfckxlZHSp2nNX9Cr6zzfas/Y3/9tH8bBiRlafK7z/T/HdPrB/NUHMUfyr7//sfr5/yJ//chfHfe/Vf5cQQAAAAAAAAAA'
+            'AAD4f0+QQg2VACgAAA=='
+        )
+        self.assertEqual({(str(chunk['path']), bytes(chunk)) for chunk in data | self.load() | []}, {
+            ('first.txt', B'first'),
+            ('last.txt', B'last'),
+        })
+
     def test_damaged_archive_behind_other_data_is_an_error(self):
         archive = bytearray(gzip.decompress(base64.b64decode(
             'H4sIAP+BNmsAA+3UPQ6AIAwFYI7SE5gWBM+DP4kuYLQO3l4cHGQ1SIx8S9OFvA6P3rKt2smJhBDRGAPnDOIZkALSirRGbHQN'

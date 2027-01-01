@@ -27,6 +27,9 @@ class xttar(ArchiveUnit, docs='{0}{p}{PathExtractorUnit}'):
             except KeyError:
                 self.log_warn(F'link target of {info.name} is not in the archive: {info.linkname}')
                 continue
+            except RecursionError:
+                self.log_warn(F'link target of {info.name} is a link that leads to itself: {info.linkname}')
+                continue
             if extractor is None:
                 continue
             try:
