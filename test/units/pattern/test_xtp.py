@@ -251,3 +251,7 @@ class TestPatternExtractor(TestUnitBase):
         unit = self.load('ipv4', filter=2)
         hits = data | unit | []
         self.assertEqual(len(hits), 0)
+
+    def test_ipv4_is_not_excluded_by_version_string_outside_of_its_surroundings(self):
+        data = B'x' * 30 + B'4.22.33.44 ' + B'y' * 9 + 'version'.encode('utf-16le') + B'z' * 16
+        self.assertListEqual(data | self.load('ipv4', filter=1) | [str], ['4.22.33.44'])

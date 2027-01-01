@@ -255,15 +255,10 @@ class xtp(PatternExtractor):
                 self.log_info(F'excluding ipv4 because of low value ocets: {text}')
                 return None
             if ocets[0] <= 5 * self.args.filter:
-                for area in (
-                    bytes(data[pos - 20 : pos + 20]),
-                    bytes(data[pos * 2 - 40 : pos * 2 + 40 : 2]),
-                    bytes(data[pos * 2 - 41 : pos * 2 + 39 : 2]),
-                ):
-                    check = area.lower()
-                    if B'version' in check or b'build' in check:
-                        self.log_info(F'excluding ipv4 because it might be a version: {text}')
-                        return None
+                check = bytes(data[max(0, pos - 20) : pos + 20]).lower()
+                if B'version' in check or b'build' in check:
+                    self.log_info(F'excluding ipv4 because it might be a version: {text}')
+                    return None
             small_ocet_count = sum(1 for ocet in ocets if ocet < 10)
             if small_ocet_count > max(0, 4 - self.args.filter):
                 self.log_info(F'excluding ipv4 because it has too many small ocets: {text}')
