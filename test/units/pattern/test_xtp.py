@@ -251,3 +251,9 @@ class TestPatternExtractor(TestUnitBase):
         unit = self.load('ipv4', filter=2)
         hits = data | unit | []
         self.assertEqual(len(hits), 0)
+
+    def test_hash_patterns_do_not_match_inside_longer_hex_strings(self):
+        data = B'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+        self.assertListEqual(data | self.load('md5') | [], [])
+        self.assertListEqual(data | self.load('sha1') | [], [])
+        self.assertListEqual(data | self.load('sha256') | [], [data])
