@@ -1660,6 +1660,11 @@ class TestBatchEmulator(TestBase):
         tokens = list(lexer.tokens(0))
         self.assertIn(Ctrl.Label, tokens)
 
+    def test_goto_colon_without_label_reports_missing_label(self):
+        bat = BatchEmulator('goto :\necho unreachable\n')
+        self.assertEqual(list(bat.emulate_commands()), [])
+        self.assertEqual(bat.std.e.getvalue(), 'No batch label specified to GOTO command.\r\n')
+
 
 class TestBatchUtil(TestBase):
 
