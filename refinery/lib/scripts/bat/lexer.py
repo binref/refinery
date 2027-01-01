@@ -45,7 +45,6 @@ from refinery.lib.scripts.bat.model import (
     Redirect,
     RedirectIO,
     Token,
-    UnexpectedEOF,
     UnexpectedToken,
     Word,
 )
@@ -303,6 +302,8 @@ class BatchLexer:
         cursor = self.cursor
         if not (subst := cursor.subst_buffer):
             offset = cursor.offset
+            if offset >= len(self.code):
+                return LINEBREAK
             if self.code[offset] == PERCENT:
                 cursor.offset += 1
                 self.fill_substitution_buffer()
@@ -314,10 +315,9 @@ class BatchLexer:
                 offset += cursor.offset
             else:
                 return subst[offset]
-        try:
-            return self.code[offset]
-        except IndexError:
-            raise UnexpectedEOF
+        if offset >= len(self.code):
+            return LINEBREAK
+        return self.code[offset]
 
     def consume_char(self):
         cursor = self.cursor
@@ -329,10 +329,7 @@ class BatchLexer:
             else:
                 cursor.subst_offset = offset
         else:
-            offset = cursor.offset + 1
-            if offset > len(self.code):
-                raise EOFError('Consumed a character beyond EOF.')
-            cursor.offset = offset
+            cursor.offset = min(cursor.offset + 1, len(self.code))
 
     def next_char(self):
         self.consume_char()
