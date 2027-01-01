@@ -562,8 +562,6 @@ class BatchParser:
             label = line
         else:
             label = lexer.label(line, uppercase=False)
-            if (x := lexer.labels[label.upper()]) != offset - 1:
-                raise RuntimeError(F'Expected offset for label {label} to be {offset}, got {x} instead.')
         return AstLabel(offset, None, silenced, line, label, comment)
 
     def statement(self, parent: AstNode | None, tokens: LookAhead, in_group: bool):

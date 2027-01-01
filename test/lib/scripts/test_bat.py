@@ -1660,6 +1660,36 @@ class TestBatchEmulator(TestBase):
         tokens = list(lexer.tokens(0))
         self.assertIn(Ctrl.Label, tokens)
 
+    def test_line_with_only_a_colon_is_ignored(self):
+        self.assertEqual(list(BatchEmulator(':\necho x\n').emulate_commands()), ['echo x'])
+
+    def test_label_after_ampersand_does_not_crash(self):
+        self.assertEqual(list(BatchEmulator('echo a & :x\n').emulate_commands()), ['echo a '])
+
+    def test_second_definition_of_a_label_is_ignored(self):
+        @emulate
+        class bat:
+            '''
+            :dup
+            echo one
+            :dup
+            echo two
+            '''
+        self.assertEqual(list(bat.emulate_commands()), ['echo one', 'echo two'])
+
+    def test_goto_finds_the_first_of_two_labels_with_the_same_name(self):
+        @emulate
+        class bat:
+            '''
+            goto dup
+            :dup
+            echo one
+            goto :eof
+            :dup
+            echo two
+            '''
+        self.assertEqual(list(bat.emulate_commands()), ['echo one'])
+
 
 class TestBatchUtil(TestBase):
 
