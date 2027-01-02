@@ -11,8 +11,8 @@ from refinery.lib.crypto import rotl32 as rol
 
 def _ripemd128_blocks(msg):
     N = len(msg)
-    P = (56 - N) % 64
-    msg += b'\x80' + b'\x00' * (P - 1) + (N << 3).to_bytes(8, 'little')
+    P = (55 - N) % 64
+    msg += b'\x80' + b'\x00' * P + (N << 3).to_bytes(8, 'little')
     it = iter(chunks.unpack(msg, 4))
     while True:
         block = list(itertools.islice(it, 16))
