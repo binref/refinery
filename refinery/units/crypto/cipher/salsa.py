@@ -56,6 +56,8 @@ class LatinCipher(ABC):
     def __init__(self, key: buf, nonce: buf, magic: buf | None = None, rounds: int = 20, counter: int = 0):
         nonce_words = self._slice_words(self._idx_nonce)
         nonce_size = 4 * nonce_words
+        if not magic:
+            magic = B'expand %d-byte k' % len(key)
         if len(key) == 16:
             key = 2 * bytes(key)
         elif len(key) != 32:
@@ -66,9 +68,7 @@ class LatinCipher(ABC):
             nonce = bytearray(nonce_size)
         elif len(nonce) != nonce_size:
             raise ValueError(F'The nonce must be of length {nonce_size}.')
-        if not magic:
-            magic = B'expand %d-byte k' % len(key)
-        elif len(magic) != 16:
+        if len(magic) != 16:
             raise ValueError('The initialization magic must be 16 bytes in length.')
         _key = struct.unpack('<8L', key)
         self.key16 = _key[:4]
