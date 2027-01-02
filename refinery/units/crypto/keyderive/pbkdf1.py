@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import codecs
-
 from refinery.units.crypto.keyderive import Arg, KeyDerivation
 
 
@@ -18,7 +16,7 @@ class pbkdf1(KeyDerivation):
     def keystream(self, seed):
         from Cryptodome.Protocol.KDF import PBKDF1
         return PBKDF1(
-            codecs.decode(seed, self.codec),
+            bytes(seed),
             self.args.salt,
             dkLen=self._hash_interface().digest_size,
             count=self.args.iter,
