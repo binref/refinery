@@ -372,10 +372,14 @@ class StandardBlockCipherUnit(BlockCipherUnitBase, StandardCipherUnit):
                     little_endian=little_endian)
                 optionals['counter'] = counter
             elif mode in ('CCM', 'EAX', 'GCM', 'SIV', 'OCB', 'CTR'):
-                if mode in ('CCM', 'EAX', 'GCM', 'OCB') and self.args.reverse and (tag := self.args.tag):
-                    if not isinstance(tag, int) or tag not in range(4, 17):
+                if mode in ('CCM', 'EAX', 'GCM', 'OCB') and (tag := self.args.tag):
+                    if not self.args.reverse:
+                        if isbuffer(tag):
+                            optionals['mac_len'] = len(tag)
+                    elif not isinstance(tag, int) or tag not in range(4, 17):
                         raise ValueError('For encryption, the tag paramter must be an integer in range [4,16].')
-                    optionals['mac_len'] = tag
+                    else:
+                        optionals['mac_len'] = tag
                 if mode == 'CCM':
                     if aad := self.args.aad:
                         optionals['assoc_len'] = len(aad)
