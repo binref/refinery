@@ -31,11 +31,15 @@ class scrypt(Unit):
         super().__init__(size=size, salt=salt, n=memorycost, r=blocksize, p=parallelism)
 
     def process(self, data):
+        n = self.args.n
+        r = self.args.r
+        p = self.args.p
         return hashlib.scrypt(
             bytes(data),
             salt=bytes(self.args.salt),
-            n=self.args.n,
-            r=self.args.r,
-            p=self.args.p,
+            n=n,
+            r=r,
+            p=p,
             dklen=self.args.size,
+            maxmem=128 * r * (n + p + 2),
         )
