@@ -58,3 +58,9 @@ class TestRabbit(TestUnitBase):
             '035BC3ACC667AEAE5B2CF44779F2C896'
             'CB5115F034F03D31171CA75F89FCCB9F'
         ))
+
+    def test_stateful_mode_continues_the_key_stream_across_chunks(self):
+        data = bytes(64)
+        whole = data | self.load_pipeline('rabbit H:00112233445566778899AABBCCDDEEFF') | bytes
+        split = data | self.load_pipeline('chop 5 [| rabbit -s H:00112233445566778899AABBCCDDEEFF ]') | bytes
+        self.assertEqual(split, whole)
