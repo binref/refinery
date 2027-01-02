@@ -172,7 +172,7 @@ class RSAPUBKEY(Struct):
         return RSA.construct((self.modulus, self.exponent))
 
     def __str__(self):
-        return self.key().export_key(format='PEM')
+        return self.convert().export_key(format='PEM').decode('ascii')
 
     def __bytes__(self):
         return str(self).encode('ascii')
@@ -225,7 +225,7 @@ class PRIVATEKEYBLOB(Struct):
                 raise E from V
 
     def __str__(self):
-        return self.key().export_key(format='PEM')
+        return self.convert().export_key(format='PEM').decode('ascii')
 
     def __bytes__(self):
         return str(self).encode('ascii')
