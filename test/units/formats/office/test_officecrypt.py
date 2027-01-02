@@ -2,6 +2,7 @@ from refinery.lib.ole.crypto import DecryptionError
 from refinery.lib.ole.file import OleFile
 
 from ... import TestUnitBase
+from .. import resize_ole_entry
 from .test_doctxt import PARAGRAPHS
 
 
@@ -20,6 +21,16 @@ class TestOfficeCrypt(TestUnitBase):
         data = self.download_sample('e850f3849ea82980cf23844ad3caadf73856b2d5b0c4179847d82ce4016e80ee')
         output = data | unit | bytes
         self.assertGreaterEqual(len(output), 500)
+
+    def test_standard_package_cut_inside_its_last_block_decrypts_all_complete_blocks(self):
+        data = self.download_sample('e850f3849ea82980cf23844ad3caadf73856b2d5b0c4179847d82ce4016e80ee')
+        package_size = OleFile(data).find('EncryptedPackage').size
+        truncated = resize_ole_entry(data, 'EncryptedPackage', package_size - 5)
+        original = data | self.load() | bytes
+        output = truncated | self.load() | bytes
+        complete = len(original) // 16 * 16
+        self.assertEqual(len(output), len(original))
+        self.assertEqual(output[:complete], original[:complete])
 
     def test_xls_rc4_cryptoapi(self):
         unit = self.load('test123')
